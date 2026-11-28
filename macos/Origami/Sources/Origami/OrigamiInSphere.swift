@@ -114,11 +114,11 @@ extension OrigamiRenderer {
         let appCol = st.inSphereColor == 0, cols = st.cellColors(n).map { OrigamiState.rgb($0) }
         let L = 2 * NL - 1, thin = Float(pow(11.0 / Double(L), 0.75))     // 層が多いほど 1 枚ずつはうすく（重ねた濃さは前と同じくらい）
         // 写し方（超立方体と同じ 4D の回転と遠近）。たくさん写すので、配列を作らずに SIMD で
-        let M4 = st.m4, Dc = st.camW, pb = st.projBlend
+        let M4 = st.m4, Dc = st.camW, pb = st.projBlend, wsS = st.wsSC
         func P4(_ x: Double, _ y: Double, _ z: Double, _ w: Double) -> SIMD3<Double> {
             let v = M4 * SIMD4(x * H, y * H, z * H, w * H)
             let ww = max(-Dc + 0.5, min(Dc - 0.5, v.w)), kk = 1 + (1 / (1 - ww / Dc) - 1) * (1 - pb)
-            return SIMD3(v.x * kk, v.y * kk, v.z * kk)
+            return SIMD3(v.x * kk, v.y * kk, v.z * kk) + (wsS > 0 ? st.wsShiftBox(SIMD4(x * H, y * H, z * H, w * H)) : .zero)   // 見取り図のずれ
         }
         // 模様の回転（内接球の回転モード）：模様の点 → 超立方体（立方体）の座標。球はまんまるなので、形はそのまま模様だけが動く
         //   回し方の決まりは 1 コマに 1 回だけ作る（点ごとに設定を読むと重い）

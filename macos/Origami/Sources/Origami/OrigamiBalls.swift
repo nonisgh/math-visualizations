@@ -155,7 +155,7 @@ extension OrigamiRenderer {
     func ball4Shadow(_ c4: SIMD4<Double>, _ r: Double, alpha: Double) -> IntSphere? {
         let cv = st.m4 * c4, D = st.camW, pb = st.projBlend
         if pb > 0.5 {
-            let C = SIMD3(cv.x, cv.y, cv.z)
+            let C = SIMD3(cv.x, cv.y, cv.z) + st.wsShiftBox(c4)
             return Self.ellipsoid(C, [C + SIMD3(r, 0, 0), C + SIMD3(0, r, 0), C + SIMD3(0, 0, r)], spin: 0, alpha: alpha)
         }
         let a = SIMD4<Double>(cv.x, cv.y, cv.z, cv.w - D), a3 = SIMD3(a.x, a.y, a.z), aw = a.w
@@ -168,7 +168,8 @@ extension OrigamiRenderer {
         let u1 = l3 > 1e-9 ? a3 / l3 : SIMD3<Double>(1, 0, 0)
         let hlp: SIMD3<Double> = abs(u1.x) < 0.9 ? SIMD3(1, 0, 0) : SIMD3(0, 1, 0), u2 = simd_normalize(simd_cross(u1, hlp)), u3 = simd_cross(u1, u2)
         let L1 = (rho / den).squareRoot(), L2 = (rho / cc).squareRoot()
-        return Self.ellipsoid(X0, [X0 + u1 * L1, X0 + u2 * L2, X0 + u3 * L2], spin: 0, alpha: alpha)
+        let X0s = X0 + st.wsShiftBox(c4)                                  // 見取り図のずれ
+        return Self.ellipsoid(X0s, [X0s + u1 * L1, X0s + u2 * L2, X0s + u3 * L2], spin: 0, alpha: alpha)
     }
     /// 玉を描く。4D のミニ超球は、w の輪切り（3D の玉）を何枚か重ねて半透明で（積分の超球と同じ見せ方）：
     ///   輪切りは w の高さごとに大きさと写る所が変わるので、ゆがんだ立方体（横の胞）にめりこんで見え、壁には 1 点でしか触れていないのがわかる。

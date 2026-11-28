@@ -319,11 +319,11 @@ extension OrigamiState {
         waterVD += (vdT - waterVD) * min(1, dt * 3); waterSD = sD
         // ---- 本物の 4D の水（ナビエ–ストークス）：注ぐ・排水口・底の全開を境目として与え、水位は体積から ----
         // マス目の VBR（自動）：注ぐのが 7 割すぎ・いっぱい・栓を抜くところ・抜き始め（7 割より多い）は 12⁴、ほかは 8⁴
-        if waterNS && waterNSRes == 8 {
+        if waterNSNow && waterNSRes == 8 {
             let f = ns4.map { $0.lastVol / max(1e-9, $0.capVolCompat) } ?? 0, prog = (t - t0) / max(1e-9, t1 - t0)
             nsVbrHigh = (phase == 1 && prog > 0.7) || phase == 2 || phase == 3 || (phase == 4 && f > 0.7)
         }
-        if waterNS, let ns = ns4Get() {
+        if waterNSNow, let ns = ns4Get() {
             let H4 = pow(H, 4), Vbox = 16 * H4
             // 1 回りの始め（時刻が大きくもどった時）だけ空に。抜けきるのを待つ間は、時刻を毎コマ少しもどして止めているので、
             //   コマの長さがばらつくと「もどった」と見まちがえて、抜いている途中で水がぱっと消えていた（2026-11-26）
@@ -367,7 +367,8 @@ extension OrigamiState {
                 let hNow = max(-1, min(1, ns.lastVol / (8 * pow(H, 4)) - 1))
                 let surfW = min(ns.surfaceWorld(SIMD3(Self.wUS.x, Self.wUS.y, Self.wUS.z)), hNow * H + 0.08 * H)
                 pourJet.L = (Self.wTOP + 1) * H
-                pourJet.step(paused ? 0 : dt, pour: pourOn && !paused, v0: jv * nsJetK, r0: 0.6 * jr, nu: nsNuEff, g: simd_length(gNS), gamma: 0.006, toSurf: Self.wTOP * H - surfW)
+                // 一時停止中は蛇口を閉める：筋の計算は進めて、しっぽは落ちて水面に入る。再開したら また注ぐ（前は筋が空中で止まったままだった。2026-11-27）
+                pourJet.step(dt, pour: pourOn && !paused, v0: jv * nsJetK, r0: 0.6 * jr, nu: nsNuEff, g: simd_length(gNS), gamma: 0.006, toSurf: Self.wTOP * H - surfW)
                 if !pourJet.arrived { ns.par.jetOn = 0 }
             }
             ns.par.hole = !paused && hole && (phase == 4 || hOpen) ? Float(drainSize) * Nf / 2 : 0
@@ -698,7 +699,10 @@ extension OrigamiRenderer {
             else { wq4.append(wq4None); wq4.append(wq4None); wq4.append(wq4None) }
         }
         let A = Float(0.4 * k)                                            // 面の濃さ（ウェブ版の opacity 0.4）
-        func P(_ u: [Double], _ w: Double) -> SIMD3<Double> { st.place(u.map { $0 * H } + [w], n).0 }
+        func P(_ u: [Double], _ w: Double) -> SIMD3<Double> {             // 自由分解の時は、水だけ胞のずれにあわせてのびる（xfWater）
+            let c = u.map { $0 * H } + [w]
+            return st.xfSC > 0 ? st.place(c, n).0 + st.xfWater(c[0], c[1], c.count > 2 ? c[2] : 0, c.count > 3 ? c[3] : 0, n) : st.place(c, n).0
+        }
         // 排水口のくぼみ：吸い込む流れは中心ほど速く（4D は 3 方向から集まるので 1/r²）、速い所ほど水面が下がる（ベルヌーイ η ＝ −u²/2g ∝ 1/r⁴、真ん中は丸める）
         let vd = st.waterVD, HOLE = st.drainSize, hole = st.waterHoleNow, HR = HOLE * H
         func bern(_ u: [Double]) -> Double { let r = sqrt(u.reduce(0) { $0 + $1 * $1 }); return 0.8 * vd * H / (1 + pow(r / (0.45 * HOLE), 4)) }
@@ -762,8 +766,8 @@ extension OrigamiRenderer {
             let c = Self.liqSurf * sh * (1 - Fr) + sky * Fr + sp
             return SIMD3<Float>(Float(c.x), Float(c.y), Float(c.z))
         }
-        let sliceL0 = d == 2 && st.waterSlice > 0 && st.waterNS && st.ns4 != nil
-        let nsW = d == 3 && st.waterNS ? st.ns4 : nil, nsOn = nsW != nil
+        let sliceL0 = d == 2 && st.waterSlice > 0 && st.waterNSNow && st.ns4 != nil
+        let nsW = d == 3 && st.waterNSNow ? st.ns4 : nil, nsOn = nsW != nil   // バラしている間は浅水の水で描く（waterNSNow）
         // 水玉（浅水だけ）：床をおおうほど水が無い間は、床いっぱいのうすい膜ではなく、床の中の「水玉」で描く。
         //   注ぐと、注いだ所に水玉ができて、床（4D では底の立方体の胞、左の窓では底の正方形）の中でふくらみ、床を満たしてから水かさが増えていく。
         //   抜く時は逆に、水かさが減って床だけになると、水玉にちぢんで排水口へ吸いこまれていく。
@@ -771,14 +775,36 @@ extension OrigamiRenderer {
         let PUD = OrigamiState.wPuddle * H, cover = max(0, (h + 1) * H / PUD)
         let puddle = !nsOn && !sliceL0 && !(d == 2 && st.waterFree && st.waterNS) && cover < 1 && (hole || st.waterBLid < 0.01)
         // 輪切り：左の窓に、4D の水を 1 枚切った 3D の水（本物の 4D の水の時）
-        let sliceNS = st.waterSlice > 0 && st.waterNS ? st.ns4 : nil, sliceL = sliceL0
+        let sliceNS = st.waterSlice > 0 && st.waterNSNow ? st.ns4 : nil, sliceL = sliceL0
         if let ns = nsW {
             // 本物の 4D の水：8 つの壁の胞の中の水の形（φ ＝ 0 の面を四面体で取り出したもの）を、今の向きで写す。面の向きは写した三角形から
-            let mesh = ns.wallMesh(), m4 = st.m4, D = st.camW, pb = st.projBlend
+            let mesh = ns.wallMesh(), m4 = st.m4, D = st.camW, wsS = st.wsSC, xfS = st.xfSC, pb = st.projBlend   // 水の見取り図も st.place4 と同じに
+            // 見取り図・自由分解の値は先に手元へ（点ごとに st の値を読むと、色水の点の多い水で形を作るのが 2〜3 倍おそくなった）
+            let wV = st.wsVecE, A4 = st.wsA4, Bx = st.wsBx, By = st.wsBy, Bz = st.wsBz, Bw = st.wsBw, byD = st.wsFar, Hh = OrigamiState.half, H2 = 2 * Hh
+            let mapOn = st.wsMap, anyM = wsS > 0 && st.wsAnyM && !mapOn, mA = st.wsMAuto, mm = st.wsM, los = st.wsLos
+            let m0 = mm[0], m1 = mm[1], m2 = mm[2], m3 = mm[3], m4c = mm[4], m5 = mm[5], m6 = mm[6], m7 = mm[7]
             @inline(__always) func pj(_ q: SIMD4<Float>) -> SIMD3<Double> {   // st.place4 と同じ写し方（配列を作らずに速く）
-                let v = m4 * SIMD4<Double>(Double(q.x), Double(q.y), Double(q.z), Double(q.w))
-                let w = max(-D + 0.5, min(D - 0.5, v.w)), kk = 1 + (1 / (1 - w / D) - 1) * (1 - pb)
-                return SIMD3(v.x * kk, v.y * kk, v.z * kk)
+                let x = Double(q.x), y = Double(q.y), z = Double(q.z), ww = Double(q.w)
+                let v = m4 * SIMD4<Double>(x, y, z, ww)
+                var pbE = pb
+                if anyM {                                                        // 引き出した胞ほど本来の大きさに（st.wsPull と同じ）
+                    let d = byD ? v.w : ww
+                    var t: Double = mA * (Hh - d)
+                    t += m0 * (Hh - x); t += m1 * (Hh + x); t += m2 * (Hh - y); t += m3 * (Hh + y)
+                    t += m4c * (Hh - z); t += m5 * (Hh + z); t += m6 * (Hh - ww); t += m7 * (Hh + ww)
+                    pbE = max(pb, max(0, min(1, t / H2)))
+                }
+                let w = max(-D + 0.5, min(D - 0.5, v.w)), kk = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)
+                var r = SIMD3(v.x * kk, v.y * kk, v.z * kk)
+                if wsS > 0 && mapOn { r += st.wsMapOff(r, kk, wsS, 4, v.w) }
+                else if wsS > 0 {
+                    let dd: Double = byD ? v.w : ww
+                    var c: SIMD3<Double> = A4; c += Bx * x; c += By * y; c += Bz * z; c += Bw * ww
+                    let off: SIMD3<Double> = wV * (wsS * (Hh - dd) / H2) + c * wsS
+                    r += los ? st.wsLosFix(r, off, 4) : off
+                }
+                if xfS > 0 { r += st.xfWater(x, y, z, ww, 4) }
+                return r
             }
             wtris.reserveCapacity(wtris.count + mesh.p.count)
             // なめらかな面の向き：点のまわりで水面に沿った 2 つの向きに少しずらして写し、その 2 本の外積（写し方が遠近でも正しい向き）
@@ -790,7 +816,7 @@ extension OrigamiRenderer {
             let smoothN = mesh.t1.count == mesh.p.count
             // レインボーの水の色の値：4 次元の奥行き（今の向きで、画面に写すと消える 4 番目の向きの座標）を 0〜1 に。
             //   箱の手前の面（−H）から奥の面（＋H）で 0〜1（前は 4H で割っていて、色の幅の半分しか使わず、青〜紫ばかりで暗かった）
-            let dyeNS = (st.waterRainbowDye || st.waterRainbowFlat) && st.waterNS ? st.ns4 : nil   // ルービックの色水・七色ペンキ：色は計算で運んだ色水から（七色ペンキは、ぬった時のたまった割合 0〜1）
+            let dyeNS = (st.waterRainbowDye || st.waterRainbowFlat) && st.waterNSNow ? st.ns4 : nil   // ルービックの色水・七色ペンキ：色は計算で運んだ色水から（七色ペンキは、ぬった時のたまった割合 0〜1）
             @inline(__always) func hue4(_ q: SIMD4<Float>) -> Float {
                 if let dn = dyeNS, dn.dyeCPU.count == dn.MM { return dn.dyeHue(q) }
                 let v = m4 * SIMD4<Double>(Double(q.x), Double(q.y), Double(q.z), Double(q.w))
@@ -1638,6 +1664,40 @@ extension OrigamiRenderer {
             for q in 0..<6 {
                 let f = (T * 1.2 + Double(q) / 6).truncatingRemainder(dividingBy: 1), z0 = H + (1 - f) * 0.9 * H, ox = cos(Double(q) * 2.4) * 0.06, oy = sin(Double(q) * 2.4) * 0.06, a = sin(.pi * f) * 0.8
                 rod(P([-0.5 + ox, 0.5 + oy], z0), P([-0.5 + ox, 0.5 + oy], z0 - 0.12 * H), SIMD3<Float>(0.85, 0.9, 1), a)
+            }
+        }
+        // 自由分解（2026-11-28）：動かした胞それぞれに、その胞のぬれている所（かべの w が −1〜水位）を、本物の水の描き方で描いて、
+        //   胞と同じだけ動かす（見た目だけバラした 4 次元の水。さざ波・光・レインボーの色も同じ柄）。いちばん上の面は水面の光り方。
+        //   底（−W・3D の窓は −Z）は全部、ふた（+W・+Z）はいっぱいの時だけ
+        if st.xfSC > 0 && n <= 4 && h > -0.999 {
+            let cs = OrigamiState.cells(n), g = n - 1, hh = min(1, h) * H
+            for c in cs {
+                let V = st.wsV[OrigamiState.cellWsId(c, n)]; if V == .zero { continue }
+                let (fa, fv) = OrigamiState.fixed(c, n); if fa == g && fv > 0 && h < 0.999 { continue }
+                let off = V * st.xfSC, free = (0..<n).filter { $0 != fa }, nb = free.count
+                var B4: [[Double]] = []
+                let C = (0..<(1 << nb)).map { bits -> SIMD3<Double> in
+                    var p = [Double](repeating: 0, count: n); p[fa] = fv * H
+                    for (k, ax) in free.enumerated() { let up = bits & (1 << k) != 0; p[ax] = ax == g ? (up ? hh : -H) : (up ? H : -H) }
+                    B4.append(p)
+                    let q = st.place(p, n).0 + off; return q + (eye - q) * 0.003
+                }
+                func q4(_ i: Int) -> SIMD4<Float>? { n == 4 ? SIMD4<Float>(Float(B4[i][0]), Float(B4[i][1]), Float(B4[i][2]), Float(B4[i][3])) : nil }
+                let gk = free.firstIndex(of: g)
+                for f in (nb == 3 ? [0, 1, 2] : [-1]) { for fsv in (f < 0 ? [0] : [0, 1]) {
+                    let span = (0..<nb).filter { $0 != f }, b0 = f < 0 ? 0 : fsv << f
+                    let idx = [b0, b0 | (1 << span[0]), b0 | (1 << span[0]) | (1 << span[1 % span.count]), b0 | (1 << span[1 % span.count])]
+                    let top = f >= 0 && gk == f && fsv == 1                    // 水面（かべの水の、いちばん上）
+                    let kind: Float = top ? 1 : 0
+                    if real {
+                        if let a = q4(idx[0]), let b = q4(idx[1]), let cc = q4(idx[2]), let dd = q4(idx[3]) {
+                            wface(C[idx[0]], C[idx[1]], C[idx[2]], kind, q4: (a, b, cc)); wface(C[idx[0]], C[idx[2]], C[idx[3]], kind, q4: (a, cc, dd))
+                        } else { wface(C[idx[0]], C[idx[1]], C[idx[2]], kind); wface(C[idx[0]], C[idx[2]], C[idx[3]], kind) }
+                    } else {
+                        let wc = SIMD3<Float>(0.3, 0.62, 1.0)
+                        face(C[idx[0]], C[idx[1]], C[idx[2]], wc, wc, wc); face(C[idx[0]], C[idx[2]], C[idx[3]], wc, wc, wc)
+                    }
+                } }
             }
         }
         var out: [IntTriBatch] = tris.isEmpty ? [] : [IntTriBatch(add: false, verts: tris)]

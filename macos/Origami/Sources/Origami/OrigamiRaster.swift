@@ -323,7 +323,7 @@ vertex CV rcv(uint vid [[vertex_id]], uint iid [[instance_id]], const device Con
     Cone c = CN[iid]; uint seg = vid / 6, k = vid % 6;
     float3 A = c.a.xyz - c.b.xyz; float h = max(length(A), 1e-5), rr = c.b.w; float3 ax = A / h;
     float3 t = abs(ax.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0), e1 = normalize(cross(ax, t)), e2 = cross(ax, e1);
-    float a0 = float(seg) * 6.2831853 / 20.0, a1 = float(seg + 1) * 6.2831853 / 20.0, am = (a0 + a1) * 0.5;
+    float a0 = float(seg) * 6.2831853 / 48.0, a1 = float(seg + 1) * 6.2831853 / 48.0, am = (a0 + a1) * 0.5;
     float3 r0 = e1 * cos(a0) + e2 * sin(a0), r1 = e1 * cos(a1) + e2 * sin(a1), rm = e1 * cos(am) + e2 * sin(am);
     float3 P, n;
     if (k == 0)      { P = c.a.xyz;             n = normalize(rm * h + ax * rr); }
@@ -845,7 +845,7 @@ final class OrigamiRaster {
         if !cones.isEmpty {
             var cs = cones
             e.setVertexBytes(&cs, length: MemoryLayout<TLCone>.stride * cs.count, index: 6)
-            e.setRenderPipelineState(coneP); e.setDepthStencilState(dsWrite); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 120, instanceCount: cs.count)
+            e.setRenderPipelineState(coneP); e.setDepthStencilState(dsWrite); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 48 * 6, instanceCount: cs.count)
         }
         // 面：展開図のふつうの立体の度合い（lx.y）がある間は、まず面の奥行きだけを書き、いちばん手前の面はそのまま、
         //   うしろに隠れた面は濃さ（1 − ふつうの度合い）で描く＝組み上がるにつれて、うしろの面がうっすら → だんだん濃く（パッと切りかわらない）

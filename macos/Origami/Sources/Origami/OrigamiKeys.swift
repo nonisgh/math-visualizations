@@ -61,6 +61,8 @@ final class ShortcutStore: ObservableObject {
         ShortcutAction(id: "foldToggle", label: "組み立て ⇔ 展開 トグル", def: "C") { $0.toggleFold() },
         ShortcutAction(id: "axis", label: "座標軸 表示／非表示", def: "A") { $0.showAxes.toggle() },
         ShortcutAction(id: "origin", label: "リセット（回転を止めて 6 面とも 0）", def: "O") { $0.resetAll() },
+        ShortcutAction(id: "vanishNext", label: "消える軸の入れかえ（W 消失 → X 消失 → Y 消失 → Z 消失。W 消失でなければまず W 消失へ）", def: "W") { $0.vanishW(next: true) },
+        ShortcutAction(id: "vanishW", label: "W 消失にもどす（X-W・Y-W・Z-W を 0 に。3D の向きはそのまま）", def: "Shift+W") { $0.vanishW() },
         ShortcutAction(id: "snap", label: "補正（z 軸を画面に垂直へ。回転は止めない）", def: "S") { $0.snap() },
         ShortcutAction(id: "straight", label: "まっすぐ（画面の中の 2 本の軸を、いちばん近い縦・横に）", def: "Shift+S") { $0.straighten() },
         ShortcutAction(id: "reset", label: "初期化（開いた時の姿へ）", def: "R") { $0.resetAll(); $0.progress = 1; $0.playing = false; $0.loop = false; $0.explodeRaw = 0; $0.xpAnim = nil },

@@ -265,6 +265,16 @@ struct OrigamiView: View {
 // MARK: - 下の回転バー（ウェブ版の rot-bar）
 //   回し続ける（W(X,Y,Z)・W(X,Y)・3D・全て）は「回転 ▾」の 1 つにまとめて、押すと小さな窓で選ぶ。
 //   同じ形で「表示 ▾」（見せる胞：全部・表だけ・裏だけ）と「分解 ▾」（バラす・くっつける・数える・離し具合）も
+/// 「奥を出す」の向きのおすすめ（名前・方位・高さ・説明）
+enum WsPresets {
+    static let list: [(String, Double, Double, String)] = [
+        ("右上（おすすめ）", 57, 0, "右上へ出す"), ("上", 90, 0, "上へ出す"), ("右", 0, 0, "右へ出す"), ("左上", 123, 0, "左上へ出す"),
+        ("左", 180, 0, "左へ出す"), ("下", 270, 0, "下へ出す"),
+        ("前（まっすぐ手前）", 0, -90, "画面のまっすぐ手前へ出す（3D の遠近で大きくなる）"), ("後（まっすぐ奥）", 0, 90, "画面のまっすぐ奥へ出す（3D の遠近で小さくなる）"),
+        ("3D の対角線（右上の奥）", 45, 38, "立方体の対角線のように、右上の奥へ（3D の遠近で奥ほど小さく並ぶ）"),
+        ("3D の対角線（左上の奥）", 135, 38, "左上の奥へ"), ("手前へ", 57, -40, "右上の手前へ（3D の遠近で大きく見える）")]
+}
+
 struct OrigamiRotBar: View {
     @ObservedObject var st: OrigamiState
     @State var openRot = false
@@ -272,6 +282,9 @@ struct OrigamiRotBar: View {
     @State var openXp = false
     @State var open5 = false
     @State var openSph = false
+    @State var openFar = false
+    @State var farMore = false
+    @State var xpMore = false
     @AppStorage("origami.rotBarLastSpin") var lastSpin = 0     // 回転のボタンを押した時に回す回し方（0 W(X,Y,Z)・1 W(X,Y)・2 3D・3 全て）。メニューで選んだものを覚える
     /// 回転のボタン：回っていれば止める、止まっていれば前に選んだ回し方で回す
     func tapSpin() {
@@ -316,6 +329,32 @@ struct OrigamiRotBar: View {
                     Slider(value: Binding(get: { st.xpAnim != nil ? max(0, min(1, st.explodeE)) : st.explodeRaw }, set: { st.xpAnim = nil; if st.counting { st.endCount() }; st.explodeRaw = $0 }), in: 0...1)
                         .frame(width: 140).help("くっついた ↔ バラバラ")
                 }
+                // バラし方（2026-11-28）：水を注いでいる時は 3 つから、ふだんは自由分解の入／切
+                pill(xpMore ? "くわしく ▴" : "くわしく ▾", xpMore, "中身（水・積分）のバラし方・自由分解") { xpMore.toggle() }
+                if xpMore {
+                    if st.intOn {
+                        Text("中身（水・積分）のバラし方").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                        pill("バラバラ", st.waterXpMode == 0, "胞を離し、真ん中に水・離れた胞には水に触れている所だけうすい水") { st.waterExplode = true; st.waterXpMode = 0 }
+                        pill("見取り図", st.waterXpMode == 1, "底が画面の奥へ抜け、水がその間に直方体のようにのびる（胞もつかんで引っぱれる）") { st.waterExplode = true; st.waterXpMode = 1 }
+                        if st.waterXpMode == 1 {
+                            pill("奥を自動で出す", st.wsAuto, "バラすと、今の向きでいちばん奥に写る胞（w に限らない）を自動で外へ出す。回すと、その時いちばん奥の胞に合わせる") { st.wsAuto.toggle() }
+                            if st.wsAuto {
+                                ForEach(Array(WsPresets.list.enumerated()), id: \.offset) { _, pr in
+                                    pill(pr.0, abs(st.wsAutoAz - pr.1) < 0.5 && abs(st.wsAutoEl - pr.2) < 0.5, pr.3) { st.wsAutoAz = pr.1; st.wsAutoEl = pr.2 }
+                                }
+                                LiveRead(live: st.live) {
+                                    HStack(spacing: 4) { Text("出す量").font(.caption2).foregroundStyle(UIC.sub); Slider(value: $st.wsAutoAmt, in: 0.3...2.5).frame(width: 120); Text(String(format: "%.1f", st.wsAutoAmt)).font(.caption2.monospacedDigit()) }
+                                }
+                            }
+                            pill("等倍", !st.wsTrue, "引き出した胞は、写った大きさのまま") { st.wsTrue = false; st.wsDepth = false }
+                            pill("4D 遠近", st.wsTrue && !st.wsDepth, "引き出すほど 4D の遠近の縮みが消えて、本来の大きさ（ふたと同じ）へ大きくなる") { st.wsTrue = true; st.wsDepth = false }
+                            pill("4D＋3D", st.wsTrue && st.wsDepth, "4 次元の奥から出すと大きくなり、3 次元（画面の奥）へ離れると小さくなる。引き出すと画面の奥へもさがる") { st.wsTrue = true; st.wsDepth = true }
+                        }
+                        pill("自由（バッジ）", st.waterXpMode == 2, "バッジをつかんで胞を好きな所へ。水だけがのびて、はりついている胞についていく") { st.waterExplode = true; st.waterXpMode = 2 }
+                    } else {
+                        pill("自由分解（バッジ）", st.xpFree, "バラすと番号のバッジが出て、胞をつかんで好きな所へ動かせる") { st.xpFree.toggle() }
+                    }
+                }
             }
             pill("🎲", st.diceRolling, "超立方体サイコロを振る（⇧0）：①4D でころころ → 奥の胞が決まる ②その胞が飛び出して 3D でころころ → 手前の面が目（24 の目・48 の目は回転タブで）") { st.rollDice() }
             pill("5次元β", st.dim5, "5 次元 β：左に超立方体・右に 5 次元超立方体（10 個の超立方体の展開図を 5 次元で折りたたむ）。もう一度押すと元の立方体と超立方体に") { st.toggleDim5() }
@@ -343,6 +382,39 @@ struct OrigamiRotBar: View {
                 pill("全部", st.inSphereLat && st.inSphereLon && st.inSphereCone, "緯度・経度・円錐を全部") { st.inSphereLat = true; st.inSphereLon = true; st.inSphereCone = true; st.inSphere = true }
             }
                 .background(GeometryReader { g in Color.clear.onAppear { if PerfTest.on { PerfTest.sphPill = g.frame(in: .global) } } })
+            // 奥を出す（組み上げモード、2026-11-28）：押すと入／切。長押しで、出す向き・量・大きさの見せ方
+            popPill("奥を出す", st.wsAsm, "押すと、組み上がった超立方体の いちばん奥に写る胞（w に限らない。回すとその時の奥）を外へ出し、ほかの胞と中身（水・積分）をそれに合わせてのばす。もう一度で もどす。どの胞もつかんで引っぱれる", $openFar, tap: { st.wsAsm.toggle(); if st.wsAsm { st.wsMap = true; st.wsRigid = true; st.wsHatch = true } }) {
+                // 「これ 1 つ」（2026-11-29）：押すと、4D の奥行きを 3D の奥行きに＋ひとつの立体として回す＋4D の奥を色で目印。ほかは「くわしく」の中
+                Text("正面はふつうの超立方体のまま。ドラッグで回すと、内側の小さい立方体が本当は同じ大きさで、いちばん奥（4 次元の奥）にあると分かる。暗い所は 4D の奥を借りた所")
+                    .font(.caption2).foregroundStyle(UIC.sub).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                pill(farMore ? "くわしく ▴" : "くわしく ▾", farMore, "出す向き・量・大きさ・ほかの見せ方") { farMore.toggle() }
+                if farMore {
+                    Text("出す向き").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                    ForEach(Array(WsPresets.list.enumerated()), id: \.offset) { _, pr in
+                        pill(pr.0, abs(st.wsAutoAz - pr.1) < 0.5 && abs(st.wsAutoEl - pr.2) < 0.5, pr.3) { st.wsAutoAz = pr.1; st.wsAutoEl = pr.2; st.wsAuto = true; st.wsAsm = true }
+                    }
+                    LiveRead(live: st.live) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) { Text("方位").font(.caption2).foregroundStyle(UIC.sub); Slider(value: $st.wsAutoAz, in: 0...360).frame(width: 120); Text(String(format: "%.0f°", st.wsAutoAz)).font(.caption2.monospacedDigit()) }
+                                .help("画面の中のどちらへ出すか（0° 右・90° 上・180° 左・270° 下）")
+                            HStack(spacing: 4) { Text("高さ").font(.caption2).foregroundStyle(UIC.sub); Slider(value: $st.wsAutoEl, in: -90...90).frame(width: 120); Text(String(format: "%.0f°", st.wsAutoEl)).font(.caption2.monospacedDigit()) }
+                                .help("＋ で画面の奥へ、− で手前へ（±90° でまっすぐ。3D の遠近で、奥ほど小さく・手前ほど大きく）")
+                        }
+                    }
+                    LiveRead(live: st.live) {
+                        HStack(spacing: 4) { Text("出す量").font(.caption2).foregroundStyle(UIC.sub); Slider(value: $st.wsAutoAmt, in: 0.3...2.5).frame(width: 120); Text(String(format: "%.1f", st.wsAutoAmt)).font(.caption2.monospacedDigit()) }
+                    }
+                    Text("大きさ").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                    pill("等倍", !st.wsTrue, "出した胞は、写った大きさのまま") { st.wsTrue = false; st.wsDepth = false }
+                    pill("4D 遠近", st.wsTrue && !st.wsDepth, "出すほど 4D の遠近の縮みが消えて、本来の大きさへ") { st.wsTrue = true; st.wsDepth = false }
+                    pill("4D＋3D", st.wsTrue && st.wsDepth, "4D で大きく・画面の奥へもさがって 3D で小さく") { st.wsTrue = true; st.wsDepth = true }
+                    pill("4D の奥を色で目印", st.wsHatch, "4D の奥（w）の向きにのびた横の胞を、強い乗算色にする（本物の 3D の奥行きとまちがえないように）。回すほど濃く") { st.wsHatch.toggle() }
+                    pill("4D の奥行きを 3D の奥行きに", st.wsMap, "どの胞も本来の大きさにして、4D の奥の胞は 3D の奥へ、手前の胞は 3D の手前へ並べる。正面の絵はそのままで、回すと分かる") { st.wsMap.toggle(); if st.wsMap { st.wsRigid = true } }
+                    pill("正面は見た目そのまま", st.wsLos, "奥・手前へ出す分は、目からの視線にそってすべらせる。正面の絵は変わらず、回してはじめて出ていると分かる（大きさは等倍に）") { st.wsLos.toggle(); if st.wsLos { st.wsTrue = false; st.wsDepth = false; st.wsRigid = true } }
+                    pill("ひとつの立体として回す", st.wsRigid, "入：出した形が 1 つの立体のように、3D の回転でいっしょに回る。切：出す向きはいつも画面に固定") { st.wsRigid.toggle() }
+                    pill("引っぱった所をもどす", false, "手で引っぱった胞を全部もどす") { st.wsResetAll() }
+                }
+            }
             pill("ワイヤー", st.wireOnly, "面を描かず、辺の線だけで見せる（⇧M。もう一度でメッシュにもどる＝ M）") { st.wireOnly.toggle() }
             Divider().frame(height: 18)
             pill("補正", false, "z 軸を画面に垂直に立て直す（Z-W・X-Z・Y-Z を 0 に。回転は止めない）") { st.snap() }
@@ -604,6 +676,22 @@ struct OrigamiPanel: View {
                 Btn("時間差", on: st.xpStagger) { st.xpStagger.toggle() }.help("ボタンでバラす・くっつける時に、番号の順に少しずつずらす")
             }
             LiveRead(live: st.live) { NumRow("離す距離", $st.xpDistK, 0.3...2.5, "×%.1f", scale: 1) }
+            Toggle("自由分解（バッジをつかんで、胞を好きな所へ）", isOn: $st.xpFree).font(.caption)
+                .help("バラすと番号のバッジが出て、どの胞もマウスでつかんで動かせる。胞の形は今の写り方のまま。くっつけると全部もどる。4 次元の水を注いでいる時は、下で選んだバラし方（見取り図など）になる")
+            Toggle("水・積分：分解しても中身を残す", isOn: $st.waterExplode).font(.caption)
+                .help("水を注いでいる時にバラしても、水を消さない。バラし方は下で選ぶ")
+            if st.waterExplode {
+                Picker("", selection: $st.waterXpMode) { Text("バラバラ").tag(0); Text("見取り図").tag(1); Text("自由（バッジ）").tag(2) }
+                    .pickerStyle(.segmented).labelsHidden()
+                    .help("水を注いでいる時のバラし方。自由：バッジをつかんで胞を好きな所へ、水だけがのびて、はりついている胞についていく。バラバラ：胞を離し、真ん中に水・離れた胞には水に触れている所だけうすい水。見取り図：胞を離さず、箱の w を画面の奥＋上へずらして描く（立方体の見取り図の 1 つ上）。底の立方体はマウスでつかんで動かせる")
+                if st.waterXpMode >= 1 {
+                    Picker("", selection: Binding(get: { st.wsTrue ? (st.wsDepth ? 2 : 1) : 0 }, set: { st.wsTrue = $0 > 0; st.wsDepth = $0 == 2 })) { Text("等倍").tag(0); Text("4D 遠近").tag(1); Text("4D＋3D").tag(2) }.pickerStyle(.segmented).labelsHidden()
+                        .help("引き出した胞の大きさ。等倍：写った大きさのまま。遠近：引き出すほど 4D の遠近の縮みが消えて、本来の大きさへ")
+                    Toggle("向きに合わせて、いちばん奥の胞を引き出す", isOn: $st.wsByDepth).font(.caption)
+                        .help("切：いつも箱の底（−W）を引き出す。入：今の向きでいちばん奥に写っている胞（X 消失なら −X）を引き出し、水と水面もそれについて外へのびる")
+                    Btn("全部の胞の位置をもどす") { st.wsResetAll() }.help("見取り図の時は、どの胞もマウスでつかんで引っぱれる（反対の胞は残り、間の胞と水がゴムのようにのびる）")
+                }
+            }
         }
     }
 
@@ -898,6 +986,8 @@ struct OrigamiPanel: View {
             Picker("描き方", selection: $st.wireOnly) { Text("メッシュ").tag(false); Text("ワイヤー").tag(true) }
             Toggle("自動ズーム（組み上げ・展開・分解で大きさを合わせる）", isOn: $st.autoZoom)
                 .help("切ると、今の大きさのまま折りたたむ・バラす")
+            Toggle("原点（真ん中の立方体）を窓の真ん中に", isOn: $st.centerOrigin)
+                .help("入：展開図でも組み上がりでも、ダリの十字架の真ん中の立方体と z 軸が窓のど真ん中に（展開図は少し小さくなる）。切：形全体の真ん中に合わせる")
             if st.autoZoom {
                 LiveRead(live: st.live) { NumRow("大きさ：展開図", $st.zfNet, 0.5...1, "%.0f%%", scale: 100) }
                 LiveRead(live: st.live) { NumRow("大きさ：組み上がり", $st.zfAsm, 0.25...0.85, "%.0f%%", scale: 100) }
@@ -1164,19 +1254,30 @@ struct AxisLenCard: View {
         let c = m.columns, cs: [SIMD4<Double>] = [c.0, c.1, c.2, c.3]
         return cs.map { v in min(1.0, (v.x * v.x + v.y * v.y + v.z * v.z).squareRoot()) }
     }
+    /// 「奥を出す」（4D の奥行きを 3D に、wsMap）の時の長さ（2026-11-29）：w の成分は、出しはじめの目へ向かう向きに
+    //   （目までのきょり ／ 4D の目のきょり D）倍の長さで写る＝3D の点 ＝ (x, y, z) ＋ R・目 ×（w ／ D）。
+    //   目は 3D のカメラ（ふつう D より遠い）なので、w の向きを多く含む軸は 100% をこえる。出す途中は出した量 s でまぜる
+    static func lensMap(_ st: OrigamiState) -> [Double] {
+        let s = st.wsSC
+        guard st.wsMap, s > 0.001, !st.dim5 else { return lens(st.m4) }
+        let m = st.m4, c = m.columns, cs: [SIMD4<Double>] = [c.0, c.1, c.2, c.3]
+        let e4 = st.wsRc * SIMD4(st.wsEyeN[1], 0), ev = SIMD3(e4.x, e4.y, e4.z) * (s * (1 - st.projBlend) / max(0.5, st.camW))
+        let ew = ev + st.wsMEW * s                                          // 手前・奥の立方体を手で動かした分も
+        return cs.map { v in simd_length(SIMD3(v.x, v.y, v.z) + ew * v.w) }
+    }
     var body: some View {
         // 書きかえは角度の知らせ（1 秒 15 回まで）で。TimelineView(.animation) は間隔をあけても毎コマ画面全体の並べ直しが走って、絵のコマが落ちる
         //   前は ForEach(0..<4) の中で長さを計算していて、並びが変わらないので行の作り直しが飛ばされ、最初の数のまま止まっていた。
         //   長さは先に計算して、1 行ずつ値として渡す（値が変われば行も変わる）
         LiveRead(live: st.live) {
-            let vs = Self.lens(st.m4)
+            let vs = Self.lensMap(st), top = max(1, vs.max() ?? 1), mapOn = st.wsMap && st.wsSC > 0.001 && !st.dim5
             let _ = { AxisLenCard.last = vs.map { Int(($0 * 100).rounded()) } }()
             VStack(alignment: .leading, spacing: 3) {
-                Text("3D に出ている軸の長さ").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.text)
-                AxisLenRow(name: Glass.axisNames[0], col: st.axisColorUI(0, 4), v: vs[0])
-                AxisLenRow(name: Glass.axisNames[1], col: st.axisColorUI(1, 4), v: vs[1])
-                AxisLenRow(name: Glass.axisNames[2], col: st.axisColorUI(2, 4), v: vs[2])
-                AxisLenRow(name: Glass.axisNames[3], col: st.axisColorUI(3, 4), v: vs[3])
+                Text(mapOn ? "3D に出ている軸の長さ（奥を出す）" : "3D に出ている軸の長さ").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.text)
+                AxisLenRow(name: Glass.axisNames[0], col: st.axisColorUI(0, 4), v: vs[0], top: top)
+                AxisLenRow(name: Glass.axisNames[1], col: st.axisColorUI(1, 4), v: vs[1], top: top)
+                AxisLenRow(name: Glass.axisNames[2], col: st.axisColorUI(2, 4), v: vs[2], top: top)
+                AxisLenRow(name: Glass.axisNames[3], col: st.axisColorUI(3, 4), v: vs[3], top: top)
             }
             .padding(.horizontal, 9).padding(.vertical, 6)
             .background(UIC.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 9))
@@ -1189,12 +1290,14 @@ struct AxisLenCard: View {
 /// 札の 1 行：軸の名前・棒・%
 struct AxisLenRow: View {
     let name: String, col: Color, v: Double
+    var top = 1.0                                                          // 100% をこえる軸がある時（奥を出す）：棒はいちばん長い軸で 64 にして、100% の所に目盛り
     var body: some View {
         HStack(spacing: 5) {
             Text(name).font(.custom("KaTeX_Math-Italic", size: 12)).foregroundStyle(col).frame(width: 10)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.08)).frame(width: 64, height: 5)
-                Capsule().fill(col).frame(width: 64 * v, height: 5)
+                Capsule().fill(col).frame(width: 64 * min(1, v / top), height: 5)
+                if top > 1.001 { Rectangle().fill(Color.white.opacity(0.7)).frame(width: 1, height: 9).offset(x: 64 / top - 0.5) }
             }
             Text(String(format: "%.0f%%", v * 100)).font(.system(size: 9).monospacedDigit()).foregroundStyle(UIC.sub).frame(width: 30, alignment: .trailing)
         }

@@ -115,7 +115,7 @@ extension OrigamiState {
     /// 積分が見えている度合い（組み上がり 92% から。分解すると消す）
     /// 確かめ用：全部の段が積み終わった時刻（積み終わり ＋ 少し）
     var intFilledT: Double { let ST = intST(intM); return ST[intM - 1] + Self.intD + Self.intHOLD * 0.5 }
-    var intVis: Double { intOn ? max(0, min(1, (progress - 0.92) / 0.08)) * max(0, 1 - 4 * explodeE) : 0 }
+    var intVis: Double { intOn ? max(0, min(1, (progress - 0.92) / 0.08)) * (waterExplode ? 1 : max(0, 1 - 4 * explodeE)) : 0 }   // 水は分解しても残せる（waterExplode）
 }
 
 /// 景色の座標（y が上）を、描く側（z が上）へ

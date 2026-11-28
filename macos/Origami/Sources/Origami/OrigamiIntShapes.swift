@@ -153,7 +153,8 @@ extension OrigamiRenderer {
             let T = S.inverse * A0
             if let (_, TtTi) = Self.symSqrt3(T.transpose * T) { L = S * (T * TtTi) }
         }
-        return Self.ellipsoid(ctr, [ctr + L.columns.0, ctr + L.columns.1, ctr + L.columns.2], spin: spin, alpha: alpha)
+        let ctrS = ctr + st.wsShiftBox(c4 * Hh)                            // 見取り図のずれ
+        return Self.ellipsoid(ctrS, [ctrS + L.columns.0, ctrS + L.columns.1, ctrS + L.columns.2], spin: spin, alpha: alpha)
     }
     /// exactBall の、どの向きの立方体の玉にも使える形：玉の真ん中 c4（超立方体の座標）と、玉の入っている 3 本の軸 axes、半径 R。
     ///   x・y・z の向きから入れた立方体の玉は w（4D の奥行き）の方向にも広がるので、真ん中と 3 本の半径の先を写すだけでは
@@ -183,7 +184,8 @@ extension OrigamiRenderer {
             let T = S.inverse * A0
             if let (_, TtTi) = Self.symSqrt3(T.transpose * T) { L = S * (T * TtTi) }
         }
-        return Self.ellipsoid(ctr, [ctr + L.columns.0, ctr + L.columns.1, ctr + L.columns.2], spin: spin, alpha: alpha)
+        let ctrS = ctr + st.wsShiftBox(c4 * Hh)                            // 見取り図のずれ
+        return Self.ellipsoid(ctrS, [ctrS + L.columns.0, ctrS + L.columns.1, ctrS + L.columns.2], spin: spin, alpha: alpha)
     }
     /// 輪切りの形（1 段ぶん）を三角形で：pos＝その段が今いる w（飛んでいる間は着く所の形のまま動く）、ws＝形を決める w、eye＝カメラ
     /// 1 辺 1 の超立方体（[−½, ½]⁴）を、対角線の向き n ＝ (1,1,1,1)／2 で、n·p ＝ d の 3 次元の面で切った切り口（凸多面体）。

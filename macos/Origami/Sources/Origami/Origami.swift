@@ -121,6 +121,7 @@ final class OrigamiState: ObservableObject {
     @Published var foldMaxStages = 4          // 多段階の最大の段数（1〜4）。展開図の深さがこれより多い時は、近い深さをまとめる
     // ---- 自動ズーム（ウェブ版の「組み上げ時に大きさを自動で合わせる」と「大きさ ▾」：形が画面の何%を占めるか＝中心から端まで）----
     @Published var autoZoom = true            // 切ると、折りたたみ・分解でも今の大きさのまま
+    @Published var centerOrigin = true        // 原点（真ん中の立方体）を窓の真ん中に（切ると、形を囲む四角の真ん中に）
     // 展開図（0.5〜1）
     var zfNet = 0.85 { willSet { uiChanged() } }
     // 組み上がり（0.25〜0.85）
@@ -207,6 +208,22 @@ final class OrigamiState: ObservableObject {
     // ---- 下水道（ウェブ版の穴の工事・排水口・通気口。OrigamiDrain.swift）----
     @Published var drainMode = 0                                    // 抜き方：0 底を全部開ける・1 小さい排水口（渦）・2 交互
     @Published var holesOpenSet = false                             // 排水口：栓をする（ふつう）／開けっぱなし（工事済みの時だけ）
+    @Published var waterExplode = true                               // 分解しても水を残す（水を注いでいる時のバラし方は waterXpMode）
+    @Published var wsByDepth = false                                 // 水の見取り図：今の向きでいちばん奥に写っている胞を引き出す（切ると、いつも箱の底 −W）
+    @Published var wsHatch = true                                    // 4D の奥を借りた所の目印（w の向きにのびた横の胞を強い乗算色に。mulCell）
+    @Published var wsMap = true                                     // 4D の奥行きを 3D の奥行きに（本来の大きさ・正面はそのまま。wsMapOff）
+    @Published var wsLos = false                                     // 正面は見た目そのまま（奥行きの分は視線にそって。wsLosFix）
+    @Published var wsRigid = true                                    // 奥を出した形を、ひとつの立体として 3D で回す（wsRotNow）
+    @Published var wsAsm = false                                     // 組み上げモード「奥を出す」：組み上がると、今の向きでいちばん奥の胞が外へ出る（下のボタン）
+    @Published var wsAuto = true                                     // 見取り図：バラすと、今の向きでいちばん奥に写る胞を自動で出す（向き wsAutoDir・量 wsAutoAmt）
+    @Published var wsAutoDir = 0
+    @Published var wsAutoAz = 57.0                                   // 出す向きの方位（度。0 右・90 上・180 左・270 下）
+    @Published var wsAutoEl = 0.0                                    // 出す向きの高さ（度。＋ 画面の奥へ・− 手前へ。−90〜90＝まっすぐ）
+    @Published var wsAutoAmt = 1.0                                   // 出す量（胞の大きさの何個分。0.3〜2.5）
+    @Published var wsDepth = false                                   // 見取り図「4D と 3D」：引き出すと 4D で大きく（wsTrue）、画面の奥へもさがって 3D の遠近で小さく
+    @Published var wsTrue = true                                    // 見取り図で引き出した胞の大きさ：切＝等倍（写った大きさのまま）・入＝遠近（引き出すほど本来の大きさへ大きく）
+    @Published var xpFree = true                                     // 自由分解：バラすと番号のバッジが出て、胞をつかんで好きな所へ動かせる（xpFreeOn）
+    @Published var waterXpMode = 1 /* 2 自由分解（バッジ） */                                   // 水を注いでいる時のバラし方：0 バラバラ（真ん中に水・離れた胞にうすい水）・1 見取り図（w を画面の奥へずらす。wSpread）
     @Published var waterVent = true                                 // 通気口：あり＝空気が入ってふつうに抜ける、なし＝ごぼごぼゆっくり
     var waterCyc = 0, waterDOpen = 0.0, waterHEq = 0.0, waterEmptyT: Double? = nil   // 1 回りの数（交互の入れ替え）・開けっぱなしの水の深さ・つり合う水位
     var waterLid = 0.0, waterBLid = 0.0                             // 上のふた・底の栓の開き具合
@@ -653,6 +670,9 @@ final class OrigamiState: ObservableObject {
     // 回転の行列（毎コマ 1 回作って使い回す）
     // 角度の往復の間だけの、見る向きの 3D の回転（往復が決める 6 つの角度の上から、さらに 3D で回す）。往復が止まったら X-Y・X-Z・Y-Z に入れて元にもどす
     var view3 = matrix_identity_double4x4
+    // リセット・補正・まっすぐの後に、大きさと見る所（真ん中）を決め直す合図。ふだんは回しても決め直さない（息をするように揺れるので）が、
+    //   向きを決め直すボタンの後は、前の向きの真ん中のままだと図形が窓の真ん中からずれていた（2026-11-28）。なめらかに動き終わってから 1 回
+    var refitReq = false, refitSeq = 0
     private(set) var m4 = matrix_identity_double4x4, r4a = matrix_identity_double4x4, c3 = matrix_identity_double4x4, l3 = matrix_identity_double4x4, rxy = matrix_identity_double4x4
     static func R(_ i: Int, _ j: Int, _ t: Double) -> simd_double4x4 {
         var m = matrix_identity_double4x4
@@ -716,6 +736,8 @@ final class OrigamiState: ObservableObject {
     }
     /// 離す量（3D）。組み上がり：外向きへ（新しい次元の向きは斜めへ逃がす）、展開図：中心からの距離に比例して広げる。途中は折り具合で混ぜる
     func explodeOffsets(_ CV: [[SIMD3<Double>]], _ n: Int) -> [SIMD3<Double>] {
+        if xpFreeOn && n <= 4 { let e = explodeE; return Self.cells(n).map { wsV[Self.cellWsId($0, n)] * e } }   // 自由分解：つかんで動かした所へ
+        if intOn && waterExplode && waterXpMode == 1 { return CV.map { _ in .zero } }   // 積分・玉を詰める時も（2026-11-28）   // 水を注いでいる時は、胞を離さず「水の見取り図」（wSpread）に
         let S = 1.8, DF = 2.2 * xpDistK, GN = 1.2 * xpDistK, last = CV.count - 1
         let m = Self.smoother(max(0, min(1, progress)))
         let ctr = CV.map { vs in vs.reduce(SIMD3<Double>(0, 0, 0), +) / Double(vs.count) }, c0 = ctr[0]
@@ -781,6 +803,7 @@ final class OrigamiState: ObservableObject {
     func toggle6() { let t = !(allW && all3D); spinX = t; spinY = t; spinZW = t; spinXY = t; spinXZ = t; spinYZ = t }
     /// 補正：z を画面に垂直に立て直す（z を傾ける Z-W・X-Z・Y-Z を 0 に、その回転も止める。X-W・Y-W・X-Y はそのまま）
     func snap() {
+        refitReq = true
         zw = 0; xz = 0; yz = 0; spinZW = false; spinXZ = false; spinYZ = false; pend[2] = 0; pend[3] = 0; pend[4] = 0
         stepRemain[2] = 0; stepVel[2] = 0                                  // Z-W の 90° の残りも捨てる
         // なめらかに回っている途中なら、行き先の Z-W・X-Z・Y-Z も 0 に（でないと次のコマで回転が上書きして、補正が消える）
@@ -791,23 +814,52 @@ final class OrigamiState: ObservableObject {
     ///   絵を画面の中で回す（見る向きの軸のまわり。4D の回転・手前への傾きはそのまま）。ななめになった y 軸を真上へ、など。なめらかに 0.4 秒で
     func straighten() {
         updateMats()
-        let cols = (0..<4).map { SIMD2<Double>(m4[$0][0], m4[$0][1]) }    // 軸 k の画面の上の向き（原点のそばの写り：回したあとの x・y）
+        // 軸 k の画面の上の向き：今のカメラ（見る所 center・距離 dist）で、原点と軸の上の点を実際に写した向き。
+        //   前は回転の行列の列（正面から平行に見た向き）だったので、見る所が原点からずれていると遠近の分だけ斜めに残った（2026-11-28）
+        let wi = wix(4), cc = center[wi], dd = dist[wi]
+        func scr(_ p: SIMD3<Double>) -> SIMD2<Double> { let z = max(0.1, dd - p.z); return SIMD2((p.x - cc.x) / z, (p.y - cc.y) / z) }
+        let o0 = scr(place4([0, 0, 0, 0]).0)
+        let cols = (0..<4).map { k -> SIMD2<Double> in var e = [0.0, 0, 0, 0]; e[k] = 0.3; return (scr(place4(e).0) - o0) * dd }
         let order = (0..<4).sorted { simd_length(cols[$0]) > simd_length(cols[$1]) }
         // 2 本は写ると直角とはかぎらないので、どちらか 1 本をぴったりに：長さが同じくらい（15% 以内）なら縦に近いほう（ななめの y 軸を真上へ）、ちがえば長いほう
         let a = cols[order[0]], b = cols[order[1]], q = Double.pi / 2
         func off(_ v: SIMD2<Double>) -> Double { let th = atan2(v.y, v.x); return (th / q).rounded() * q - th }   // いちばん近い 90° の倍数へのずれ（−45°〜45°）
         func vert(_ v: SIMD2<Double>) -> Double { abs(v.y) / max(1e-9, simd_length(v)) }
         guard simd_length(a) > 1e-3 else { return }
+        // もう 1 本がそろっていれば何もしない（前は押すたびに、そろえる軸が 2 本の間で入れかわって、向きが行ったり来たりした）
+        if abs(off(a)) < 0.004 || (simd_length(b) > 0.85 * simd_length(a) && abs(off(b)) < 0.004) { return }
         let pick = simd_length(b) > 0.85 * simd_length(a) && vert(b) > vert(a) ? b : a
         let phi = off(pick)
         guard abs(phi) > 1e-4 else { return }
         spinXY = false; spinXZ = false; spinYZ = false
+        refitReq = true
         if pp != nil { view3 = Self.R(0, 1, phi) * view3; updateMats(); return }
         let r = Self.decompose(Self.R(0, 1, phi) * c3, [xy, xz, yz])
         tween = ([ax, ay, zw, xy, xz, yz], [ax, ay, zw, r[0], r[1], r[2]], 0, 0.4, projBlend, projBlend)
     }
+    /// 消える軸を入れかえる（W キー）：いつもの W 消失（X-W・Y-W・Z-W が 0）でなければ、まず W 消失へ。
+    ///   もう W 消失なら、押すたびに X 消失 → Y 消失 → Z 消失 → W 消失…（その軸を 4D で 90° 回して奥へ引っこめ、かわりに w を出す）。
+    ///   3D の向き（X-Y・X-Z・Y-Z）はそのまま。4D の回し続けるは止める。0.6 秒でなめらかに。back：逆まわり（⇧W は W 消失へ直接）
+    func vanishTarget(_ v: Int) -> [Double] { var a = [0.0, 0, 0]; if v < 3 { a[v] = .pi / 2 }; return a }
+    func vanishNow() -> Int? {
+        let cur = tween?.to ?? [ax, ay, zw, xy, xz, yz]
+        for v in [3, 0, 1, 2] { let t = vanishTarget(v); if (0..<3).allSatisfy({ abs(Self.wrapPi(cur[$0] - t[$0])) < 1e-3 }) { return v } }
+        return nil
+    }
+    func vanishW(next: Bool = false) {
+        let order = [3, 0, 1, 2]                                            // W → X → Y → Z → W
+        var v = 3
+        if next, let now = vanishNow(), let i = order.firstIndex(of: now) { v = order[(i + 1) % 4] }
+        if pp != nil { stopPP() }
+        if cycling { cycling = false }
+        spinX = false; spinY = false; spinZW = false; spin4Saved = nil; spin4FadeOut = false
+        stepRemain = [0, 0, 0]; stepVel = [0, 0, 0]; pend[0] = 0; pend[1] = 0; pend[2] = 0
+        asmLand = nil; refitReq = true
+        let t = vanishTarget(v), base = tween?.to ?? [ax, ay, zw, xy, xz, yz]
+        tween = ([ax, ay, zw, xy, xz, yz], [t[0], t[1], t[2], base[3], base[4], base[5]], 0, 0.6, projBlend, projBlend)
+    }
     /// リセット：回転を止めて、全部の角度を 0 に（正面）
-    func resetAll() { memUp = nil; memDown = nil; asmLand = nil; asmPose = 0; asmVanish = 3; if unfPose >= 2 { unfPose = 0 }; stopSpins(); stopPP(); cycling = false; tween = nil; stepRemain = [0, 0, 0]; stepVel = [0, 0, 0]; presetPar = nil; viewSel = -1; pan = [.zero, .zero]; reset() }
+    func resetAll() { refitReq = true; memUp = nil; memDown = nil; asmLand = nil; asmPose = 0; asmVanish = 3; if unfPose >= 2 { unfPose = 0 }; stopSpins(); stopPP(); cycling = false; tween = nil; stepRemain = [0, 0, 0]; stepVel = [0, 0, 0]; presetPar = nil; viewSel = -1; pan = [.zero, .zero]; reset() }
     func stopSpins() { spinX = false; spinY = false; spinZW = false; spinXY = false; spinXZ = false; spinYZ = false; spin4Saved = nil; spin4FadeOut = false; spin4K = 1; if spin5 { spin5 = false } }
     /// ゆがみなしで開く時：4D の回し続ける（X-W・Y-W・Z-W）を 3D（X-Z・Y-Z・X-Y）に置きかえる（展開図をゆがませずに回し続ける）
     func swapSpinsTo3D() {
@@ -851,6 +903,7 @@ final class OrigamiState: ObservableObject {
         else { presetPar = projBlend >= 0.5 ? 1 : 0; presetHold = SIMD3(ax, ay, zw) }
     }
     func tickView(_ dt: Double) {
+        if refitReq && tween == nil { refitReq = false; refitSeq += 1 }
         if pp != nil { return }                                           // 往復中は、往復が角度と投影を決める
         if var tw = tween {
             tw.t += dt
@@ -888,6 +941,10 @@ final class OrigamiState: ObservableObject {
             if abs(d) <= sp { progress = target; playing = false } else { progress += d > 0 ? sp : -sp }
         }
         flashT += dt
+        // 水の見取り図：バラすのをやめて くっついたら、引っぱった胞の位置を全部もどす（次にバラした時は はじめの形から）
+        wsAsmK += ((wsAsm ? 1 : 0) - wsAsmK) * min(1, dt / 0.25); if abs(wsAsmK - (wsAsm ? 1 : 0)) < 1e-3 { wsAsmK = wsAsm ? 1 : 0 }   // 奥を出す：0.6 秒くらいで出る・もどる
+        if wSpread < 0.001 || !wsRefSet { wsRefC3 = c3; wsRefSet = true }                                 // 出していない間は、今の向きを覚えておく（出しはじめの向き）
+        if wSpread < 0.001 && !wsGrab && (wsVec != Self.wsDef || wsV.contains { $0 != .zero } || wsMFar != .zero || wsMNear != .zero) { wsResetAll() }   // 出していない時（バラしていない・奥を出すを切った）
         if lastProg < 0.999 && progress >= 0.999 { flashT = 0 }
         lastProg = progress
         asmTick()                                                          // 組み上がりの向きへ回す・展開で W 消失へもどす
@@ -918,13 +975,13 @@ final class OrigamiState: ObservableObject {
                 if intBallSpin != s.intBallSpin { intBallSpin = s.intBallSpin }
             }
         } else if intOn && intMethod == 2 {                                // 玉を詰める：組み上がっている時だけ
-            if !intPaused && progress >= 0.92 && explodeE < 0.25 { ballsTick(dt) }
+            if !intPaused && progress >= 0.92 && (explodeE < 0.25 || waterExplode) { ballsTick(dt) }
             if !intItems.isEmpty { intItems = [] }
         } else if intOn && intMethod == 1 {                                // 4 次元の水：組み上がっている時だけ時間を進める
-            if progress >= 0.92 && explodeE < 0.25 { waterTick(dt) }       // 一時停止中も水は動かす（注ぐのを止めるだけ。水面は静かになっていく）
+            if progress >= 0.92 && (explodeE < 0.25 || waterExplode) { waterTick(dt) }       // 一時停止中も水は動かす（注ぐのを止めるだけ。水面は静かになっていく）
             if !intItems.isEmpty { intItems = [] }
         } else if intOn {                                                  // 積分：組み上がっている時だけ時間を進める
-            if !intPaused && progress >= 0.92 && explodeE < 0.25 {
+            if !intPaused && progress >= 0.92 && (explodeE < 0.25 || waterExplode) {
                 intT += dt
                 // 1 往復：入れて取り出して空になったら、そこで止める（「最初から」でもう一度）
                 if intOnce { let c = intCycleT; if intT >= c { intT = c - 1e-6; intPaused = true } }
@@ -1010,15 +1067,263 @@ final class OrigamiState: ObservableObject {
             v.x *= k; v.y *= k; v.z = v.z * cos(zw) * k
         }
         v = rxy * v
-        return (SIMD3(v.x, v.y, v.z), k)
+        let s = wsSC                                                       // 水の見取り図の 1 つ下のたとえ：箱の z（水が上がる向き）でずらす
+        let pp = SIMD3(v.x, v.y, v.z)
+        guard s > 0 else { return (pp, k) }
+        let off = wsOff(p[2], s) + wsCells(p[0], p[1], p[2], 0, 3) * s
+        return (pp + (wsLos ? wsLosFix(pp, off, 3) : off), k)
     }
     /// 4 次元（右の超立方体）：X-W → Y-W → Z-W → X-Y → X-Z → Y-Z、w を遠近で
     func place4(_ p: [Double]) -> (SIMD3<Double>, Double) {
         let v = m4 * SIMD4(p[0], p[1], p[2], p[3])
-        let D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - projBlend)   // 平行投影の分だけ縮みを 1 へ
-        return (SIMD3(v.x * k, v.y * k, v.z * k), k)
+        let s = wsSC                                                       // 水の見取り図：4D → 3D に写した形はそのまま、w に比例してずらすだけ（下の wsOff）
+        let pbE = s > 0 && wsAnyM && !wsMap ? max(projBlend, wsPull(p[0], p[1], p[2], p[3], wsFar ? v.w : p[3])) : projBlend   // 引き出した胞ほど本来の大きさに
+        let D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)   // 平行投影の分だけ縮みを 1 へ
+        let pp = SIMD3(v.x * k, v.y * k, v.z * k)
+        guard s > 0 else { return (pp, k) }
+        if wsMap { return (pp + wsMapOff(pp, k, s, 4, v.w), k) }                // 4D の奥行きを 3D の奥行きに
+        let off = wsOff(wsFar ? v.w : p[3], s) + wsCells(p[0], p[1], p[2], p[3], 4) * s
+        return (pp + (wsLos ? wsLosFix(pp, off, 4) : off), k)
     }
     func place(_ p: [Double], _ n: Int) -> (SIMD3<Double>, Double) { n == 3 ? place3(p) : n == 4 ? place4(p) : place5(p) }
+    // 水の見取り図（2026-11-28）：4 次元の水を注いでいる時にバラすと、ふつうの分解の代わりにこれになる。学校で描く立方体の見取り図
+    //   （奥行きをななめ上にずらして描く）の 1 つ上：箱の w（水が上がっていく向き。回した向きに関係なく、箱そのものの w）を、
+    //   画面の奥＋少し上（右）へずらして描く。4D → 3D に写した形（奥ほど小さい）はそのまま。底の立方体（w ＝ −1）がいちばん奥へ抜け、ふた（w ＝ ＋1）は
+    //   その場に残り、横の胞と水はその間に引きのばされる＝「奥 → 水 → 手前」が重ならずに並ぶ。水の計算（本物の 4D）はそのままで、描き方だけ
+    //   底の立方体は手でつかんで動かせる（wsVec：いっぱいに引き出した時の底のずれ。つかんで動かした所にとどまる）
+    var wSpread: Double {
+        // 組み上げモード「奥を出す」（wsAsm、2026-11-28）：分解しなくても、組み上がっていくと いちばん奥の胞が外へ出る（中身がなくても）
+        let asm = Self.smoother(wsAsmK) * Self.smoother(max(0, min(1, (progress - 0.85) / 0.15)))   // 押した時も、なめらかに出る・もどる（wsAsmK）
+        let xp = intOn && waterExplode && waterXpMode == 1 && !xpFreeOn ? explodeE : 0   // 水・積分・玉を詰める、どれでも
+        return max(asm, xp)
+    }
+    // 自由分解（2026-11-28）：バラすと番号のバッジが出て、どの胞もつかんで好きな所へ動かせる（胞の形はそのまま＝画面の写り方のまま、
+    //   ずれ wsV[胞] だけ動く）。くっつけると全部もどる。4 次元の水を注いでいる時は、水だけがゴムのようにのびて、
+    //   どの胞にはりついているかを見せる（壁に触れている水はその胞と同じだけ動き、間はなめらかに：xfWater）
+    var xpFreeOn: Bool { !counting && (intOn ? waterExplode && waterXpMode == 2 : xpFree) }   // 水を注いでいる時は、水のバラし方（waterXpMode）で 2 を選んだ時だけ
+    /// バラしている間は、本物の 4D の水（ナビエ–ストークス）を一時停止して、軽い浅水の水で描く（くっつけたら止めた所から続き）
+    //   色水（ルービック・七色ペンキ・縞・同心・墨流し）は本物の 4D の水でしか運べないので、その時は止めない
+    var nsPausedXp: Bool { intOn && intMethod == 1 && !waterFree && explodeE > 0.01 && !(waterRainbow && (waterRainbowDye || waterRainbowFlat)) }
+    var waterNSNow: Bool { waterNS && !nsPausedXp }
+    var xfS: Double { xpFreeOn ? explodeE : 0 }
+    /// 胞 → ずれの番号（−X 0, +X 1, −Y 2, +Y 3, −Z 4, +Z 5, −W 6, +W 7。3D の窓の真ん中 −Z ＝ 4・ふた +Z ＝ 5）
+    static func cellWsId(_ c: Cell, _ n: Int) -> Int {
+        switch c { case .center: return (n - 1) * 2; case .cap: return (n - 1) * 2 + 1; case .arm(let a, let s): return a * 2 + (s > 0 ? 1 : 0) }
+    }
+    // 1 コマに 1 回だけ決める値（点ごとに計算しなおさない。前は点ごとに配列を作っていて、形を作るのが 2 倍おそくなった）
+    var wsSC = 0.0, xfSC = 0.0, wsA3 = SIMD3<Double>(0, 0, 0), wsA4 = SIMD3<Double>(0, 0, 0)
+    var wsBx = SIMD3<Double>(0, 0, 0), wsBy = SIMD3<Double>(0, 0, 0), wsBz = SIMD3<Double>(0, 0, 0), wsBw = SIMD3<Double>(0, 0, 0)
+    func wsUpdate() {
+        wsSC = wSpread; xfSC = xfS
+        // 4D と 3D（wsDepth）：画面の上で引き出した分だけ、画面の奥へもさげる（0.7 倍）＝4 次元の奥から出すと大きくなり、
+        //   3 次元（画面）から離れると小さくなる。両方が同時に見える
+        func dep(_ v: SIMD3<Double>) -> SIMD3<Double> { wsDepth ? v + SIMD3(0, 0, -0.7 * simd_length(SIMD2(v.x, v.y))) : v }
+        // ひとつの立体として回す（wsRigid、2026-11-29）：引き出すずれを、出しはじめた時の向きからの 3D の回転（c3）といっしょに回す
+        //   ＝のびた形が 1 つの立体のように、ドラッグの 3D 回転でそのまま回る。切ると、ずれはいつも画面に固定
+        let R = wsRotNow()
+        wsRc = R
+        do {
+            let c4 = R * SIMD4((wsMFar + wsMNear) * 0.5, 0), w4 = R * SIMD4((wsMNear - wsMFar) / (2 * Self.half), 0)
+            wsMEC = SIMD3(c4.x, c4.y, c4.z); wsMEW = SIMD3(w4.x, w4.y, w4.z)
+        }
+        // 目の位置は、出し終わって止まったら覚えたままにする（2026-11-29）：前は毎コマ今のカメラの目を使っていたので、
+        //   ホイールで寄る・離れると、引き出す量まで変わって胞の間が空いた。出している途中（動いている間）は今の目について行く
+        let settled = wsSC > 0.001 && abs(wsSC - wsSCPrev) < 1e-5; wsSCPrev = wsSC
+        if !settled || !wsEyeLock {
+            for (j, nn) in [3, 4].enumerated() { let i = wix(nn); wsEyeN[j] = SIMD3(center[i].x, center[i].y, dist[i]) }
+            wsEyeLock = settled
+        }
+        func rot(_ v: SIMD3<Double>) -> SIMD3<Double> { let r = R * SIMD4(v, 0); return SIMD3(r.x, r.y, r.z) }
+        let k = 1 / (2 * Self.half), V = wsV.map { dep(rot($0)) }
+        // 奥の胞を自動で出す（wsAuto）：今の向きでいちばん奥（4D の奥行き）に写る胞を、画面の決まった向きへ、決まった量だけ出す。手で引いた分（wsVec）は足す
+        //   向きは自由（2026-11-28）：方位 wsAutoAz（画面の中で、右から左回りの角度）と高さ wsAutoEl（＋ 画面の奥へ・− 手前へ）
+        let az = wsAutoAz * .pi / 180, el = wsAutoEl * .pi / 180
+        let autoDir = SIMD3<Double>(cos(el) * cos(az), cos(el) * sin(az), -sin(el))
+        let autoV = wsAuto ? autoDir * (wsAutoAmt * 2.0) : SIMD3<Double>(0, 0, 0)
+        wsVecE = dep(rot(wsVec + autoV))
+        wsA3 = (V[0] + V[1] + V[2] + V[3] + V[4] + V[5]) * 0.5; wsA4 = wsA3 + (V[6] + V[7]) * 0.5
+        wsBx = (V[1] - V[0]) * k; wsBy = (V[3] - V[2]) * k; wsBz = (V[5] - V[4]) * k; wsBw = (V[7] - V[6]) * k
+        // 引き出した量（0〜1）：胞の大きさ 1 つ分（2.0）引き出すと、その胞は 4D の遠近の縮みが消えて本来の大きさに
+        wsM = V.map { min(1, simd_length($0) * wsSC / 2.0) }; wsMAuto = min(1, simd_length(wsVecE) * wsSC / 2.0)
+        wsAnyM = wsTrue && (wsMAuto > 1e-4 || wsM.contains { $0 > 1e-4 })   // 等倍（wsTrue 切）の時は大きさを変えない
+    }
+    // 引き出すと本来の大きさに（2026-11-28）：4 次元の 8 つの胞は本当は同じ大きさの立方体。内側（w の奥）の胞が小さいのは 4D の遠近のせい。
+    //   引き出した胞ほど 4D の遠近をはずして（平行投影へ）、いっぱいに引き出すと本来の大きさになる。間の胞と水は、ずれと同じ重みでなめらかに
+    var wsM = [Double](repeating: 0, count: 8), wsMAuto = 0.0, wsAnyM = false
+    @inline(__always) func wsPull(_ x: Double, _ y: Double, _ z: Double, _ w: Double, _ d: Double) -> Double {
+        let H2 = 2 * Self.half, H = Self.half
+        var t = wsMAuto * (H - d) / H2
+        t += wsM[0] * (H - x) / H2 + wsM[1] * (H + x) / H2 + wsM[2] * (H - y) / H2 + wsM[3] * (H + y) / H2
+        t += wsM[4] * (H - z) / H2 + wsM[5] * (H + z) / H2 + wsM[6] * (H - w) / H2 + wsM[7] * (H + w) / H2
+        return max(0, min(1, t))
+    }
+    /// 自由分解の水のずれ：8 つ（3D は 6 つ）の壁までのきょりで重みをつけた、胞のずれの平均（壁の上ではその胞のずれそのもの）
+    @inline(__always) func xfWater(_ c0: Double, _ c1: Double, _ c2: Double, _ c3: Double, _ n: Int) -> SIMD3<Double> {
+        guard xfSC > 0 else { return .zero }
+        let H = Self.half
+        var num = SIMD3<Double>(0, 0, 0), den = 0.0
+        for a in 0..<(n == 3 ? 3 : 4) {
+            let c = a == 0 ? c0 : a == 1 ? c1 : a == 2 ? c2 : c3
+            let dm = max(0, H + c), dp = max(0, H - c), wm = 1 / (dm * dm + 1e-4), wp = 1 / (dp * dp + 1e-4)
+            num += wsV[2 * a] * wm + wsV[2 * a + 1] * wp; den += wm + wp
+        }
+        return num * (xfSC / den)
+    }
+    // はじめの引き出し方：画面のまっすぐ奥へ（バラす前の見え方・角度のまま。前はななめ上へ引き出していて、バラすと絵がゆがんで見えた）。
+    //   そこからつかんで引っぱると、横から見たように開いていく
+    //   → さらに（2026-11-28）：まっすぐ奥でも遠近で奥がすぼんで見えたので、はじめは何も引き出さない。バラすとバッジが出て、
+    //   底や好きな胞をつかんで引っぱると開いていく（絵はバラす前とまったく同じから始まる）
+    static let wsDef = SIMD3<Double>(0, 0, 0)
+    var wsVec = OrigamiState.wsDef, wsGrab = false
+    /// 見取り図のずれ（箱の座標 b の点）：自分で写し方を計算している中身（玉・積分の形・内接球）も、同じだけずらす（2026-11-28）
+    @inline(__always) func wsShiftBox(_ b: SIMD4<Double>) -> SIMD3<Double> {
+        guard wsSC > 0 else { return .zero }
+        if wsMap {                                                          // 玉・形の真ん中も同じように（大きさの変化までは入れない）
+            let v = m4 * b, D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - projBlend)
+            return wsMapOff(SIMD3(v.x * k, v.y * k, v.z * k), k, wsSC, 4, v.w)
+        }
+        return wsOff(wsFar ? (m4 * b).w : b.w, wsSC) + wsCells(b.x, b.y, b.z, b.w, 4) * wsSC
+    }
+    /// 奥の胞の決め方：自動で出す時か「向きに合わせて」の時は、今の向きの 4D の奥行き。ほかは箱の w
+    var wsFar: Bool { wsByDepth || wsAuto }
+    /// 自動で出す向き：右上（おすすめ）・上・右・左上・3D の対角線（右上の奥。画面の奥行きにも出すので、3D の遠近で奥ほど小さく並ぶ）
+    static let wsAutoDirs: [SIMD3<Double>] = [simd_normalize(SIMD3(0.55, 0.85, 0)), SIMD3(0, 1, 0), SIMD3(1, 0, 0), simd_normalize(SIMD3(-0.55, 0.85, 0)), simd_normalize(SIMD3(1, 1, -1.2))]
+    var wsVecE = SIMD3<Double>(0, 0, 0)                                  // wsVec（4D と 3D の時は画面の奥へもさげた）
+    @inline(__always) func wsOff(_ w: Double, _ s: Double) -> SIMD3<Double> { wsVecE * (s * (Self.half - w) / (2 * Self.half)) }
+    /// 底の立方体（w ＝ −1）の真ん中が、画面のどこに写っているか（つかむ所）
+    //   左の窓（3D の立方体）も同じ：底の正方形（z ＝ −1）。どちらの窓でつかんでも、同じずれ（wsVec）を動かす
+    //   wsByDepth：箱の w の代わりに、今の向きの 4D の奥行き（回したあとの w）でずらす＝いちばん奥に写っている胞を引き出す
+    //   （X 消失の向きなら −X の胞が奥＝内側の立方体。それが外へ出て、水と水面もそれについてのびる）
+    func wsFarAxis() -> (Int, Double) {
+        guard wsFar else { return (3, 1) }
+        var a = 3, best = -1.0
+        for j in 0..<4 where abs(m4[j][3]) > best { best = abs(m4[j][3]); a = j }
+        return (a, m4[a][3] >= 0 ? 1 : -1)
+    }
+    func wsBottom(_ n: Int) -> [Double] {
+        if n == 3 { return [0, 0, -Self.half] }
+        var p = [0.0, 0, 0, 0]; let (a, sg) = wsFarAxis(); p[a] = -Self.half * sg; return p
+    }
+    //   全部の胞をつかめる（2026-11-28）：胞ごとに引き出すずれ wsV（−X, +X, −Y, +Y, −Z, +Z, −W, +W の順）。点 p のずれは
+    //   Σ wsV[c] ×（その胞の側にどれだけ近いか：反対の胞で 0・その胞で 1）＝引っぱった胞は動き、反対の胞は残り、間はゴムのようにまっすぐのびる。
+    //   3D の窓は −X〜+Z の 6 つ（4D と同じ向きのずれを使う）
+    var wsV = [SIMD3<Double>](repeating: .zero, count: 8), wsGrabCell = -1   // つかんでいる胞（−1 ＝ 自動で引き出す底／いちばん奥）
+    @inline(__always) func wsCells(_ x: Double, _ y: Double, _ z: Double, _ w: Double, _ n: Int) -> SIMD3<Double> {
+        n == 3 ? wsA3 + wsBx * x + wsBy * y + wsBz * z : wsA4 + wsBx * x + wsBy * y + wsBz * z + wsBw * w
+    }
+    /// つかめる所：自動で引き出す底（−1）と、胞の真ん中（0〜7）
+    func wsCands(_ n: Int) -> [(Int, [Double])] {
+        var r: [(Int, [Double])] = [(-1, wsBottom(n))]
+        for c in 0..<(n == 3 ? 6 : 8) { var p = [Double](repeating: 0, count: n); p[c / 2] = c % 2 == 0 ? -Self.half : Self.half; r.append((c, p)) }
+        return r
+    }
+    /// 押した所に近い胞（いちばん近いもの。自動の底が先）。なければ nil
+    func wsHit(_ n: Int, _ at: CGPoint, size: CGSize) -> Int? {
+        if n <= 4 && xfS > 0.05 {                                          // 自由分解：番号のバッジ（胞の真ん中）の近く
+            let cs = Self.cells(n), L = labels[wix(n)]; guard L.count == cs.count else { return nil }
+            var best: (Int, Double)? = nil
+            for ci in cs.indices { guard let c = gravScreen(n, L[ci], size: size) else { continue }
+                let d = Double(hypot(at.x - c.x, at.y - c.y)); if d < 45 && (best == nil || d < best!.1) { best = (Self.cellWsId(cs[ci], n), d) } }
+            return best?.0
+        }
+        // 4D の奥行きを 3D に（wsMap）の時はつかまない（2026-11-29）：形の上を押しても底や胞をつかんでしまい、出したあとに回せなかった。
+        //   ドラッグはふつうの回転になる（ずれを手で引く必要がない写し方）
+        guard n <= 4, wSpread > 0.05 else { return nil }
+        if wsMap {                                                          // 手前（101）・奥（100）の立方体だけつかめる。ほかの所のドラッグはふつうに回す
+            guard n == 4 else { return nil }
+            let (a, sg) = wsDepthAxis(), b = (a + 1) % 4
+            var best: (Int, Double)? = nil
+            for (id, sgn) in [(100, -sg), (101, sg)] {
+                var p = [0.0, 0, 0, 0]; p[a] = sgn * Self.half
+                guard let c = gravScreen(n, place(p, n).0, size: size) else { continue }
+                var e = p; e[b] = Self.half
+                guard let ce = gravScreen(n, place(e, n).0, size: size) else { continue }
+                let d = Double(hypot(at.x - c.x, at.y - c.y)), r = max(24, 0.8 * Double(hypot(ce.x - c.x, ce.y - c.y)))
+                if d < r && (best == nil || d < best!.1) { best = (id, d) }
+            }
+            return best?.0
+        }
+        var best: (Int, Double)? = nil
+        for (id, p) in wsCands(n) {
+            guard let c = gravScreen(n, place(p, n).0, size: size) else { continue }
+            var e = p; let b = ((id < 0 ? wsFarAxis().0 : id / 2) + 1) % n; e[b] = Self.half
+            guard let ce = gravScreen(n, place(e, n).0, size: size) else { continue }
+            let d = hypot(at.x - c.x, at.y - c.y), r = max(24, 0.9 * hypot(ce.x - c.x, ce.y - c.y))
+            let de = Double(d) - (id < 0 ? 8 : 0)                                   // 自動の底は少しえらばれやすく（胞の真ん中と重なる時）
+            if d < r && (best == nil || de < best!.1) { best = (id, de) }
+        }
+        return best?.0
+    }
+    /// つかんで動かす：つかんだ胞の真ん中が指についてくるように（奥行きはそのまま）
+    func wsDrag(_ n: Int, _ dx: Double, _ dy: Double, size: CGSize) {
+        if xfS > 0.05, size.height > 1, n <= 4 {                          // 自由分解：つかんだ胞のバッジが指についてくるように
+            let cs = Self.cells(n), L = labels[wix(n)], e = xfS
+            guard let ci = cs.indices.first(where: { Self.cellWsId(cs[$0], n) == wsGrabCell }), ci < L.count, wsGrabCell >= 0 else { return }
+            let z = max(0.1, dist[wix(n)] - L[ci].z), perPt = 2 * z * tan(22.5 * Double.pi / 180) / Double(size.height)
+            wsV[wsGrabCell] += SIMD3(dx * perPt, -dy * perPt, 0) / e; uiChanged(); return
+        }
+        let s = wSpread; guard s > 0.05, size.height > 1 else { return }
+        if wsGrabCell >= 100 {                                             // 4D の奥行きを 3D に：手前・奥の立方体
+            let (a, sg) = wsDepthAxis(), far = wsGrabCell == 100
+            var p = [0.0, 0, 0, 0]; p[a] = (far ? -sg : sg) * Self.half
+            let i = wix(n), z = max(0.1, dist[i] - place(p, n).0.z)
+            let perPt = 2 * z * tan(22.5 * Double.pi / 180) / Double(size.height)
+            if wsDragMode == 1 {                                            // ⇧：w の向きにのばす・縮める（上へ＝のばす。正面からでも奥・手前へ）
+                let e = wsEyeN[1] * ((1 - projBlend) / max(0.5, camW)) + (wsMNear - wsMFar) / (2 * Self.half)
+                guard simd_length(e) > 1e-6 else { return }
+                let u = simd_normalize(e) * (-dy * perPt / s)
+                if far { wsMFar -= u } else { wsMNear += u }
+            } else {
+                let d4 = wsRc.transpose * SIMD4(dx * perPt / s, -dy * perPt / s, 0, 0), dl = SIMD3(d4.x, d4.y, d4.z)
+                if wsDragMode == 2 { wsMFar += dl; wsMNear += dl } else if far { wsMFar += dl } else { wsMNear += dl }
+            }
+            uiChanged(); return
+        }
+        let id = wsGrabCell, pt = id < 0 ? wsBottom(n) : (wsCands(n).first { $0.0 == id }?.1 ?? wsBottom(n))
+        let i = wix(n), p = place(pt, n).0, z = max(0.1, dist[i] - p.z)
+        let perPt = 2 * z * tan(22.5 * Double.pi / 180) / Double(size.height), d = SIMD3(dx * perPt, -dy * perPt, 0) / s
+        let dl4 = wsRotNow().transpose * SIMD4(d, 0), dl = SIMD3(dl4.x, dl4.y, dl4.z)   // 画面の動きを、出した立体の向きへもどす
+        if id < 0 { wsVec += dl } else if id < wsV.count { wsV[id] += dl }
+        uiChanged()
+    }
+    var wsAsmK = 0.0, wsRefSet = false, wsEyeLock = false, wsSCPrev = 0.0
+    // 正面は見た目そのまま（wsLos、2026-11-29）：ずれの奥行きの分は、目からの視線にそってすべらせる（正面の絵は 1 画素もずれない）。
+    //   出しはじめの向き（wsRefC3）で考えて、今の 3D の回転（wsRc）をかける＝回してはじめて奥・手前に出ていると分かる。横の分はふつうに平行移動
+    var wsRc = matrix_identity_double4x4, wsEyeN = [SIMD3<Double>(0, 0, 9), SIMD3<Double>(0, 0, 9)]   // 3D の窓・4D の窓の目
+    // 4D の奥行きを 3D の奥行きに（wsMap、2026-11-29）：4D の遠近で縮んだ（大きくなった）点を、目からの視線の上で 1/縮み 倍の所へ置く
+    //   ＝どの胞も本来の大きさになり、内側（4D の奥）の胞は 3D の奥へ、ふた（4D の手前）は 3D の手前へ並ぶ。正面の絵はぴったり同じで、回すと分かる
+    @inline(__always) func wsMapOff(_ pp: SIMD3<Double>, _ k: Double, _ s: Double, _ n: Int, _ w4: Double) -> SIMD3<Double> {
+        let e = wsEyeN[n == 3 ? 0 : 1], Rt = wsRc.transpose
+        let pr4 = Rt * SIMD4(pp, 0), pr = SIMD3(pr4.x, pr4.y, pr4.z)
+        let lam = 1 + s * (1 / max(0.05, k) - 1)
+        let r = wsRc * SIMD4(e + (pr - e) * lam - pr, 0)
+        return SIMD3(r.x, r.y, r.z) + (wsMEC + wsMEW * w4) * s       // 手前・奥の立方体を手で動かした分（4D の奥行き w4 に比例してまっすぐのびる）
+    }
+    // 手前・奥の立方体をつかんで、さらにのばす・動かす（2026-11-29）：奥の端（今の向きで 4D のいちばん奥）のずれ wsMFar と
+    //   手前の端のずれ wsMNear（どちらも出しはじめの向きで）。点のずれ ＝ 奥 ×（奥にどれだけ近いか）＋ 手前 ×（手前にどれだけ近いか）
+    //   ＝ (奥＋手前)／2 ＋ (手前−奥)×w／2H。1 次式のままなので、写し方は正しい平行投影のまま（w の向きと長さが変わるだけ）
+    var wsMFar = SIMD3<Double>(0, 0, 0), wsMNear = SIMD3<Double>(0, 0, 0)
+    var wsMEC = SIMD3<Double>(0, 0, 0), wsMEW = SIMD3<Double>(0, 0, 0)  // 1 コマに 1 回：今の 3D の向きへ回した分
+    var wsDragMode = 0                                                  // 0 自由に動かす・1 ⇧ w の向きにのばす・2 ⌥ 両はしいっしょに（全体を動かす）
+    /// 4D の奥行き（今の向きの w）にいちばん効いている軸と向き：奥の立方体 ＝ その軸の −向き の胞
+    func wsDepthAxis() -> (Int, Double) {
+        var a = 3, best = -1.0
+        for j in 0..<4 where abs(m4[j][3]) > best { best = abs(m4[j][3]); a = j }
+        return (a, m4[a][3] >= 0 ? 1 : -1)
+    }
+    @inline(__always) func wsLosFix(_ p: SIMD3<Double>, _ off: SIMD3<Double>, _ n: Int) -> SIMD3<Double> {
+        let e = wsEyeN[n == 3 ? 0 : 1], Rt = wsRc.transpose
+        let pr4 = Rt * SIMD4(p, 0), o4 = Rt * SIMD4(off, 0)
+        let pr = SIMD3(pr4.x, pr4.y, pr4.z)
+        let q = pr + SIMD3(o4.x, o4.y, 0), D = e.z - q.z
+        guard D > 0.2 else { return off }
+        let q2 = e + (q - e) * (1 - o4.z / D)
+        let r = wsRc * SIMD4(q2 - pr, 0)
+        return SIMD3(r.x, r.y, r.z)
+    }
+    var wsRefC3 = matrix_identity_double4x4                             // 出しはじめた時の 3D の向き（出していない間は毎コマ今の向き）
+    func wsRotNow() -> simd_double4x4 { wsRigid ? c3 * wsRefC3.transpose : matrix_identity_double4x4 }
+    func wsResetAll() { wsVec = Self.wsDef; wsV = [SIMD3<Double>](repeating: .zero, count: 8); wsMFar = .zero; wsMNear = .zero; uiChanged() }
 
     static let axisCol: [SIMD3<Float>] = [[1.0, 0.365, 0.424], [0.239, 0.863, 0.518], [0.337, 0.659, 1.0], [0.690, 0.486, 1.0], [0.984, 0.749, 0.141]]   // 5 本目 v は琥珀   // 座標軸 x・y・z・w（Glass.axisCols と同じ）
     static let faceCol3: [UInt32] = [0x0284c7, 0x10b981, 0x10b981, 0xf43f5e, 0xf43f5e, 0x0284c7]
@@ -1069,6 +1374,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     var lastSecF = 0.0                                                       // 断面を出している度合い（描く時に、元の形の映り込みを弱める・立方体の面の奥行きを書かない）
     var axisTip = [SIMD3<Double>](repeating: SIMD3(0, 0, 0), count: 5)   // 軸の矢印の先（景色の座標。名前の位置に）
     var nAxRods = 0                                                         // 線の最後の何本が座標軸か（展開図でも軸をうっすら見せる）
+    var dbgAx = [0.0, 0, 0, 0]                                             // 確かめ用：軸の長さの元（reach・窓までの余裕・長さ・カメラの距離）
     var axisT = [1.0, 1.0, 1.0, 1.0, 1.0], paneW = 0, paneH = 0          // 軸の長さの割合（見切れ防止）・窓の大きさ（画素）
     /// 軸（原点 o から先 b）の先と名前が窓に収まる割合（0.25〜1）。b は矢印の先まで。名前はその外に札の大きさぶん置くので、50 ポイント内側を枠に
     /// 原点から、窓のふち（名前の分のすき間を残す）までの、いちばん近い所のきょり（景色の長さ）。そこから先の矢印の分を引き、少し余裕をもたせる
@@ -1080,7 +1386,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         let px = min(W - m - sx, sx - m, H - m - sy, sy - m)              // いちばん近いふちまでの画素
         guard px > 1 else { return 0.3 }
         let perPx = 2 * z * tanF / H                                       // 原点の深さでの、1 画素あたりの景色の長さ
-        return max(0.3, 0.9 * px * perPx - 0.17)
+        return max(0.3, 0.9 * px * perPx - Self.AH)
     }
     func axisFit(_ o: SIMD3<Double>, _ b: SIMD3<Double>, _ eye: SIMD3<Double>) -> Double {
         guard paneW > 0, paneH > 0 else { return 1 }
@@ -1105,6 +1411,8 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     var uptLabels: [(SIMD3<Double>, String, UInt32)] = []
     // 展開図をふつうの（すけない）立体に見せる度合い（geometry で決め、描く時に奥行きと線の隠れに使う）
     var solidK = 0.0
+    // 軸の先の矢印：長さ AH・底の半径 AR（前は 0.17・0.045。少し大きく見えたので 85% に。2026-11-28）
+    static let AH = 0.145, AR = 0.038
     func geometry(eye: SIMD3<Double>) -> ([TLQuad], [TLRod], [TLBall], Double, SIMD2<Double>) {
         // 立体を見る：断面だけの窓（超立方体は描かない）
         if showsSectionOnly {
@@ -1117,29 +1425,33 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             for ax in 0..<4 where st.showAxes {
                 var e = [0.0, 0, 0, 0]; e[ax] = AL
                 let b = st.place(e, 4).0, col = st.axisColor(ax, 4), dS = b - o0, dl = simd_length(dS)
-                axisT[ax] = 1; axisTip[ax] = b + dS / max(dl, 1e-6) * 0.17
+                axisT[ax] = 1; axisTip[ax] = b + dS / max(dl, 1e-6) * Self.AH
                 if dl > 1e-3 { rods.append(TLRod(a: SIMD4(gpu(o0), 0), b: SIMD4(gpu(b), 0), col: SIMD4(col, 0.8 / 1.4))) }
                 let f = dl > 1e-3 ? simd_length(simd_cross(dS / dl, simd_normalize(b - eye))) : 0
-                if st.raster && f > 0.2 { cones.append(TLCone(a: SIMD4(gpu(b + dS / dl * 0.17), 0), b: SIMD4(gpu(b), 0.045), col: SIMD4(col, 1))) }
-                else { balls.append(TLBall(p: SIMD4(gpu(b), 0.04), col: SIMD4(col, 2))) }
+                if st.raster && f > 0.2 { cones.append(TLCone(a: SIMD4(gpu(b + dS / dl * Self.AH), 0), b: SIMD4(gpu(b), Float(Self.AR)), col: SIMD4(col, 1))) }
+                else { balls.append(TLBall(p: SIMD4(gpu(b), Float(Self.AR * 0.9)), col: SIMD4(col, 2))) }
             }
             nAxRods = rods.count
             return ([], rods, balls, OrigamiState.shpBound(st.shapeKind).r4 * 1.35, SIMD2(0, 0))
         }
         let cells = OrigamiState.cells(n), di = vix
+        st.wsUpdate()                                                       // 見取り図・自由分解の、このコマの値
         let wireNow = st.wireOnly || (st.shapeOn && n == 4 && !st.dim5)   // 立体を見る時の 4D の窓は、超立方体をワイヤーだけに（立体の影が見えるように）
         var quads: [TLQuad] = [], rods: [TLRod] = [], balls: [TLBall] = []
         // segK：辺の両はしの 4D の遠近の縮み（線の 4D の奥行きの濃さに使う）
         var segs: [(SIMD3<Double>, SIMD3<Double>, Int)] = [], segK: [(Double, Double)] = [], rMax = 0.0, lo = SIMD2<Double>(1e9, 1e9), hi = SIMD2<Double>(-1e9, -1e9)
         // 1. 胞ごとの頂点（折って・回して・写した 3D）
         var CV: [[SIMD3<Double>]] = [], FREE: [[Int]] = [], KV: [[Double]] = [], KW: [[Double]] = []
+        var axExt = [Double](repeating: 0, count: n)
         for cell in cells {
             let (fa, fv) = OrigamiState.fixed(cell, n), free = (0..<n).filter { $0 != fa }
             let pk = (0..<(1 << free.count)).map { bits -> (SIMD3<Double>, Double, Double) in
                 var p = [Double](repeating: 0, count: n); p[fa] = fv
                 for (k, ax) in free.enumerated() { p[ax] = bits & (1 << k) != 0 ? 1 : -1 }
-                if n == 5 { return st.place5KW(st.fold(cell, p, n)) }
-                let r = st.place(st.fold(cell, p, n), n); return (r.0, r.1, r.1)
+                let fp = st.fold(cell, p, n)
+                for k in 0..<n where fp[k] > axExt[k] { axExt[k] = fp[k] }     // 軸の長さ用：その軸の向きにいちばん遠い所
+                if n == 5 { return st.place5KW(fp) }
+                let r = st.place(fp, n); return (r.0, r.1, r.1)
             }
             CV.append(pk.map(\.0)); KV.append(pk.map(\.1)); KW.append(pk.map(\.2)); FREE.append(free)
         }
@@ -1198,10 +1510,22 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         }
         /// 4D の奥の乗算の強さ（胞ごとに 1 つ）：その胞の頂点の 4D の奥行きの平均（0 手前 〜 1 奥）。いちばん奥の胞 1・横の胞 0.5 くらい・手前 0。
         ///   胞の中は同じ濃さ（前は頂点ごとで、奥の半分だけ効いたので、横の胞の中に濃淡の帯＝むらが出た）
+        // 4D の奥を借りた所の目印（2026-11-29）：奥を出す・見取り図で、w の向きにのびた横の胞（底 −W・ふた +W 以外）は、強い乗算色にする
+        //   （本物の 3D の奥行きとまちがえないように）。正面（出しはじめの向き）では出さず、3D で回すほど濃く。前の網掛けの線は見にくかったのでやめた
+        let wsMulK: Float = {
+            guard n == 4, st.wsSC > 0.01, st.wsHatch else { return 0 }
+            let Rr = st.wsRotNow(), tr = Rr[0][0] + Rr[1][1] + Rr[2][2], ang = acos(max(-1, min(1, (tr - 1) / 2)))
+            let rotK = st.wsRigid ? OrigamiState.smoother(max(0, min(1, ang / 0.35))) : 1
+            return Float(min(1, st.wsSC * 1.5) * rotK)
+        }()
         func mulCell(_ ci: Int) -> Float {
-            guard kW4 > 0 else { return 0 }
-            let tm = n == 5 ? KD[ci].reduce(0.0) { $0 + (1 - $1) } / Double(max(1, KD[ci].count)) : KV[ci].reduce(0.0) { $0 + (kHi - $1) / kSp } / Double(max(1, KV[ci].count))
-            return Float(pow(max(0, min(1, tm)), 0.7) * kW4)                       // 横の胞（平均 0.5）は 0.6 くらい
+            var base: Float = 0
+            if kW4 > 0 {
+                let tm = n == 5 ? KD[ci].reduce(0.0) { $0 + (1 - $1) } / Double(max(1, KD[ci].count)) : KV[ci].reduce(0.0) { $0 + (kHi - $1) / kSp } / Double(max(1, KV[ci].count))
+                base = Float(pow(max(0, min(1, tm)), 0.7) * kW4)                   // 横の胞（平均 0.5）は 0.6 くらい
+            }
+            if wsMulK > 0 && OrigamiState.fixed(cells[ci], n).0 != n - 1 { base += (1 - base) * wsMulK }   // 4D の奥を借りた横の胞
+            return base
         }
         /// m.y に胞の番号と乗算の強さをいっしょに入れる（番号 ＋ 0.24 × 強さ。番号は Int にすれば元のまま）
         func cellTag(_ ci: Int) -> Float { Float(ci) + 0.24 * min(1, max(0, mulCell(ci))) }
@@ -1246,7 +1570,11 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
                 let dens: Double = max(0.12, 1 - 0.45 * kD + 1.05 * kD * deepC)
                 let aGlass: Double = min(0.95, alpha0 * dens * (1 + 1.4 * tIn) * foc.face) * plateK
                 let a: Double = (aGlass + (min(0.98, 0.98 * foc.face) - aGlass) * solidK) * f5
-                return (c, Float(a * sideVis[ci] * (1 - 0.72 * secF) * (st.intLook >= 1 ? 1 - intV : 1) * (1 - 0.78 * st.diceDim)))
+                // 4D の奥を借りた横の胞：はっきり分かるように、色を暗い灰むらさきへ寄せる（「本来の部分ではない」）
+                let isBorrow = wsMulK > 0 && OrigamiState.fixed(cells[ci], n).0 != n - 1
+                let cB: SIMD3<Float> = isBorrow ? c + (SIMD3<Float>(0.16, 0.12, 0.24) - c) * (0.75 * wsMulK) : c
+                let aB: Double = isBorrow ? a * (1 + 0.6 * Double(wsMulK)) : a
+                return (cB, Float(aB * sideVis[ci] * (1 - 0.72 * secF) * (st.intLook >= 1 ? 1 - intV : 1) * (1 - 0.78 * st.diceDim)))
             }
             for p in P { lo = simd_min(lo, SIMD2(p.x, p.y)); hi = simd_max(hi, SIMD2(p.x, p.y)) }
             // 見せる胞（表だけ・裏だけ）：見せない胞は面も辺も作らない
@@ -1313,9 +1641,62 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             // 辺：1 本の軸だけ違う頂点の組
             for a in 0..<(1 << nb) { for k in 0..<nb where a & (1 << k) == 0 { segs.append((P[a], P[a | (1 << k)], ci)); segK.append((KD[ci][a], KD[ci][a | (1 << k)])) } }
         }
+        // 分解した時の水（2026-11-28）：真ん中の水（4 次元の箱の中身）はそのまま残し、離れた胞には、その胞のうち水に触れている所
+        //   （横の胞：w が −1〜水位の所・奥の胞（底）：全部）を、うすい水の箱で入れる。手前の胞（ふた）はいっぱいの時だけ。
+        //   「奥 → 水 → 手前」の間に水があり、手前のふたには届いていない、と分かるように
+        //   左の窓（3D の立方体）も同じ：横の面は z が −1〜水位の所、底は全部、ふたは水なし
+        if n <= 4 && st.intOn && st.intMethod == 1 && st.waterExplode && st.waterXpMode == 0 && !st.xpFreeOn && st.explodeE > 0.01 && st.waterH > -0.999 {   // 自由分解では本物の水の描き方で（OrigamiWater の waterGeometry）   // 自由分解でも（見た目だけバラした 4 次元の水。分かりやすさを優先）
+            let wA: Float = st.xpFreeOn ? 0.44 : 0.30
+            let h = min(1, st.waterH), kx = Float(min(1, st.explodeE * 4)), wc = SIMD3<Float>(0.28, 0.62, 1.0)
+            for ci in cells.indices where simd_length(off[ci]) > 1e-6 {
+                let (fa, fv) = OrigamiState.fixed(cells[ci], n), free = (0..<n).filter { $0 != fa }
+                if fa == n - 1 && fv > 0 && h < 0.999 { continue }
+                let nb = n - 1
+                let C = (0..<(1 << nb)).map { bits -> SIMD3<Double> in
+                    var p = [Double](repeating: 0, count: n); p[fa] = fv
+                    for (k, ax) in free.enumerated() { let up = bits & (1 << k) != 0; p[ax] = ax == n - 1 ? (up ? h : -1) : (up ? 1 : -1) }
+                    let q = st.place(st.fold(cells[ci], p, n), n).0 + off[ci]
+                    return q + (eye - q) * 0.004                                  // 胞の面と重なってちらつかないよう、ほんの少し手前へ
+                }
+                for f in (nb == 3 ? [0, 1, 2] : [-1]) { for fsv in (f < 0 ? [0] : [0, 1]) {
+                    let span = (0..<nb).filter { $0 != f }, b0 = f < 0 ? 0 : fsv << f
+                    let idx = [b0, b0 | (1 << span[0]), b0 | (1 << span[0]) | (1 << span[1]), b0 | (1 << span[1])]
+                    let Q = idx.map { gpu(C[$0]) }
+                    var nn = simd_cross(Q[1] - Q[0], Q[3] - Q[0]); let l = simd_length(nn); if l < 1e-7 { continue }; nn /= l
+                    quads.append(TLQuad(a: SIMD4(Q[0], 0), b: SIMD4(Q[1], 0), c: SIMD4(Q[2], 0), d: SIMD4(Q[3], 0), n: SIMD4(nn, simd_dot(nn, Q[0])), col: SIMD4(wc, 0), m: SIMD4(wA * kx, cellTag(ci), wrap4(ci), 0)))
+                } }
+            }
+        }
+        // 自由分解の水位線（2026-11-28）：水面がかべに触れている所（w ＝ 水位で胞を切った所）を、それぞれの胞の上に光る線で描く。
+        //   線は胞にくっついているので、胞を動かしても一緒に動く＝どの胞のどの高さまで水が来ているかが、離れていても分かる。
+        //   横の胞だけ（底は全部水の中、ふたは届かない）。4D の胞では四角い輪、3D の窓の面では 1 本の線
+        var waterLines: [TLRod] = []
+        if n <= 4 && st.intOn && st.intMethod == 1 && st.xpFreeOn && st.explodeE > 0.01 && st.waterH > -0.995 && st.waterH < 0.995 {
+            let h = st.waterH, g = n - 1, lc = SIMD3<Float>(0.45, 0.88, 1.0), la = Float(min(1, st.explodeE * 4) * 1.3 / 1.4)
+            for ci in cells.indices {
+                let (fa, fv) = OrigamiState.fixed(cells[ci], n)
+                guard fa != g else { continue }
+                let others = (0..<n).filter { $0 != fa && $0 != g }
+                func pt(_ uv: [Double]) -> SIMD3<Double> {
+                    var p = [Double](repeating: 0, count: n); p[fa] = fv; p[g] = h
+                    for (k, ax) in others.enumerated() { p[ax] = uv[k] }
+                    let q = st.place(st.fold(cells[ci], p, n), n).0 + off[ci]
+                    return q + (eye - q) * 0.004
+                }
+                let loop: [[Double]] = others.count == 2 ? [[-1, -1], [1, -1], [1, 1], [-1, 1]] : [[-1], [1]]
+                let P = loop.map(pt)
+                for k in 0..<(others.count == 2 ? 4 : 1) {
+                    let A = P[k], B = P[(k + 1) % P.count]
+                    waterLines.append(TLRod(a: SIMD4(gpu(A), 0), b: SIMD4(gpu(B), 0), col: SIMD4(lc, la)))   // 辺の rods とは番号をそろえて使う所があるので、最後に足す
+                }
+            }
+        }
         // 見えている胞の数（変わった時だけ書く＝札の作り直しは回っている間も少しだけ）
         if st.faceSide != 0 && st.sideShown[di] != [shownCells, cells.count] { st.sideShown[di] = [shownCells, cells.count] }
-        let c = (lo + hi) / 2
+        // 見る所：ふつうは形を囲む四角の真ん中。「原点を真ん中に」なら原点（ダリの十字架の真ん中の立方体・組み上がりの真ん中）。
+        //   原点は回しても写ると動かないので、展開図でも組み上がりでも、真ん中の立方体と z 軸が窓のど真ん中に来る。大きさは原点から測る
+        let oC = st.place([Double](repeating: 0, count: n), n).0
+        let c = st.centerOrigin ? SIMD2(oC.x, oC.y) : (lo + hi) / 2
         for (a, b, _) in segs { for p in [a, b] { rMax = max(rMax, simd_length(SIMD2(p.x, p.y) - c) + abs(p.z) * 0.3) } }
         // 辺の色：手前は白く（0.80）、奥ほど暗く（0.17）。カメラからの距離で。数えている・くっついた瞬間は、その胞の辺を強く
         let ds = segs.flatMap { [simd_distance($0.0, eye), simd_distance($0.1, eye)] }
@@ -1508,18 +1889,35 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         // 座標軸（ウェブ版の X/Y/Z/W の軸：長さ 1.8 × 1.35、同じ回転と遠近）：形と同じコマで、光る線と先の矢印（名前は OrigamiAxes）
         //   長さ：前は 1.8 × 1.35 のままで、窓が細いと、どの向きでも窓のはしで切りそろえられて、回しても長さが変わらなかった。
         //   窓に収まる長さ（原点から窓のふちまで。先の矢印と名前の分を引く）より長くしない。そうすれば、回すと縮む・のびるが見える
-        let o0 = st.place([Double](repeating: 0, count: n), n).0, AL = min(1.8 * 1.35, axisRoom(o0, eye))
+        // 長さ：ふだんは 1.8 × 1.35 × 1.12（前の 1.12 倍。2026-11-28）。展開図など形が大きい時は、形のいちばん遠い所より少し外まで
+        //   （軸が展開図の中に隠れないように）。どちらも窓に収まる長さ（axisRoom）より長くしない＝入らない時は短く
+        // ばねのような伸び縮みを止める（2026-11-28）：形の遠さは、カメラの大きさ合わせ（rMax）と同じく画面の向きの広がりで測る
+        //   （前は奥行きもこみの 3D のきょりで、展開の途中で胞が手前・奥へふれると、画面の大きさは変わらないのに軸だけのび縮みした）。
+        //   長さは「原点の深さで見た画面の割合」にして、ねらいへ 0.18 秒ほどでなめらかに寄せる（カメラが寄る・引く動きはそのまま）。
+        //   窓に収まる長さ（axisRoom）はすぐ効かせる＝はみ出さない
+        // 軸は立体の一部のように（2026-11-28）：長さは形そのもの（折った 4D の座標、回す・写す前）で決め、形と同じ回転・遠近で写す。
+        //   なので、回すと形と一緒にのび縮みし、折りたたみ・展開では形の広がりに合わせてなめらかにのび縮みする。
+        //   長さ：その軸の向きに形がいちばん遠くまである所（axExt：組み上がりは 1、十字の展開図なら腕の先）＋0.35、
+        //   ただし 1.8 × 1.35 × 1.12 より短くしない。窓のふちで切る・立体のふちまでのばす などの調整はしない（名前だけ窓の内側に寄せる）
+        let o0 = st.place([Double](repeating: 0, count: n), n).0
+        //   全体のつり合い：展開図で 1 本だけ長い時（十字の縦の腕など）、ほかの軸もいちばん長い軸の 0.65 倍まではのばす（2026-11-28）
+        let axTop = (axExt.max() ?? 1) + 0.35
+        //   w（4 本目から先）は見た目のため、いちばん長い軸と同じ長さまでのばす（「4 次元！」の感じ。2026-11-28）
+        func axLen(_ ax: Int) -> Double { max(1.8 * 1.35 * 1.12, (ax < axExt.count ? axExt[ax] : 1) + 0.35, axTop * (ax >= 3 ? 1 : 0.65)) }
+        dbgAx = [axExt.first ?? 0, 0, axLen(0), eye.z]
+        rods += waterLines
         cones = []
         let rods0 = rods.count
+        // 軸は、原点の真正面から見たように描く（案 A、2026-11-28）：カメラ（eye）は形の真ん中の正面にいるので、展開図のように真ん中が
+        //   原点からずれると、手前を向いた軸（z など）が遠近で原点の下などへ倒れて見えた。原点の深さを基準に、奥行きに比例して横へずらす
+        //   （ずらした z 軸はちょうどカメラを向く＝原点の上の点に）。原点と、原点と同じ深さの所は動かない
+        let shK = eye.z - o0.z > 0.1 ? 1 / (eye.z - o0.z) : 0, shO = SIMD2(o0.x - eye.x, o0.y - eye.y)
+        func shear(_ p: SIMD3<Double>) -> SIMD3<Double> { let d = shO * ((o0.z - p.z) * shK); return SIMD3(p.x + d.x, p.y + d.y, p.z) }
         for ax in 0..<n where st.showAxes {
-            var e = [Double](repeating: 0, count: n); e[ax] = AL
-            let b0 = st.place(e, n).0, col = st.axisColor(ax, n)
-            // 軸の見切れ防止（ウェブ版と同じ）：先の矢印（長さ 0.17）と、その外の名前が窓からはみ出しそうなら、その軸をその時だけ短く。
-            //   矢印の先まで含めて調べ、矢印の分を引いた所を軸の先に（窓のはばを仕切りで変えた時も、毎コマ調べ直す）
-            let d0 = simd_length(b0 - o0), dir0 = d0 > 1e-9 ? (b0 - o0) / d0 : SIMD3<Double>(0, 0, 0)
-            let tA = axisFit(o0, b0 + dir0 * 0.17, eye)
-            let lenB = max(0.05, min(d0, tA * (d0 + 0.17) - 0.17))
-            axisT[ax] = d0 > 1e-9 ? lenB / d0 : 1; let b = o0 + dir0 * min(d0, lenB)
+            var e = [Double](repeating: 0, count: n); e[ax] = axLen(ax)
+            let b0 = shear(st.place(e, n).0), col = st.axisColor(ax, n)
+            let d0 = simd_length(b0 - o0), dir0 = d0 > 1e-9 ? (b0 - o0) / d0 : SIMD3<Double>(0, 0, 0), lenB = d0
+            axisT[ax] = d0 > 1e-9 ? lenB / d0 : 1; let b = o0 + dir0 * lenB
             if simd_distance(b, o0) > 1e-3 { rods.append(TLRod(a: SIMD4(gpu(o0), 0), b: SIMD4(gpu(b), 0), col: SIMD4(col, 0.8 / 1.4))) }
             // 先は CG ソフトのような円すいの矢印（三角形で描く時）。軸がこっちを向いて中心でつぶれている時は、矢印を低くして玉にもどす
             //   f：軸の向きと見る向きの間の sin（0＝まっすぐこっちを向いている）
@@ -1530,13 +1928,13 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             //   こっちを向いた円盤は丸く見えるので、玉に入れかわっても目立たない。前は矢印が低くなるのと玉がふくらむのが同時で、
             //   途中で玉から矢印の先がちょこっと出ていた
             let kh = sm4((kc - 0.5) / 0.5), kb = 1 - sm4(kc / 0.5)
-            axisTip[ax] = b + dS / max(dl, 1e-6) * (0.17 * kh)              // 名前は矢印の先の外に置く
+            axisTip[ax] = b + dS / max(dl, 1e-6) * (Self.AH * kh)              // 名前は矢印の先の外に置く
             if kc > 0.01 {
-                let apex = b + dS / max(dl, 1e-6) * max(0.004, 0.17 * kh)
-                cones.append(TLCone(a: SIMD4(gpu(apex), 0), b: SIMD4(gpu(b), 0.045), col: SIMD4(col, 1)))
+                let apex = b + dS / max(dl, 1e-6) * max(0.004, Self.AH * kh)
+                cones.append(TLCone(a: SIMD4(gpu(apex), 0), b: SIMD4(gpu(b), Float(Self.AR)), col: SIMD4(col, 1)))
             }
             // 玉：円盤の中からふくらむ（いちばんつぶれた時に円盤と同じ 0.045）。光の道で描く時は今までの玉
-            let ballR: Float = st.raster ? Float(0.045 * kb) : 0.035
+            let ballR: Float = st.raster ? Float(Self.AR * kb) : Float(Self.AR * 0.78)
             if ballR > 0.001 { balls.append(TLBall(p: SIMD4(gpu(b), ballR), col: SIMD4(col, 2))) }
         }
         nAxRods = rods.count - rods0
@@ -1621,6 +2019,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         st.tickOnce(now)                                                  // 時間を進めるのは、先に描いた窓（片方だけ出している時も進む）
         let sig = drawSig()
         if sig.count != lastSig.count || zip(sig, lastSig).contains(where: { abs($0 - $1) > 1e-5 }) { lastSig = sig; movedT = now }
+        if st.wsGrab { movedT = now }                                     // 水の見取り図の底をつかんで動かしている間は、ゆっくりにしない
         let still = now - movedT > Self.stillAfter
         Self.fitDrawable(view, st.effScale)
         pxPerPt = Double(view.drawableSize.height / max(1, view.bounds.height))
@@ -1715,6 +2114,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             // こっちを向いてつぶれた軸は、真ん中の少し上に。2 本以上ある時（胞から見た z と w など）は重ならないよう横に並べる
             var c = b + uvec * (5 * k + ext)
             if l < 6 * k { c = o + SIMD2(faceOn * k + hw, -(18 * k + hh)); faceOn += Double(t.width) / k + 4 }
+            c.x = min(max(c.x, hw + 4 * k), W - hw - 4 * k); c.y = min(max(c.y, hh + 4 * k), H - hh - 4 * k)   // 窓からはみ出す時は内側に寄せる
             var r = SIMD4<Float>(Float((c.x - hw) / W * 2 - 1), Float(1 - (c.y + hh) / H * 2), Float((c.x + hw) / W * 2 - 1), Float(1 - (c.y - hh) / H * 2))
             e.setVertexBytes(&r, length: 16, index: 0); e.setFragmentTexture(t, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
@@ -1890,8 +2290,8 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         let asp = Double(w) / Double(max(1, h))
         // 展開図のかたちが変わった時も決め直す（かたちの番号の並びを 1 つの数に）
         let netKey = Double(st.netParent(n).reduce(0) { $0 * 11 + ($1 + 1) })
-        let key = st.autoZoom ? [st.progress, st.explodeE, st.xpDistK, st.zoom[i], st.projBlend, (asp * 50).rounded() / 50, st.zfNet, st.zfAsm, st.zfXp, netKey]
-                              : [st.zoom[i], (asp * 50).rounded() / 50, netKey]   // 自動ズームを切ると、折りたたみ・分解では決め直さない
+        let key = st.autoZoom ? [st.progress, st.explodeE, st.xpDistK, st.zoom[i], st.projBlend, (asp * 50).rounded() / 50, st.zfNet, st.zfAsm, st.zfXp, netKey, Double(st.refitSeq), st.centerOrigin ? 1 : 0]
+                              : [st.zoom[i], (asp * 50).rounded() / 50, netKey, Double(st.refitSeq), st.centerOrigin ? 1 : 0]   // 自動ズームを切ると、折りたたみ・分解では決め直さない
         if fitKey.count != key.count || zip(key, fitKey).contains(where: { abs($0 - $1) > 1e-4 }) {
             // ウェブ版の自動ズーム（zoomFit）：組み上がりは画面の半分（0.5）、展開図は 85%（0.85）を形が占めるように。間は折り具合で混ぜる
             let fFold = st.zfAsm + (st.zfNet - st.zfAsm) * pow(1 - max(0, min(1, st.progress)), 1.5)
@@ -1978,7 +2378,9 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             let ey = SIMD3(u.eye.x, u.eye.y, u.eye.z)
             var zLo: Float = .greatestFiniteMagnitude, zHi: Float = 0
             for q in quads { for v in [q.a, q.b, q.c, q.d] { let dd = simd_distance(SIMD3(v.x, v.y, v.z), ey); zLo = min(zLo, dd); zHi = max(zHi, dd) } }
-            let s3 = Float(st.depth3), prC: Double = max(0, min(1, st.colorProg))
+            // 4 次元の水を注いでいる時の分解は、奥を暗くしない（バラすと奥行きが広がって、奥の胞が暗く沈んでいた。水の時はナチュラルな色のまま）
+            let xpWater = st.intOn && st.waterExplode ? max(0, min(1, st.explodeE * 2)) : 0
+            let s3 = Float(st.depth3 * (1 - xpWater)), prC: Double = max(0, min(1, st.colorProg))
             let farDim = Float(0.6 / (1 + 0.4 * (1 - prC)))
             let nearB: Float = 1 + 0.25 * s3, farB: Float = 1 - (1 - farDim) * s3
             let depth = SIMD4<Float>(quads.isEmpty ? 0 : zLo, quads.isEmpty ? 1 : zHi, nearB, farB)
@@ -2049,13 +2451,34 @@ final class OrigamiMTKView: MTKView {
             let q = convert(e.locationInWindow, from: nil)
             st.gravGrab = st.gravHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size)
         }
+        // 水の見取り図：底の立方体を押したら、つかむ（形は回さない）
+        if let st, n <= 4, !st.gravGrab {
+            let q = convert(e.locationInWindow, from: nil)
+            if let id = st.wsHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size) { st.wsGrab = true; st.wsGrabCell = id; NSCursor.closedHand.set() }
+            else { st.wsGrab = false }
+        }
     }
+    // 水の見取り図：底の立方体の上にマウスが来たら、手のひらの形に（つかめる合図）
+    private var handShown = false
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self, userInfo: nil))
+    }
+    override func mouseMoved(with e: NSEvent) {
+        guard let st, n <= 4 else { return }
+        let q = convert(e.locationInWindow, from: nil)
+        let on = (st.wSpread > 0.05 || st.xfS > 0.05) && st.wsHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size) != nil
+        if on != handShown { handShown = on; (on ? NSCursor.openHand : NSCursor.arrow).set() }
+    }
+    override func mouseExited(with e: NSEvent) { if handShown { handShown = false; NSCursor.arrow.set() } }
     override func mouseDragged(with e: NSEvent) {
         guard let st else { return }
         let p = e.locationInWindow, l = last ?? p; last = p
         // 窓の座標は上が＋なので、画面の下向き＋（SwiftUI のドラッグと同じ向き）にそろえる
         let dx = Double(p.x - l.x), dy = -Double(p.y - l.y)
         if st.gravGrab { st.gravDrag(n, dx, dy, alt: e.modifierFlags.contains(.option), size: bounds.size); return }
+        if st.wsGrab { st.wsDragMode = e.modifierFlags.contains(.shift) ? 1 : e.modifierFlags.contains(.option) ? 2 : 0; st.wsDrag(n, dx, dy, size: bounds.size); return }
         // ⌘／Ctrl＋ドラッグ＝図形を動かす（回さない。ウェブ版と同じ）
         if !e.modifierFlags.intersection([.command, .control]).isEmpty { st.panBy(vi(st), dx, dy) }
         else if n == 5 {                                                     // 5 次元：転がす（3D の回転）か、5 次元だけの X-W・Y-W（⇧ W-V）
@@ -2067,7 +2490,7 @@ final class OrigamiMTKView: MTKView {
         else if n == 3 || st.dim5 { st.drag(.l4x, dx * 0.01); st.drag(.l4y, dy * 0.01) }   // 左：X-W・Y-W（左は X-Z・Y-Z。5 次元では超立方体の X-W・Y-W＝5 次元の X-V・Y-V）
         else { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }            // 右：画面の縦・横の軸のまわりに形を回す
     }
-    override func mouseUp(with e: NSEvent) { last = nil; st?.dragging = false; st?.gravGrab = false }
+    override func mouseUp(with e: NSEvent) { last = nil; st?.dragging = false; st?.gravGrab = false; if st?.wsGrab == true { st?.wsGrab = false; handShown = true; NSCursor.openHand.set() } }
     override func magnify(with e: NSEvent) {
         guard let st else { return }
         let i = vi(st)
