@@ -60,6 +60,8 @@ struct OrigamiView: View {
             if PerfTest.on {                                                 // 確かめ：全部を回し続けて、8 秒で結果を出して終わる
                 if ProcessInfo.processInfo.environment["ORIGAMI_USERSET"] != nil { st.loadSettingsReadOnly() }   // 確かめ：使っている人の設定で（読むだけ）
                 st.toggle6(); st.renderScale = PerfTest.scale
+                if ProcessInfo.processInfo.environment["ORIGAMI_WSASM"] != nil { st.progress = 1; st.target = 1; st.wsMap = true; st.wsAsm = true }   // 確かめ：奥を出す
+                if ProcessInfo.processInfo.environment["ORIGAMI_NOSPIN"] != nil { st.stopSpins() }   // 確かめ：回さずに止めて
                 if let v = ProcessInfo.processInfo.environment["ORIGAMI_ZF"], let z = Double(v) { st.zfAsm = z }   // 確かめ：組み上がりの大きさ
                 if let v = ProcessInfo.processInfo.environment["ORIGAMI_TAB"], let t = Int(v) { st.panelTab = t }   // 確かめ：開いておくタブ
                 if let v = ProcessInfo.processInfo.environment["ORIGAMI_ZOOM"], let z = Double(v) { st.zoom = [z, z] }   // 確かめ：つまんで寄った倍率

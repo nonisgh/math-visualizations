@@ -271,7 +271,7 @@ extension OrigamiRenderer {
         let st = OrigamiState()
         guard let r3 = OrigamiRenderer(n: 3, state: st, device: d), let r4 = OrigamiRenderer(n: 4, state: st, device: d),
               let r4L = OrigamiRenderer(n: 4, state: st, device: d), let r5 = OrigamiRenderer(n: 5, state: st, device: d) else { print("組み立てに失敗"); return }
-        let w = 900, h = 860
+        let w = Int(ProcessInfo.processInfo.environment["OGW"] ?? "") ?? 900, h = Int(ProcessInfo.processInfo.environment["OGH"] ?? "") ?? 860   // 確かめの大きさ（重さを大きな窓で測る時）
         func tex() -> MTLTexture {
             let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false); t.usage = [.renderTarget, .shaderRead]; t.storageMode = .managed
             return d.makeTexture(descriptor: t)!
@@ -451,6 +451,10 @@ extension OrigamiRenderer {
             ("WX21_4D の奥行きを 3D に・回した", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.xz = 1.3; $0.updateMats() }),
             ("WX22_奥の立方体をさらに奥へ", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.wsMFar = SIMD3(0, 0, -2.5); $0.xz = 1.3; $0.updateMats() }),
             ("WX23_手前の立方体を動かした", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.wsMNear = SIMD3(1.5, 1.0, 0); $0.xz = 1.3; $0.updateMats() }),
+            ("WX24_4D の水と奥を出す・正面", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.intOn = true; $0.intMethod = 1; $0.waterNS = true; $0.waterNSRes = 12; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(2.5 * 60) { $0.waterTick(1.0 / 60) }; $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); }),
+            ("WX25_4D の水と奥を出す・回した", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.intOn = true; $0.intMethod = 1; $0.waterNS = true; $0.waterNSRes = 12; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(2.5 * 60) { $0.waterTick(1.0 / 60) }; $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.xz = 1.3; $0.updateMats() }),
+            ("WX26_レインボーの水と奥を出す・回した", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.intOn = true; $0.intMethod = 1; $0.waterNS = true; $0.waterNSRes = 12; $0.waterRainbow = true; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(2.5 * 60) { $0.waterTick(1.0 / 60) }; $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.xz = 1.3; $0.updateMats(); for _ in 0..<30 { $0.waterTick(1.0 / 60) }; print("WX26 マス", $0.ns4?.N ?? -1) }),
+            ("WX27_色水（ルービック）と奥を出す・回した", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0; $0.ay = 0; $0.updateMats(); $0.intOn = true; $0.intMethod = 1; $0.waterNS = true; $0.waterNSRes = 12; $0.waterRainbow = true; $0.waterRainbowDye = true; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(2.5 * 60) { $0.waterTick(1.0 / 60) }; $0.wsAsm = true; $0.wsAsmK = 1; $0.wsMap = true; $0.wsRigid = true; $0.tickOnce(1); $0.tickOnce(1.02); $0.xz = 1.3; $0.updateMats(); for _ in 0..<30 { $0.waterTick(1.0 / 60) }; print("WX27 マス", $0.ns4?.N ?? -1) }),
             ("W2_水・いっぱい（揺れ）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0; $0.yz = 0; $0.ax = 29 * .pi / 180; $0.ay = 17 * .pi / 180; $0.intOn = true; $0.intMethod = 1; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(11.5 * 60) { $0.waterTick(1.0 / 60) } }),
             ("W1o_水・注いでいる（前の図）", { $0.waterReal = false; $0.progress = 1; $0.spaceMode = 2; $0.xz = 0; $0.yz = 0; $0.ax = 29 * .pi / 180; $0.ay = 17 * .pi / 180; $0.intOn = true; $0.intMethod = 1; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(6.0 * 60) { $0.waterTick(1.0 / 60) } }),
             ("W2o_水・いっぱい（前の図）", { $0.waterReal = false; $0.progress = 1; $0.spaceMode = 2; $0.xz = 0; $0.yz = 0; $0.ax = 29 * .pi / 180; $0.ay = 17 * .pi / 180; $0.intOn = true; $0.intMethod = 1; $0.waterT = 0; $0.swe.reset(); for _ in 0..<Int(11.5 * 60) { $0.waterTick(1.0 / 60) } }),
@@ -879,6 +883,44 @@ extension OrigamiRenderer {
         ]
         // 積分の重さ：512 個の七色の縞・ドラゴンボールで 1 コマ（形を作る＋描く）
         // 水の見取り図の重さ：本物の 4D の水を注いだまま、バラす前と後で 1 コマ（水の計算・形を作る・描く）
+        if ProcessInfo.processInfo.environment["OGWSNS"] != nil {       // 奥を出す時の 4D の水（w だけ細かく）：こわれないか・重さ
+            st.reset(); st.progress = 1; st.spaceMode = 2; st.raster = true; st.xz = 0.35; st.yz = -0.3; st.updateMats()
+            st.intOn = true; st.intMethod = 1; st.waterNS = true; st.waterNSRes = Int(ProcessInfo.processInfo.environment["OGWSNS"] ?? "12") ?? 12; st.waterT = 0; st.swe.reset()
+            st.waterRainbow = ProcessInfo.processInfo.environment["OGWSDYE"] != nil; st.waterRainbowDye = st.waterRainbow
+            NS4.syncAll = true
+            for _ in 0..<Int(2.5 * 60) { st.waterTick(1.0 / 60) }
+            st.wsMap = true; st.wsRigid = true; st.wsAsm = true; st.wsAsmK = 1; st.tickOnce(1); st.tickOnce(1.02)
+            for sec in 0..<8 {
+                var tw = 0.0
+                for _ in 0..<60 { let a = CACurrentMediaTime(); st.waterTick(1.0 / 60); tw += CACurrentMediaTime() - a }
+                if let ns = st.ns4 { print(String(format: "奥を出した水 %d 秒：w の倍率 %d・層 %d・水 %.1f%%・いちばん速い %.2f・水の計算 %.1f ミリ秒・1 歩 GPU %.1f ミリ秒", sec + 1, ns.wMul, ns.Nb, ns.lastVol / ns.capVolCompat * 100, ns.maxSpeed(), tw / 60 * 1000, ns.stepMs)) }
+                if sec == 5 { st.wsAsm = false; st.wsAsmK = 0 }               // もどす（w の倍率 1 へ写しかえ）
+            }
+            NS4.syncAll = false
+        }
+        if ProcessInfo.processInfo.environment["OGWSPERF"] != nil {     // 奥を出すの重さ：止まっている時・回している時、出す前と後
+            for (nm, on, spin) in [("出す前・止める", false, false), ("出した・止める", true, false), ("出す前・回す", false, true), ("出した・回す", true, true), ("出した・横から", true, false)] {
+                st.reset(); st.progress = 1; st.spaceMode = 2; st.raster = true; st.xz = 0.35; st.yz = -0.3; st.updateMats()
+                if ProcessInfo.processInfo.environment["OGUSER"] != nil, let ud = UserDefaults(suiteName: "app.nonisapps.origami") {   // 使っている人の設定で（読むだけ）
+                    if let d = ud.dictionary(forKey: OrigamiState.settingsKey) { st.applySettings(d) }
+                    if let d = ud.dictionary(forKey: OrigamiState.sessionKey) { st.applySession(d) }
+                    st.progress = 1; st.target = 1; st.playing = false
+                    for _ in 0..<120 { st.waterTick(1.0 / 60) }
+                }
+                st.wsMap = true; st.wsRigid = true; st.wsAsm = on; st.wsAsmK = on ? 1 : 0; st.wsRefSet = false; st.wsEyeLock = false
+                st.tickOnce(1); st.tickOnce(1.02)
+                if nm.hasSuffix("横から") { st.xz = 1.3; st.updateMats() }
+                for _ in 0..<5 { render(r3, t3); render(r4, t4) }
+                PerfTest.on = true; PerfTest.parts = [:]
+                let t0 = CACurrentMediaTime()
+                for k in 0..<30 { if spin { st.drag(.r3x, 0.02) }; st.tickOnce(1.02 + Double(k + 1) / 60); render(r3, t3); render(r4, t4) }
+                PerfTest.on = false
+                let tot = (CACurrentMediaTime() - t0) / 30 * 1000
+                let ps = PerfTest.parts.sorted { $0.value.0 > $1.value.0 }.prefix(9).map { String(format: "%@ %.2f×%d", $0.key, $0.value.0 / 30 * 1000, $0.value.1) }.joined(separator: "・")
+                print(String(format: "奥を出す（%@）：1 コマ %.1f ミリ秒｜", nm, tot) + ps)
+                if nm == "出す前・止める" { print("設定：内接球", st.inSphere, "積分", st.intOn, "水", st.intMethod, "NS", st.waterNS, st.waterNSRes, "レインボー", st.waterRainbow, "形", st.intShape) }
+            }
+        }
         if ProcessInfo.processInfo.environment["OGWXPERF"] != nil {
             st.reset(); st.progress = 1; st.spaceMode = 2; st.raster = true; st.xz = 0; st.yz = 0; st.ax = 29 * .pi / 180; st.ay = 17 * .pi / 180; st.updateMats()
             st.intOn = true; st.intMethod = 1; st.waterNS = true; st.waterNSRes = 0; st.waterT = 0; st.swe.reset()

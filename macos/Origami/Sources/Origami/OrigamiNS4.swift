@@ -22,12 +22,13 @@ struct NS4Params {
     var ex2 = SIMD4<Float>(0.8, 0, 0, 0)                              // w：床の傾きの強さ（排水口へ向かう加速度、世界の単位。0 で平ら）。z：通気口の半分の幅（格子の単位、0 で無し。上 +W の面の (x,y,z) ＝ (¼, ¾, ¼) のマス）。x：波のブレーキ（1 秒あたりの弱まり γ。壁とのこすれのかわり：ちゃぷちゃぷが数秒で静まる）
     var kick = simd_float4x4(0)                                       // 箱を回した時の、回る速さの変わり（箱から見た 4D の回転の生成子の差 ΔW）。水には −ΔW r の速さ（オイラーの力：水はその場に残ろうとする）
     var Nw: Int32 = 0, Mw: Int32 = 0, wF: Int32 = -1, wL: Int32 = -1   // 上下にのばした時：w のマスの数・その＋1・床の壁の層・ふたの壁の層（−1 で無し）
+    var Nb: Int32 = 0, wMulI: Int32 = 1, q2: Int32 = 0, q3: Int32 = 0  // 超立方体の w の層の数（奥を出した時は w だけ細かく ＝ N × wMul。0 なら N）
 }
 
 let ns4Shader = """
 #include <metal_stdlib>
 using namespace metal;
-struct P { float4 jetC; int N; int M; int c; int par; int open; int jetOn; int swirlOn; int topOpen; float dx; float dt; float g; float hole; float omega; float jetR; float jetV; float shift; float nu; float smooth; float pad2; float vort; float4 gvec; float4 jetD; float4 ex2; float4x4 kick; int Nw; int Mw; int wF; int wL; };
+struct P { float4 jetC; int N; int M; int c; int par; int open; int jetOn; int swirlOn; int topOpen; float dx; float dt; float g; float hole; float omega; float jetR; float jetV; float shift; float nu; float smooth; float pad2; float vort; float4 gvec; float4 jetD; float4 ex2; float4x4 kick; int Nw; int Mw; int wF; int wL; int Nb; int wMulI; int q2; int q3; };
 inline int4 dec(uint id, int M) { int i = int(id) % M; int j = (int(id) / M) % M; int k = (int(id) / (M * M)) % M; int l = int(id) / (M * M * M); return int4(i, j, k, l); }
 inline int enc(int4 q, int M) { return ((q.w * M + q.z) * M + q.y) * M + q.x; }
 inline int4 ax(int c) { return int4(c == 0, c == 1, c == 2, c == 3); }
@@ -36,6 +37,9 @@ inline bool inFace(int4 q, int c, int N) { int4 hi = int4(N - 1); hi[c] = N; ret
 // ---- 上下にのばした計算の箱（2026-11-27）：w の向きに「下の空間・床の壁（wF）・超立方体・ふたの壁（wL）・上の空間」。wF・wL ＜ 0 なら、のばさない（前と同じ） ----
 inline int NcOf(int c, constant P& p) { return c == 3 ? p.Nw : p.N; }
 inline int boxLo(constant P& p) { return p.wF >= 0 ? p.wF + 1 : 0; }
+// 超立方体の w の層の数（奥を出した時は w だけ細かく ＝ N × wMul。2026-11-29）
+inline int NbOf(constant P& p) { return p.Nb > 0 ? p.Nb : p.N; }
+inline float4 boxN4(constant P& p) { return float4(float(p.N), float(p.N), float(p.N), float(NbOf(p))); }
 // 排水口（超立方体の床の、真ん中の穴。全開なら床ぜんぶ）
 inline bool holeAt(int4 q, constant P& p) {
     if (p.open == 1) return true;
@@ -176,7 +180,7 @@ kernel void advPhi(device const float* U [[buffer(0)]], device const float* phi 
     if (q.w == p.Nw - 1 && xb.w > float(p.Nw) - 0.5 && topOpenAt(q, p)) f = mix(f, p.dx, clamp(xb.w - (float(p.Nw) - 0.5), 0.0, 1.0));
     // 抜いている間（排水口が開いている）は、通気口のすぐ下のマスは外の空気とつながった空気のマス：粗い格子では、入ってきた小さな泡が
     //   水面をならす計算で消されて、満タンのまま抜けなかった。泡の 1 マス分は、全体の 1/N⁴ なので量はほとんど変わらない
-    float fo = f + (abs(f) < 3.0 * p.dx && q.w >= boxLo(p) && q.w < boxLo(p) + p.N ? p.shift : 0.0);   // 体積の合わせ直しは超立方体の中だけ（上と下の筋の太さは変えない）
+    float fo = f + (abs(f) < 3.0 * p.dx && q.w >= boxLo(p) && q.w < boxLo(p) + NbOf(p) ? p.shift : 0.0);   // 体積の合わせ直しは超立方体の中だけ（上と下の筋の太さは変えない）
     //   （体積を合わせるずれ shift のあとで：先にすると、減った分を戻そうとする shift がこのマスをまた水にしてしまう）
     if (q.w == p.Nw - 1 && p.topOpen == 0 && p.hole > 0.0 && topOpenAt(q, p)) fo = max(fo, 0.5 * p.dx);
     // かべのうすいまく：かべにいちばん近いマスだけが水で、すぐ内側が空気なら、1 マスの厚さのまく。粗いマスでは中の流れが計算できず、
@@ -270,7 +274,7 @@ kernel void force(device float* U [[buffer(0)]], constant P& p [[buffer(1)]], ui
     }
     // 箱を回した時：水はその場に残ろうとするので、箱から見ると回る速さの変わりの逆に動く（壁の真ん中の位置 r で −ΔW r）
     if (p.pad2 < 0.5 || true) {
-        float4 h = float4(float(p.N) * 0.5, float(p.N) * 0.5, float(p.N) * 0.5, float(boxLo(p)) + float(p.N) * 0.5);   // 超立方体の真ん中
+        float4 h = float4(float(p.N) * 0.5, float(p.N) * 0.5, float(p.N) * 0.5, float(boxLo(p)) + float(NbOf(p)) * 0.5);   // 超立方体の真ん中
         for (int c = 0; c < 4; c++) {
             if (!inFaceP(q, c, p)) continue;
             float4 r = (float4(q) + 0.5 - h) * p.dx; r[c] = (float(q[c]) - h[c]) * p.dx;
@@ -406,7 +410,7 @@ kernel void cgS(device float* S [[buffer(0)]], constant P& p [[buffer(1)]], uint
 //   fz.x ＝ 1（注いでいる間）：水のマスは、その場所のルービックの色（超立方体を 3×3×3×3 のブロックに分けて七色。となりのブロックは必ず別の色）に塗る。
 //   fz.x ＝ 0：色を水といっしょに運ぶ。新しく水になったのに色が無い所だけ、その場所の色に塗る。空気のマスには、となりの水の色をうつしておく（水面を描く時に読む）
 inline float rubikHue(int4 q, constant P& p) {
-    int4 b = clamp(int4(floor((float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p)))) * 3.0 / float(p.N))), int4(0), int4(2));
+    int4 b = clamp(int4(floor((float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p)))) * 3.0 / boxN4(p))), int4(0), int4(2));
     int k = (b.x + 2 * b.y + 4 * b.z + 3 * b.w) % 7;
     return 0.82 * (float(k) + 0.5) / 7.0;
 }
@@ -417,13 +421,13 @@ inline float stripeHue(int4 q, constant P& p) {
 }
 // 4 次元の同心の虹（2026-11-27）：超立方体の真ん中からの 4 次元のきょりで 7 つの殻（真ん中 赤 → 角 むらさき。角までのきょりは N マス）
 inline float concHue(int4 q, constant P& p) {
-    float4 c = float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p))) - float(p.N) * 0.5;
+    float4 c = float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p))) - boxN4(p) * 0.5; c.w *= float(p.N) / float(NbOf(p));
     int k = int(floor(length(c) / float(p.N) * 14.0)) % 7;              // 七色を 2 回：外から見える胞の面（真ん中から半分〜角のきょり）でも虹が一周する
     return 0.82 * (float(k) + 0.5) / 7.0;
 }
 // 墨流し（マーブル、2026-11-27）：ななめ（x＋y＋z＋w の向き）の細い七色のしま 21 本（七色を 3 回）。流れでのびて折りたたまれて、マーブル模様に
 inline float marbleHue(int4 q, constant P& p) {
-    float4 c = (float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p)))) / float(p.N);
+    float4 c = (float4(q) + 0.5 - float4(0.0, 0.0, 0.0, float(boxLo(p)))) / boxN4(p);
     int k = int(floor((c.x + c.y + c.z + c.w) / 4.0 * 21.0)) % 7;
     return 0.82 * (float(clamp(k, 0, 6)) + 0.5) / 7.0;
 }
@@ -657,14 +661,21 @@ final class NS4 {
     /// 上下にのばした計算の箱（2026-11-27）：w のマス Nw ＝ 下の空間 below ＋ 床の壁 1 ＋ 超立方体 N ＋ ふたの壁 1 ＋ 上の空間 above。
     ///   MM は超立方体の部分（M⁴、今までの描き方・体積はこれを使う）、MG は GPU の全部（M³·Mw）。boxLo：超立方体のいちばん下の層、boxOff：その GPU での始まり
     let Nw: Int, Mw: Int, MG: Int, boxLo: Int, boxOff: Int, below: Int, above: Int
+    /// w だけ細かく（2026-11-29、奥を出した時の案 A）：超立方体の w の層の数 Nb ＝ N × wMul。マスは計算の中では立方体のまま（dx）で、
+    ///   箱が w の向きに wMul 倍高い。世界の w は wMul 分の 1 にもどす（世界の w のマスの大きさ dxW ＝ dx ／ wMul）。体積は世界の単位で返す
+    let wMul: Int, Nb: Int
+    var dxW: Float { par.dx / Float(wMul) }
+    /// 向き a のマスの数（x・y・z は N、w は Nb）と、世界でのマスの大きさ
+    @inline(__always) func nA(_ a: Int) -> Int { a == 3 ? Nb : N }
+    @inline(__always) func dA(_ a: Int) -> Float { a == 3 ? par.dx / Float(wMul) : par.dx }
     var extended: Bool { below > 0 || above > 0 }
     /// 色水の色相（4D の場所 q、世界の単位。超立方体の外は、いちばん近い所）
     //   まわりの 16 マスから なめらかにつないで読む（いちばん近いマス 1 つだと、色の境目がマスの階段になってギザギザに見えた。2026-11-27）
     func dyeHue(_ q: SIMD4<Float>) -> Float {
         guard dyeCPU.count == MM else { return 0 }
-        let g = (q + H) / par.dx - 0.5
+        let g = (q + H) / SIMD4<Float>(par.dx, par.dx, par.dx, dxW) - 0.5
         var i0 = SIMD4<Int>(0, 0, 0, 0), fr = SIMD4<Float>(0, 0, 0, 0)
-        for a in 0..<4 { let x = max(0, min(Float(N - 1), g[a])), b = min(N - 2, max(0, Int(x.rounded(.down)))); i0[a] = b; fr[a] = x - Float(b) }
+        for a in 0..<4 { let na = nA(a), x = max(0, min(Float(na - 1), g[a])), b = min(na - 2, max(0, Int(x.rounded(.down)))); i0[a] = b; fr[a] = x - Float(b) }
         var s: Float = 0
         for b in 0..<16 {
             var w: Float = 1; var c = i0
@@ -694,9 +705,19 @@ final class NS4 {
     func cgPart() -> MTLBuffer? { if cgPartBuf == nil { cgPartBuf = dev.makeBuffer(length: (4 * MG / 32 + 64) * 4, options: .storageModeShared) }; return cgPartBuf }
     /// 色水（ルービックの虹）：dyeOn の時だけ入れ物を作って運ぶ。dyePaint：注いでいる間は場所の色に塗る。dyeCPU：超立方体の部分の色相（描く用）
     var dyeOn = false, dyePaint = false, dyeTime = false, dyeNow: Float = 0, dyePattern: Int32 = 0, dye: MTLBuffer? = nil, dyeT: MTLBuffer? = nil, dyeCPU: [Float] = []
+    /// 描く用の色水（2026-11-29）：画面で画素ごとに読む色水は、計算が終わった時に写した分（3 枚を順に使う）。前は計算中の GPU の入れ物を
+    ///   そのまま読んでいて、裏で次の歩が書いている途中の色を読むと、レインボーの水がちらついた（w だけ細かい時は 1 歩が長くて起きやすかった）
+    var dyeShowBufs: [MTLBuffer] = [], dyeShowI = 0
+    var dyeShow: MTLBuffer? { dyeShowBufs.isEmpty ? nil : dyeShowBufs[dyeShowI] }
+    func pushDyeShow() {
+        if dyeShowBufs.count != 3 || dyeShowBufs[0].length < MM * 4 { dyeShowBufs = (0..<3).compactMap { _ in dev.makeBuffer(length: MM * 4, options: .storageModeShared) } }
+        guard dyeShowBufs.count == 3, dyeCPU.count == MM else { return }
+        dyeShowI = (dyeShowI + 1) % 3
+        dyeCPU.withUnsafeBufferPointer { b in _ = memcpy(dyeShowBufs[dyeShowI].contents(), b.baseAddress!, MM * 4) }
+    }
     var viscStick: Float = 0                                               // ねばる液体が壁にくっつく強さ（0〜1。陰解法の粘りの時だけ使う）
     var phiCPU: [Float] = [], phiDisp: [Float] = [], lastVol = 0.0, resultID = 0, meshID = -1, meshCache = NS4Mesh(), meshBusy = false
-    init?(N: Int = 32, H: Float = Float(OrigamiState.half), below: Int = 0, above: Int = 0) {
+    init?(N: Int = 32, H: Float = Float(OrigamiState.half), below: Int = 0, above: Int = 0, wMul: Int = 1) {
         // シェーダーと計算の組み立ては 1 回だけ（作り直すたびに組み立てると 1 回に何百ミリ秒もかかり、マス目の VBR の切りかえで絵が止まっていた）
         if Self.shared == nil {
             guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { return nil }
@@ -710,13 +731,13 @@ final class NS4 {
             Self.shared = (d, q, pp)
         }
         guard let sh = Self.shared else { return nil }
-        let d = sh.0; dev = d; queue = sh.1; ps = sh.2; self.N = N; M = N + 1; MM = M * M * M * M; self.H = H
+        let d = sh.0; dev = d; queue = sh.1; ps = sh.2; self.N = N; M = N + 1; self.wMul = max(1, wMul); Nb = N * max(1, wMul); MM = M * M * M * (Nb + 1); self.H = H
         let ext = below > 0 || above > 0
         // 下だけ・上だけでも のばせる（above ＝ 0 なら、ふたの壁と上の空間は無し：注ぐ筋は線の計算で、箱には水面の上から入れる。2026-11-27）
         self.below = max(0, below); self.above = max(0, above)
-        Nw = (self.below > 0 ? self.below + 1 : 0) + N + (self.above > 0 ? 1 + self.above : 0); Mw = Nw + 1; MG = M * M * M * Mw
+        Nw = (self.below > 0 ? self.below + 1 : 0) + Nb + (self.above > 0 ? 1 + self.above : 0); Mw = Nw + 1; MG = M * M * M * Mw
         boxLo = self.below > 0 ? self.below + 1 : 0; boxOff = boxLo * M * M * M
-        par.Nw = Int32(Nw); par.Mw = Int32(Mw); par.wF = self.below > 0 ? Int32(self.below) : -1; par.wL = self.above > 0 ? Int32(boxLo + N) : -1
+        par.Nw = Int32(Nw); par.Mw = Int32(Mw); par.wF = self.below > 0 ? Int32(self.below) : -1; par.wL = self.above > 0 ? Int32(boxLo + Nb) : -1; par.Nb = Int32(Nb); par.wMulI = Int32(self.wMul)
         let MG = self.MG
         func buf(_ n: Int) -> MTLBuffer? { d.makeBuffer(length: n * 4, options: .storageModeShared) }
         guard let u = buf(4 * MG), let ut = buf(4 * MG), let v = buf(4 * MG), let vt = buf(4 * MG), let f = buf(MG), let ft = buf(MG), let f0 = buf(MG), let p = buf(MG), let r = buf(MG), let w = buf(MG), let fv = buf(4 * MG) else { return nil }
@@ -724,7 +745,7 @@ final class NS4 {
         U = u; UT = ut; V = v; VT = vt; phi = f; phiT = ft; phi0 = f0; pr = p; rh = r
         par.N = Int32(N); par.M = Int32(M); par.dx = 2 * H / Float(N)
         phiCPU = [Float](repeating: 1, count: MM)
-        if N <= 16 && !Self.noFine && !ext {
+        if N <= 16 && !Self.noFine && !ext && self.wMul == 1 {
             let nf = 2 * N, mf = nf + 1, mmf = mf * mf * mf * mf
             if let a = buf(mmf), let b = buf(mmf), let c = buf(MM) { phiF = a; phiFT = b; dnF = c; NF = nf; MF = mf; MMF = mmf }
         }
@@ -737,7 +758,8 @@ final class NS4 {
         reset(level: -1)
         let of = o.phi.contents().bindMemory(to: Float.self, capacity: o.MG) + o.boxOff, ou0 = o.U.contents().bindMemory(to: Float.self, capacity: 4 * o.MG)
         let f = phi.contents().bindMemory(to: Float.self, capacity: MG) + boxOff, u0 = U.contents().bindMemory(to: Float.self, capacity: 4 * MG)
-        let r = o.par.dx / par.dx, oN = o.N, oM = o.M
+        let r = SIMD4<Float>(o.par.dx / par.dx, o.par.dx / par.dx, o.par.dx / par.dx, o.dxW / dxW), oM = o.M   // 向きごとの、古いマス ／ 新しいマス（w だけ細かくした時は w がちがう）
+        let oHi = SIMD4<Int>(o.N - 1, o.N - 1, o.N - 1, o.Nb - 1), wK = Float(wMul) / Float(o.wMul)   // w の速さは計算の中の単位なので、w の倍率の比をかける
         // 古いマス目の値を、古い格子の座標 g（マスの真ん中が整数）で 16 点のつなぎ。hi：その向きの上の端（φ は N−1、速さの成分 c の向きは N）
         func sample(_ base: UnsafeMutablePointer<Float>, _ g: SIMD4<Float>, _ hi: SIMD4<Int>) -> Float {
             var i0 = SIMD4<Int>(0, 0, 0, 0), fr = SIMD4<Float>(0, 0, 0, 0)
@@ -750,21 +772,35 @@ final class NS4 {
             }
             return s
         }
-        for l in 0..<N { for k in 0..<N { for j in 0..<N { for i in 0..<N {
+        for l in 0..<Nb { for k in 0..<N { for j in 0..<N { for i in 0..<N {
             let g = (SIMD4<Float>(Float(i), Float(j), Float(k), Float(l)) + 0.5) / r - 0.5
-            f[((l * M + k) * M + j) * M + i] = sample(of, g, SIMD4(repeating: oN - 1))
+            f[((l * M + k) * M + j) * M + i] = sample(of, g, oHi) * (wMul == o.wMul ? 1 : 1)
         } } } }
         for c in 0..<4 {
-            for l in 0..<M { for k in 0..<M { for j in 0..<M { for i in 0..<M {
+            for l in 0...Nb { for k in 0..<M { for j in 0..<M { for i in 0..<M {
                 var q = SIMD4<Int>(i, j, k, l); var ok = true
-                for a in 0..<4 { if a == c { if q[a] > N { ok = false } } else if q[a] >= N { ok = false } }
+                for a in 0..<4 { if a == c { if q[a] > nA(a) { ok = false } } else if q[a] >= nA(a) { ok = false } }
                 if !ok { continue }
                 var g = (SIMD4<Float>(Float(i), Float(j), Float(k), Float(l)) + 0.5) / r - 0.5
-                g[c] = Float(q[c]) / r                                         // 速さの成分 c は、その向きの壁の上（マスの真ん中ではない）
-                var hi = SIMD4<Int>(repeating: oN - 1); hi[c] = oN
-                u0[c * MG + boxOff + ((l * M + k) * M + j) * M + i] = sample(ou0 + c * o.MG + o.boxOff, g, hi)
+                g[c] = Float(q[c]) / r[c]                                      // 速さの成分 c は、その向きの壁の上（マスの真ん中ではない）
+                var hi = oHi; hi[c] = o.nA(c)
+                u0[c * MG + boxOff + ((l * M + k) * M + j) * M + i] = sample(ou0 + c * o.MG + o.boxOff, g, hi) * (c == 3 ? wK : 1)
                 q = .zero
             } } } }
+        }
+        // 色水も写す（w だけ細かくする・もどす時に、色が消えないように。2026-11-29）
+        if let od = o.dye {
+            if dye == nil { dye = dev.makeBuffer(length: 2 * MG * 4, options: .storageModeShared); dyeT = dev.makeBuffer(length: 2 * MG * 4, options: .storageModeShared) }
+            if let d0 = dye {
+                memset(d0.contents(), 0, 2 * MG * 4)
+                let op = od.contents().bindMemory(to: Float.self, capacity: 2 * o.MG), dp = d0.contents().bindMemory(to: Float.self, capacity: 2 * MG)
+                for ch in 0..<2 { for l in 0..<Nb { for k in 0..<N { for j in 0..<N { for i in 0..<N {
+                    let g = (SIMD4<Float>(Float(i), Float(j), Float(k), Float(l)) + 0.5) / r - 0.5
+                    dp[ch * MG + boxOff + ((l * M + k) * M + j) * M + i] = sample(op + ch * o.MG + o.boxOff, g, oHi)
+                } } } } }
+                dyeCPU = Array(UnsafeBufferPointer(start: dp + boxOff, count: MM))
+                pushDyeShow()
+            }
         }
         phiCPU = Array(UnsafeBufferPointer(start: f, count: MM)); phiDisp = phiCPU; phiShow = []; fineFresh = true; phiFCPU = []; phiFDisp = []; lastVol = volumeOf(phiCPU).0; resultID += 1
     }
@@ -775,9 +811,9 @@ final class NS4 {
         let p = pr.contents().bindMemory(to: Float.self, capacity: MG); for i in 0..<MG { p[i] = 0 }
         if let d0 = dye { memset(d0.contents(), 0, 2 * MG * 4) }; dyeCPU = []
         let fg = phi.contents().bindMemory(to: Float.self, capacity: MG)
-        let lev = (h + 1) * 0.5 * Float(N)                              // 水面の高さ（格子の単位、超立方体の下の端から）
+        let lev = (h + 1) * 0.5 * Float(Nb)                             // 水面の高さ（格子の単位、超立方体の下の端から。w だけ細かい時は Nb 層）
         for L in 0..<Mw { for k in 0..<M { for j in 0..<M { for i in 0..<M {
-            let l = L - boxLo, inBox = l >= 0 && l < N
+            let l = L - boxLo, inBox = l >= 0 && l < Nb
             let wall = extended && (L == Int(par.wF) || L == Int(par.wL))
             fg[((L * M + k) * M + j) * M + i] = wall ? par.dx : (h <= -1 || (extended && !inBox && L < Nw)) ? 2 * H : (Float(l) + 0.5 - lev) * par.dx   // 空：どこも遠く離れた空気。上と下の空間も空気
         } } } }
@@ -788,9 +824,9 @@ final class NS4 {
     /// 水の 4 次元の体積（世界の単位）と、水面の大きさ（体積を合わせる時に使う）
     func volume() -> (Double, Double) {
         let f = phi.contents().bindMemory(to: Float.self, capacity: MG) + boxOff, e = Double(par.dx) * 1.5
-        let dv = pow(Double(par.dx), 4)
+        let dv = pow(Double(par.dx), 4) / Double(wMul)                  // 世界の体積（w だけ細かい時は、マス 1 つが wMul 分の 1）
         var vol = 0.0, area = 0.0
-        for l in 0..<N { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l); for i in 0..<N {
+        for l in 0..<Nb { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l); for i in 0..<N {
             let x = Double(f[b + i])
             if x < -e { vol += 1 } else if x < e { vol += 0.5 - 0.5 * x / e - sin(.pi * x / e) / (2 * .pi); area += (1 + cos(.pi * x / e)) / (2 * e) }
         } } } }
@@ -912,7 +948,7 @@ final class NS4 {
         } } }
         phiShow = phiDisp
         phiShow.withUnsafeMutableBufferPointer { F in
-            for l in 0..<N { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l), c = (k * N + j) * N; for i in 0..<N { F[b + i] += Dc[c + i] } } } }
+            for l in 0..<Nb { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l), c = (k * N + j) * N; for i in 0..<N { F[b + i] += Dc[c + i] } } } }
         }
     }
     /// x‐y の面で回す小さなゆらぎ（いちどだけ）
@@ -929,21 +965,21 @@ final class NS4 {
     ///   前は描くたびに点ごとに列をたどっていて、24⁴・32⁴ では 1 コマに何秒もかかって止まって見えた（2026-11-26）
     private var thickKey = -1, thickAxis = -1, thickField: [Float] = []
     func thicknessField(axis a: Int) -> [Float] {
-        let NN = N * N * N * N
+        let NN = N * N * N * Nb                                           // 並びは x ＋ N y ＋ N² z ＋ N³ w（w だけ Nb 層）
         if thickKey == resultID && thickAxis == a && thickField.count == NN { return thickField }
         var out = [Float](repeating: 0, count: NN)
         if phiCPU.count == MM {
-            let cs = [1, N, N * N, N * N * N], oth = (0..<4).filter { $0 != a }
+            let cs = [1, N, N * N, N * N * N], oth = (0..<4).filter { $0 != a }, na = nA(a)
             phiCPU.withUnsafeBufferPointer { F in
-                for x in 0..<N { for y in 0..<N { for z in 0..<N {
+                for x in 0..<nA(oth[0]) { for y in 0..<nA(oth[1]) { for z in 0..<nA(oth[2]) {
                     var q = SIMD4<Int>(0, 0, 0, 0); q[oth[0]] = x; q[oth[1]] = y; q[oth[2]] = z
                     var run = 0
-                    for t in 0...N {
+                    for t in 0...na {
                         var wet = false
-                        if t < N { q[a] = t; wet = F[((q.w * M + q.z) * M + q.y) * M + q.x] < 0 }
+                        if t < na { q[a] = t; wet = F[((q.w * M + q.z) * M + q.y) * M + q.x] < 0 }
                         if wet { run += 1; continue }
                         if run > 0 {
-                            let L = Float(run) * par.dx
+                            let L = Float(run) * dA(a)
                             for s in (t - run)..<t { q[a] = s; out[q.x * cs[0] + q.y * cs[1] + q.z * cs[2] + q.w * cs[3]] = L }
                         }
                         run = 0
@@ -963,11 +999,11 @@ final class NS4 {
     /// 水面の高さ（w、格子の単位）：x・y・z のマス (i, j, k) の柱で、水から空気に変わる所
     func surfaceW(_ i: Int, _ j: Int, _ k: Int) -> Float {
         let f = phi.contents().bindMemory(to: Float.self, capacity: MG) + boxOff
-        for l in 0..<(N - 1) {
+        for l in 0..<(Nb - 1) {
             let a = f[at(i, j, k, l)], b = f[at(i, j, k, l + 1)]
             if a < 0 && b >= 0 { return Float(l) + 0.5 + a / (a - b) }
         }
-        return f[at(i, j, k, 0)] >= 0 ? 0 : Float(N)
+        return f[at(i, j, k, 0)] >= 0 ? 0 : Float(Nb)
     }
     /// 確かめ（--ns4test）：静かな水・体積・排水口の渦
     static func selfTest() {
@@ -1014,7 +1050,7 @@ extension NS4 {
             } } }
             if n < 0.3 { return nil }
             let c = (sx / n + 0.5) * dx - H
-            return NS4StreamLayer(w: -H + (Float(L - boxLo) + 0.5) * dx, c: c, r: pow(3 * n * dx3 / (4 * .pi), 1.0 / 3.0))
+            return NS4StreamLayer(w: -H + (Float(L - boxLo) + 0.5) * dxW, c: c, r: pow(3 * n * dx3 / (4 * .pi), 1.0 / 3.0))
         }
         var up: [NS4StreamLayer] = [], dn: [NS4StreamLayer] = []
         // 上：天井から下へ。ふたの穴を通って、超立方体の中も、水面（その層の水が多くなる所）の手前まで（筋のまま落ちている所）
@@ -1042,7 +1078,7 @@ extension NS4 {
         let fg = phi.contents().bindMemory(to: Float.self, capacity: MG), f = fg + boxOff
         phiCPU.withUnsafeMutableBufferPointer { b in _ = memcpy(b.baseAddress!, f, MM * 4) }
         if extended { readStreams(fg) }
-        if dyeOn, let d0 = dye { let dp = d0.contents().bindMemory(to: Float.self, capacity: 2 * MG) + boxOff; if dyeCPU.count != MM { dyeCPU = [Float](repeating: 0, count: MM) }; dyeCPU.withUnsafeMutableBufferPointer { b in _ = memcpy(b.baseAddress!, dp, MM * 4) } } else if !dyeCPU.isEmpty { dyeCPU = [] }
+        if dyeOn, let d0 = dye { let dp = d0.contents().bindMemory(to: Float.self, capacity: 2 * MG) + boxOff; if dyeCPU.count != MM { dyeCPU = [Float](repeating: 0, count: MM) }; dyeCPU.withUnsafeMutableBufferPointer { b in _ = memcpy(b.baseAddress!, dp, MM * 4) }; pushDyeShow() } else if !dyeCPU.isEmpty { dyeCPU = [] }
         let (v, a) = volumeOf(phiCPU)
         lastVol = v; resultID += 1
         // 穴（排水口・底の全開）から出ていく量：底の壁（w の下の端）の、開いている所の下向きの速さ × 面の広さ（4D では 3 次元の体積 dx³）
@@ -1078,10 +1114,10 @@ extension NS4 {
     }
     /// 体積（世界の単位）と水面の大きさ（写した φ から）
     func volumeOf(_ f: [Float]) -> (Double, Double) {
-        let e = Double(par.dx) * 1.5, dv = pow(Double(par.dx), 4)
+        let e = Double(par.dx) * 1.5, dv = pow(Double(par.dx), 4) / Double(wMul)   // 世界の体積
         var vol = 0.0, area = 0.0
         f.withUnsafeBufferPointer { p in
-            for l in 0..<N { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l); for i in 0..<N {
+            for l in 0..<Nb { for k in 0..<N { for j in 0..<N { let b = at(0, j, k, l); for i in 0..<N {
                 let x = Double(p[b + i])
                 if x < -e { vol += 1 } else if x < e { vol += 0.5 - 0.5 * x / e - sin(.pi * x / e) / (2 * .pi); area += (1 + cos(.pi * x / e)) / (2 * e) }
             } } } }
@@ -1090,7 +1126,7 @@ extension NS4 {
     }
     /// 写した φ の、4D のマス (i, j, k, l) の値（外は空気）
     @inline(__always) func phiAt(_ i: Int, _ j: Int, _ k: Int, _ l: Int) -> Float {
-        guard i >= 0, j >= 0, k >= 0, l >= 0, i < N, j < N, k < N, l < N else { return par.dx }
+        guard i >= 0, j >= 0, k >= 0, l >= 0, i < N, j < N, k < N, l < Nb else { return par.dx }
         return phiCPU[at(i, j, k, l)]
     }
     /// 水面の高さ（w、世界の単位）：x・y・z の点 u（−1〜1）の柱で、水から空気に変わる所
@@ -1098,9 +1134,9 @@ extension NS4 {
         let n = Double(N), i = max(0, min(N - 1, Int((u.x + 1) / 2 * n))), j = max(0, min(N - 1, Int((u.y + 1) / 2 * n))), k = max(0, min(N - 1, Int((u.z + 1) / 2 * n)))
         // 下から見て、はじめて水から空気に変わる所（宙に浮いた水＝入れたばかりの水やしぶきは数えない。上の水を数えると、入れる所が上へのぼっていく）
         if phiAt(i, j, k, 0) >= 0 { return -Double(H) }
-        for l in 0..<(N - 1) {
+        for l in 0..<(Nb - 1) {
             let a = phiAt(i, j, k, l), b = phiAt(i, j, k, l + 1)
-            if a < 0 && b >= 0 { return -Double(H) + (Double(l) + 0.5 + Double(a / (a - b))) * Double(par.dx) }
+            if a < 0 && b >= 0 { return -Double(H) + (Double(l) + 0.5 + Double(a / (a - b))) * Double(dxW) }
         }
         return Double(H)
     }
@@ -1143,14 +1179,18 @@ extension NS4 {
     /// fine：水面だけ細かい φ（2 倍の格子）があれば、そちらから水面を取り出す（なめらかにつなぐ 2 倍の細かさのかわりに、本当に細かい値）
     func buildMesh(_ phiSnap: [Float], fine: [Float]? = nil) -> NS4Mesh {
         if let f = fine, MF > 0 { return buildMeshOn(f, n: NF, M: MF, dx: par.dx / 2, ls: 2) }
-        return buildMeshOn(phiSnap, n: N, M: M, dx: par.dx, ls: 1)
+        return buildMeshOn(phiSnap, n: N, M: M, dx: par.dx, ls: 1, nw: Nb, dw: dxW)
     }
     /// ls：粗いマス 1 つが何マスか（かべから内へ平均する層の数を、粗いマスで同じ深さにそろえる）
-    func buildMeshOn(_ phiSnap: [Float], n: Int, M: Int, dx: Float, ls: Int) -> NS4Mesh {
+    /// nw・dw：w の向きのマスの数と世界の大きさ（w だけ細かい時。ふだんは n・dx と同じ）
+    func buildMeshOn(_ phiSnap: [Float], n: Int, M: Int, dx: Float, ls: Int, nw nwIn: Int? = nil, dw dwIn: Float? = nil) -> NS4Mesh {
+        let nw = nwIn ?? n, dw = dwIn ?? dx
+        @inline(__always) func nAx(_ a: Int) -> Int { a == 3 ? nw : n }
+        @inline(__always) func dAx(_ a: Int) -> Float { a == 3 ? dw : dx }
         var out = NS4Mesh()
         out.p.reserveCapacity(120_000); out.kind.reserveCapacity(40_000)
         let Hf = H
-        @inline(__always) func coord(_ i: Int) -> Float { i < 0 ? -Hf : i >= n ? Hf : -Hf + (Float(i) + 0.5) * dx }
+        @inline(__always) func coordA(_ a: Int, _ i: Int) -> Float { i < 0 ? -Hf : i >= nAx(a) ? Hf : -Hf + (Float(i) + 0.5) * dAx(a) }
         let tetF: [Int] = [0, 1, 3, 7, 0, 3, 2, 7, 0, 2, 6, 7, 0, 6, 4, 7, 0, 4, 5, 7, 0, 5, 1, 7]
         let cases = Self.tetCases
         phiSnap.withUnsafeBufferPointer { F in
@@ -1162,40 +1202,44 @@ extension NS4 {
                 let a = job / 2, s = job % 2 == 0 ? -1 : 1
                 var out = NS4Mesh(); out.p.reserveCapacity(24_000); out.kind.reserveCapacity(8_000)
                 var c = [Float](repeating: 0, count: 8), cpv = [SIMD3<Float>](repeating: .zero, count: 8), cg = [SIMD3<Float>](repeating: .zero, count: 8)
-                let oth = (0..<4).filter { $0 != a }, fixedIdx = s < 0 ? 0 : n - 1
+                let oth = (0..<4).filter { $0 != a }, fixedIdx = s < 0 ? 0 : nAx(a) - 1
+                let n0 = nAx(oth[0]), n1 = nAx(oth[1]), n2 = nAx(oth[2])           // この胞の 3 つの向きのマスの数（w だけ細かい時はちがう）
                 let strides = [1, M1, M2, M3], base = fixedIdx * strides[a], s0 = strides[oth[0]], s1 = strides[oth[1]], s2 = strides[oth[2]]
                 let ia = a, io0 = oth[0], io1 = oth[1], io2 = oth[2], fw = Float(s) * Hf
                 @inline(__always) func pos4(_ q: SIMD3<Float>) -> SIMD4<Float> { var r = SIMD4<Float>(0, 0, 0, 0); r[ia] = fw; r[io0] = q.x; r[io1] = q.y; r[io2] = q.z; return r }
                 @inline(__always) func dir4(_ q: SIMD3<Float>) -> SIMD4<Float> { var r = SIMD4<Float>(0, 0, 0, 0); r[io0] = q.x; r[io1] = q.y; r[io2] = q.z; return r }
                 // 水面をなめらかに：胞のマスの値（水面までの距離 φ）を、なめらかな曲線（キャットマル–ロム）でつないで 2 倍細かくしてから水面を取り出す。
                 //   粗いマス（12⁴・16⁴）のままだと、水面のふちや波の山が角ばった三角形に見えていた（2026-11-26）。24⁴ 以上はそのまま
-                let up = ls == 1 && n <= 16 && !Self.noUpsample, mf = up ? 2 * n - 1 : n   // 24⁴ 以上は細かくしない（もともと細かい。三角形が増えすぎて重くなる）
+                let up = ls == 1 && n <= 16 && !Self.noUpsample, m0 = up ? 2 * n0 - 1 : n0, m1 = up ? 2 * n1 - 1 : n1, m2 = up ? 2 * n2 - 1 : n2   // 24⁴ 以上は細かくしない（もともと細かい。三角形が増えすぎて重くなる）
                 // かべから内へ wallLayers 層の平均で描く：かべにいちばん近い 1 層だけだと、計算でかべにくっついて残るうすい水のまくまで描いて、
                 //   まん中の水より遅れて引き、はがれた時に一気に下がって見えていた（2026-11-26）。平らな水面なら、どの層も同じ高さなので平均しても変わらない
                 //   ただし ふた・床（内への向きが重力の向き）では平均しない：水面の高さの向きに平均すると、1 層ぶん水の側にずれて、
                 //   水面がふたに届く前に、ふたの胞がまるごと水で埋まって見えた（2026-11-26）。そこは、かべの所まで のばした値（外挿）で
-                let inward = (s < 0 ? 1 : -1) * strides[a], lw = layerWeights(a, n, ls)
+                let inward = (s < 0 ? 1 : -1) * strides[a], lw = layerWeights(a, nAx(a), ls)
                 @inline(__always) func orig(_ u: Int, _ v: Int, _ t: Int) -> Float {
-                    let o = max(0, min(n - 1, u)) * s0 + max(0, min(n - 1, v)) * s1 + max(0, min(n - 1, t)) * s2
+                    let o = max(0, min(n0 - 1, u)) * s0 + max(0, min(n1 - 1, v)) * s1 + max(0, min(n2 - 1, t)) * s2
                     var sum: Float = 0; for L in 0..<lw.count { sum += lw[L] * F[base + L * inward + o] }
                     return sum
                 }
-                var G = [Float](repeating: 0, count: mf * mf * mf)
+                var G = [Float](repeating: 0, count: m0 * m1 * m2)
                 if up {
                     @inline(__always) func cr(_ p0: Float, _ p1: Float, _ p2: Float, _ p3: Float) -> Float { (-p0 + 9 * p1 + 9 * p2 - p3) / 16 }   // まんなか（f ＝ 0.5）のキャットマル–ロム
-                    var A = [Float](repeating: 0, count: n * n * mf)                // u の向きに細かく
-                    for t in 0..<n { for v in 0..<n { for j in 0..<mf { let i = j / 2; A[(t * n + v) * mf + j] = j % 2 == 0 ? orig(i, v, t) : cr(orig(i - 1, v, t), orig(i, v, t), orig(i + 1, v, t), orig(i + 2, v, t)) } } }
-                    @inline(__always) func a(_ j: Int, _ v: Int, _ t: Int) -> Float { A[(max(0, min(n - 1, t)) * n + max(0, min(n - 1, v))) * mf + j] }
-                    var B = [Float](repeating: 0, count: n * mf * mf)               // v の向きにも
-                    for t in 0..<n { for jv in 0..<mf { let i = jv / 2; for j in 0..<mf { B[(t * mf + jv) * mf + j] = jv % 2 == 0 ? a(j, i, t) : cr(a(j, i - 1, t), a(j, i, t), a(j, i + 1, t), a(j, i + 2, t)) } } }
-                    @inline(__always) func b(_ j: Int, _ jv: Int, _ t: Int) -> Float { B[(max(0, min(n - 1, t)) * mf + jv) * mf + j] }
-                    for jt in 0..<mf { let i = jt / 2; for jv in 0..<mf { for j in 0..<mf { G[(jt * mf + jv) * mf + j] = jt % 2 == 0 ? b(j, jv, i) : cr(b(j, jv, i - 1), b(j, jv, i), b(j, jv, i + 1), b(j, jv, i + 2)) } } }
+                    var A = [Float](repeating: 0, count: n2 * n1 * m0)              // u の向きに細かく
+                    for t in 0..<n2 { for v in 0..<n1 { for j in 0..<m0 { let i = j / 2; A[(t * n1 + v) * m0 + j] = j % 2 == 0 ? orig(i, v, t) : cr(orig(i - 1, v, t), orig(i, v, t), orig(i + 1, v, t), orig(i + 2, v, t)) } } }
+                    @inline(__always) func a(_ j: Int, _ v: Int, _ t: Int) -> Float { A[(max(0, min(n2 - 1, t)) * n1 + max(0, min(n1 - 1, v))) * m0 + j] }
+                    var B = [Float](repeating: 0, count: n2 * m1 * m0)              // v の向きにも
+                    for t in 0..<n2 { for jv in 0..<m1 { let i = jv / 2; for j in 0..<m0 { B[(t * m1 + jv) * m0 + j] = jv % 2 == 0 ? a(j, i, t) : cr(a(j, i - 1, t), a(j, i, t), a(j, i + 1, t), a(j, i + 2, t)) } } }
+                    @inline(__always) func b(_ j: Int, _ jv: Int, _ t: Int) -> Float { B[(max(0, min(n2 - 1, t)) * m1 + jv) * m0 + j] }
+                    for jt in 0..<m2 { let i = jt / 2; for jv in 0..<m1 { for j in 0..<m0 { G[(jt * m1 + jv) * m0 + j] = jt % 2 == 0 ? b(j, jv, i) : cr(b(j, jv, i - 1), b(j, jv, i), b(j, jv, i + 1), b(j, jv, i + 2)) } } }
                 } else {
-                    for t in 0..<n { for v in 0..<n { for u in 0..<n { G[(t * mf + v) * mf + u] = orig(u, v, t) } } }
+                    for t in 0..<n2 { for v in 0..<n1 { for u in 0..<n0 { G[(t * m1 + v) * m0 + u] = orig(u, v, t) } } }
                 }
-                @inline(__always) func gv(_ u: Int, _ v: Int, _ t: Int) -> Float { G[(max(0, min(mf - 1, t)) * mf + max(0, min(mf - 1, v))) * mf + max(0, min(mf - 1, u))] }
+                @inline(__always) func gv(_ u: Int, _ v: Int, _ t: Int) -> Float { G[(max(0, min(m2 - 1, t)) * m1 + max(0, min(m1 - 1, v))) * m0 + max(0, min(m0 - 1, u))] }
                 @inline(__always) func vv(_ u: Int, _ v: Int, _ t: Int) -> Float { gv(u, v, t) }
-                @inline(__always) func coordF(_ j: Int) -> Float { j < 0 ? -Hf : j >= mf ? Hf : (up ? -Hf + (Float(j) / 2 + 0.5) * dx : -Hf + (Float(j) + 0.5) * dx) }
+                let dd0 = dAx(oth[0]), dd1 = dAx(oth[1]), dd2 = dAx(oth[2])
+                @inline(__always) func cF(_ j: Int, _ mf: Int, _ d: Float) -> Float { j < 0 ? -Hf : j >= mf ? Hf : (up ? -Hf + (Float(j) / 2 + 0.5) * d : -Hf + (Float(j) + 0.5) * d) }
+                // 坂（φ の差）は世界の長さで割る（w だけ細かい時、w の向きのマスは小さい）
+                let gs = SIMD3<Float>(1 / dd0, 1 / dd1, 1 / dd2)
                 // 点の水面の向き（φ の坂）から、水面に沿った 2 つの向き
                 @inline(__always) func tang(_ g: SIMD3<Float>) -> (SIMD4<Float>, SIMD4<Float>) {
                     let l = simd_length(g); if l < 1e-9 { return (.zero, .zero) }
@@ -1203,24 +1247,24 @@ extension NS4 {
                     let a1 = simd_normalize(simd_cross(gn, h)), a2 = simd_cross(gn, a1)
                     return (dir4(a1), dir4(a2))
                 }
-                for t in -1..<mf { let t0 = max(0, t), t1 = min(mf - 1, t + 1)
-                for v in -1..<mf { let v0 = max(0, v), v1 = min(mf - 1, v + 1)
+                for t in -1..<m2 { let t0 = max(0, t), t1 = min(m2 - 1, t + 1)
+                for v in -1..<m1 { let v0 = max(0, v), v1 = min(m1 - 1, v + 1)
                     // この行（u の向き）に水面が無ければ、まとめて飛ばす
                     var anyNeg = false, anyPos = false
-                    for tt in [t0, t1] { for vq in [v0, v1] { let rb = (tt * mf + vq) * mf; for u in 0..<mf { if G[rb + u] < 0 { anyNeg = true } else { anyPos = true }; if anyNeg && anyPos { break } } } }
+                    for tt in [t0, t1] { for vq in [v0, v1] { let rb = (tt * m1 + vq) * m0; for u in 0..<m0 { if G[rb + u] < 0 { anyNeg = true } else { anyPos = true }; if anyNeg && anyPos { break } } } }
                     if !(anyNeg && anyPos) { continue }
-                for u in -1..<mf {
-                    let u0 = max(0, u), u1 = min(mf - 1, u + 1)
+                for u in -1..<m0 {
+                    let u0 = max(0, u), u1 = min(m0 - 1, u + 1)
                     var neg = 0
                     for b in 0..<8 {
-                        let x = G[(((b & 4) != 0 ? t1 : t0) * mf + ((b & 2) != 0 ? v1 : v0)) * mf + ((b & 1) != 0 ? u1 : u0)]
+                        let x = G[(((b & 4) != 0 ? t1 : t0) * m1 + ((b & 2) != 0 ? v1 : v0)) * m0 + ((b & 1) != 0 ? u1 : u0)]
                         c[b] = x; if x < 0 { neg += 1 }
                     }
                     if neg == 0 || neg == 8 { continue }
                     for b in 0..<8 {
                         let uu = u + (b & 1), vq = v + ((b >> 1) & 1), tq = t + ((b >> 2) & 1)
-                        cpv[b] = SIMD3(coordF(uu), coordF(vq), coordF(tq))
-                        cg[b] = SIMD3(vv(uu + 1, vq, tq) - vv(uu - 1, vq, tq), vv(uu, vq + 1, tq) - vv(uu, vq - 1, tq), vv(uu, vq, tq + 1) - vv(uu, vq, tq - 1))
+                        cpv[b] = SIMD3(cF(uu, m0, dd0), cF(vq, m1, dd1), cF(tq, m2, dd2))
+                        cg[b] = SIMD3(vv(uu + 1, vq, tq) - vv(uu - 1, vq, tq), vv(uu, vq + 1, tq) - vv(uu, vq - 1, tq), vv(uu, vq, tq + 1) - vv(uu, vq, tq - 1)) * gs
                     }
                     for k in 0..<6 {
                         var m = 0
@@ -1254,10 +1298,10 @@ extension NS4 {
             for a in 0..<4 { for b in (a + 1)..<4 {
                 let o = (0..<4).filter { $0 != a && $0 != b }
                 for so in 0..<4 {
-                    let i0 = (so & 1) == 0 ? 0 : n - 1, i1 = (so & 2) == 0 ? 0 : n - 1
+                    let i0 = (so & 1) == 0 ? 0 : nAx(o[0]) - 1, i1 = (so & 2) == 0 ? 0 : nAx(o[1]) - 1, na = nAx(a), nb = nAx(b)
                     let strides = [1, M1, M2, M3], base = i0 * strides[o[0]] + i1 * strides[o[1]], sa = strides[a], sb = strides[b]
                     // 胞の水と同じく、かべから内へ wallLayers 層ずつ（2 つの向きで、層 × 層）の平均で（かべにくっついたまくを描かない）
-                    let in0 = (i0 == 0 ? 1 : -1) * strides[o[0]], in1 = (i1 == 0 ? 1 : -1) * strides[o[1]], w0 = layerWeights(o[0], n, ls), w1 = layerWeights(o[1], n, ls)
+                    let in0 = (i0 == 0 ? 1 : -1) * strides[o[0]], in1 = (i1 == 0 ? 1 : -1) * strides[o[1]], w0 = layerWeights(o[0], nAx(o[0]), ls), w1 = layerWeights(o[1], nAx(o[1]), ls)
                     @inline(__always) func fq(_ off: Int) -> Float { var sum: Float = 0; for p in 0..<w0.count { for q in 0..<w1.count { sum += w0[p] * w1[q] * F[base + p * in0 + q * in1 + off] } }; return sum }
                     let f0 = Float(i0 == 0 ? -1 : 1) * Hf, f1 = Float(i1 == 0 ? -1 : 1) * Hf
                     @inline(__always) func P(_ x: Float, _ y: Float) -> SIMD4<Float> { var r = SIMD4<Float>(0, 0, 0, 0); r[a] = x; r[b] = y; r[o[0]] = f0; r[o[1]] = f1; return r }
@@ -1265,19 +1309,19 @@ extension NS4 {
                     //   水の角と、水と空気の間の辺の点（φ ＝ 0 の所）をつないだ形にする。外側の半マスは、はしのマスの値をそのまま縁まで。
                     //   前は 1 行（マス 1 つ）ごとに、行の真ん中から真ん中まで四角を並べていて、水面が上がると ふちがマス 1 つずつ ポンと上がり、カクカクして見えた。
                     //   ぜんぶ水の四角は、行の中で続いている分を 1 つにまとめる（三角形を増やしすぎない）
-                    @inline(__always) func val(_ i: Int, _ j: Int) -> Float { fq(max(0, min(n - 1, i)) * sa + max(0, min(n - 1, j)) * sb) }
+                    @inline(__always) func val(_ i: Int, _ j: Int) -> Float { fq(max(0, min(na - 1, i)) * sa + max(0, min(nb - 1, j)) * sb) }
                     @inline(__always) func emit(_ q: [SIMD4<Float>]) {
                         guard q.count >= 3 else { return }
                         for k in 1..<(q.count - 1) { out.p += [q[0], q[k], q[k + 1]]; out.kind.append(0); out.t1 += [.zero, .zero, .zero]; out.t2 += [.zero, .zero, .zero] }
                     }
-                    for jj in -1..<n {
-                        let y0 = coord(jj), y1 = coord(jj + 1)
+                    for jj in -1..<nb {
+                        let y0 = coordA(b, jj), y1 = coordA(b, jj + 1)
                         var runStart: Float? = nil
-                        for ii in -1..<n {
-                            let x0 = coord(ii), x1 = coord(ii + 1)
+                        for ii in -1..<na {
+                            let x0 = coordA(a, ii), x1 = coordA(a, ii + 1)
                             let c = [val(ii, jj), val(ii + 1, jj), val(ii + 1, jj + 1), val(ii, jj + 1)]
                             let full = c[0] < 0 && c[1] < 0 && c[2] < 0 && c[3] < 0
-                            if full { if runStart == nil { runStart = x0 }; if ii < n - 1 { continue } }
+                            if full { if runStart == nil { runStart = x0 }; if ii < na - 1 { continue } }
                             if let r0 = runStart {                              // 続いたぜんぶ水の四角を 1 つに
                                 let xe = full ? x1 : x0
                                 if xe > r0 { emit([P(r0, y0), P(xe, y0), P(xe, y1), P(r0, y1)]) }
@@ -1330,23 +1374,24 @@ extension NS4 {
         let key = (resultID * 8 + a) * 64 + k
         if key == sliceKey { return sliceCache }
         var out = NS4Mesh()
-        let n = N, Hf = H, dx = par.dx, F = phiShow.count == MM ? phiShow : phiDisp.count == MM ? phiDisp : phiCPU
-        @inline(__always) func coord(_ i: Int) -> Float { i < 0 ? -Hf : i >= n ? Hf : -Hf + (Float(i) + 0.5) * dx }
+        let Hf = H, dx = par.dx, F = phiShow.count == MM ? phiShow : phiDisp.count == MM ? phiDisp : phiCPU
+        @inline(__always) func coordA(_ ax: Int, _ i: Int) -> Float { i < 0 ? -Hf : i >= nA(ax) ? Hf : -Hf + (Float(i) + 0.5) * dA(ax) }
         let oth = (0..<4).filter { $0 != a }, strides = [1, M, M * M, M * M * M]
-        let base = k * strides[a], s0 = strides[oth[0]], s1 = strides[oth[1]], s2 = strides[oth[2]], fa = coord(k)
+        let n0 = nA(oth[0]), n1 = nA(oth[1]), n2 = nA(oth[2])              // w だけ細かい時は、向きごとにマスの数がちがう
+        let base = k * strides[a], s0 = strides[oth[0]], s1 = strides[oth[1]], s2 = strides[oth[2]], fa = coordA(a, k)
         @inline(__always) func val(_ u: Int, _ v: Int, _ t: Int) -> Float {
-            if u < 0 || v < 0 || t < 0 || u >= n || v >= n || t >= n { return dx }   // 箱の外は空気（壁に触れている所も面になる）
+            if u < 0 || v < 0 || t < 0 || u >= n0 || v >= n1 || t >= n2 { return dx }   // 箱の外は空気（壁に触れている所も面になる）
             return F[base + u * s0 + v * s1 + t * s2]
         }
         @inline(__always) func pos4(_ q: SIMD3<Float>) -> SIMD4<Float> { var r = SIMD4<Float>(0, 0, 0, 0); r[a] = fa; r[oth[0]] = q.x; r[oth[1]] = q.y; r[oth[2]] = q.z; return r }
         let tetF: [Int] = [0, 1, 3, 7, 0, 3, 2, 7, 0, 2, 6, 7, 0, 6, 4, 7, 0, 4, 5, 7, 0, 5, 1, 7], cases = Self.tetCases
         var c = [Float](repeating: 0, count: 8), cp = [SIMD3<Float>](repeating: .zero, count: 8), pad = [Bool](repeating: false, count: 8)
-        for t in -1..<n { for v in -1..<n { for u in -1..<n {
+        for t in -1..<n2 { for v in -1..<n1 { for u in -1..<n0 {
             var neg = 0
             for b in 0..<8 {
                 let uu = u + (b & 1), vq = v + ((b >> 1) & 1), tq = t + ((b >> 2) & 1)
                 c[b] = val(uu, vq, tq); if c[b] < 0 { neg += 1 }
-                cp[b] = SIMD3(coord(uu), coord(vq), coord(tq)); pad[b] = uu < 0 || vq < 0 || tq < 0 || uu >= n || vq >= n || tq >= n
+                cp[b] = SIMD3(coordA(oth[0], uu), coordA(oth[1], vq), coordA(oth[2], tq)); pad[b] = uu < 0 || vq < 0 || tq < 0 || uu >= n0 || vq >= n1 || tq >= n2
             }
             if neg == 0 || neg == 8 { continue }
             for kk in 0..<6 {

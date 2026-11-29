@@ -458,9 +458,10 @@ vertex WVo rwv(uint vid [[vertex_id]], const device IVx* T [[buffer(8)]], const 
 }
 // 色水（超立方体の部分、M⁴ の並び）を、4 次元の場所 q で 16 マスからなめらかに読む。di：N・M・H・dx
 float dyeAt(device const float* D, float4 q, float4 di) {
-    int N = int(di.x), M = int(di.y); float H = di.z, dx = di.w;
-    float4 g = clamp((q + H) / dx - 0.5, float4(0.0), float4(float(N - 1)));
-    int4 i0 = clamp(int4(floor(g)), int4(0), int4(N - 2));
+    int code = int(di.x + 0.5), N = code % 1000, wm = 1 + code / 1000, M = int(di.y); float H = di.z, dx = di.w;   // w だけ細かい時（wm ＞ 1）：w の層は N×wm、マスは dx／wm
+    float4 nn = float4(float(N), float(N), float(N), float(N * wm));
+    float4 g = clamp((q + H) / float4(dx, dx, dx, dx / float(wm)) - 0.5, float4(0.0), nn - 1.0);
+    int4 i0 = clamp(int4(floor(g)), int4(0), int4(nn) - 2);
     float4 f = g - float4(i0); float s = 0.0;
     for (int b = 0; b < 16; b++) {
         int4 o = int4(b & 1, (b >> 1) & 1, (b >> 2) & 1, (b >> 3) & 1);

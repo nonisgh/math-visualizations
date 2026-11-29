@@ -301,7 +301,12 @@ final class OrigamiState: ObservableObject {
     var nsBubbles: [NSBubble] = [], nsBubbleSeed: UInt64 = 0x9E3779B97F4A7C15, nsBubbleAcc = 0.0
     var nsAirPrev: [UInt8] = [], nsAirN = 0, nsAirRID = -1, nsAirSkip = 0   // 消える空気：前に調べた時の空気のマス（0 水・1 つながった空気・2 閉じこめられた空気）   // 4D の空気の泡（OrigamiWater.swift の nsBubbleTick）
     /// 4D の水のマスの細かさ（おまかせ：16。ユーザーが「いろいろ試したが 16⁴ で十分、これがいちばん軽い」）
-    var ns4N: Int { waterNSRes == 8 ? (nsVbrHigh ? 12 : 8) : [8, 12, 16, 24, 32].contains(waterNSRes) ? waterNSRes : 16 }
+    var ns4NBase: Int { waterNSRes == 8 ? (nsVbrHigh ? 12 : 8) : [8, 12, 16, 24, 32].contains(waterNSRes) ? waterNSRes : 16 }
+    var ns4N: Int { ns4NBase }
+    // 奥を出している間は、w の向きだけマスを 2 倍に細かくする（2026-11-29、ユーザーと決めた案 A）：w の向きに 2 倍ほどのびるので、
+    //   そのままだと w のマスが細長くなって、水面のふちがガタガタに見えた。計算の箱を w の向きに 2 倍高くして（マスは立方体のまま）、
+    //   出す・もどす時に水を写しかえる（水は消えない）。もどしたら元にもどす。（前に試した案 C：全部を 16 にする、は水が暴れたのでやめた）
+    var nsWantWMul: Int { wsMap && wSpread > 0.3 ? 2 : 1 }
     // マス目の VBR（8⁴ を選んだ時。2026-11-26 にユーザーと決めた）：ふだんは 8⁴（わかりやすく軽い）、満タンの前後だけ 12⁴（8⁴ は 85% までしか入らず、満タンから抜き始められない）。
     //   切りかえる時は、水の形と流れの速さを新しいマス目に写しかえる（水は消えない）
     var nsVbrHigh = false, nsKeep: [Int: NS4] = [:]
@@ -313,11 +318,13 @@ final class OrigamiState: ObservableObject {
         // VBR の切りかえ：水を写しかえる。前に作ったその細かさの水は取っておいて使い回す（バッファを作り直さない）
         // 注ぐ筋・抜ける筋も計算する時（自動の時だけ）：計算の箱を w の上下に半分ずつのばす（ふたの上から注ぎ口、床の下へ排水口から落ちる。2026-11-27）
         let ext = nsWantFlow
-        func make(_ n: Int) -> NS4? { NS4(N: n, below: ext ? n / 2 : 0, above: 0) }   // 注ぐ筋は線の計算（PourJet）にしたので、上はのばさない（2026-11-27）
+        let wm = nsWantWMul
+        func make(_ n: Int, _ m: Int) -> NS4? { NS4(N: n, below: ext ? n / 2 * m : 0, above: 0, wMul: m) }   // 注ぐ筋は線の計算（PourJet）にしたので、上はのばさない（2026-11-27）。下の空間も w の倍率で（世界では同じ深さ）
         if let s = ns4, s.extended != ext { ns4 = nil; ns4Failed = false; nsVTarget = 0; nsKeep = [:]; _ = s }   // のばす・のばさないを変えたら作り直す（水は最初から）
-        if let s = ns4, s.N != ns4N, waterNSRes == 8, let n = nsKeep[ns4N] ?? make(ns4N) { nsKeep[s.N] = s; nsKeep[ns4N] = n; n.copyResampled(from: s); ns4 = n }
+        if let s = ns4, s.N != ns4N || s.wMul != wm, waterNSRes == 8 || s.wMul != wm, let n = nsKeep[ns4N * 10 + wm] ?? make(ns4N, wm) {
+            nsKeep[s.N * 10 + s.wMul] = s; nsKeep[ns4N * 10 + wm] = n; n.copyResampled(from: s); ns4 = n }
         if let s = ns4, s.N != ns4N { ns4 = nil; ns4Failed = false; nsVTarget = 0; _ = s }   // 細かさを変えたら作り直す（水は最初から）
-        if ns4 == nil && !ns4Failed { ns4 = make(ns4N); if let s = ns4 { s.reset(level: -1) } else { ns4Failed = true } }
+        if ns4 == nil && !ns4Failed { ns4 = make(ns4N, wm); if let s = ns4 { s.reset(level: -1) } else { ns4Failed = true } }
         return ns4
     }
     var holeDA = 0.0, holeVA = 0.0, holeDHL = 0.0, holeVHL = 0.0, holeLastT = 0.0, holeShow = 0.0   // 格子のふたの開き具合（排水口・通気口）と、開け閉めの途中の明るさ
@@ -1070,6 +1077,19 @@ final class OrigamiState: ObservableObject {
         let s = wsSC                                                       // 水の見取り図の 1 つ下のたとえ：箱の z（水が上がる向き）でずらす
         let pp = SIMD3(v.x, v.y, v.z)
         guard s > 0 else { return (pp, k) }
+        // 4D の奥行きを 3D に（wsMap）の 1 つ下のたとえ（2026-11-29）：右の超立方体と同じ面・同じ向きにのばす。
+        //   左の z（X-Z・Y-Z で回したあと）が右の w にあたる。z を、右で w が写る向き（wsG3 ＝ 目／D、手で動かした分も）に
+        //   写しかえる＝右と同じ面（4D でいちばん奥の胞にあたる面）が、右と同じ向き・同じ長さ（w と同じ 212% など）にのびる。
+        //   前は箱の z と 自動の向き（右上）でずらしていて、右と合わない面・向きがのびていた
+        if wsMap {
+            // 1 つ下のたとえは「3D → 2D の見取り図」（2026-11-29、ユーザー）：右で 4D の奥行きを 3D に借りるのと同じように、
+            //   左は 3D の奥行き（z）を 画面の平面の中に借りる＝手前の正方形と奥の正方形が同じ大きさで、ずれて重なる平らな絵。
+            //   ずれの向きと長さは、右で w が画面に写る向き（wsG3 の画面の x・y）。右を回して w が横を向くほど、2 つの正方形が大きくずれる。
+            //   左のドラッグも（奥を出している間は）右の 3D の回転なので、左を回しても正方形がずれていく
+            let u = l3 * SIMD4(p[0], p[1], p[2], 0), b = rxy * SIMD4(u.x, u.y, 0, 0)
+            let t = SIMD3(b.x, b.y, b.z) + SIMD3(wsG3.x, wsG3.y, 0) * u.z + SIMD3(wsMEC.x, wsMEC.y, 0)
+            return (pp + (t - pp) * s, k)
+        }
         let off = wsOff(p[2], s) + wsCells(p[0], p[1], p[2], 0, 3) * s
         return (pp + (wsLos ? wsLosFix(pp, off, 3) : off), k)
     }
@@ -1133,6 +1153,7 @@ final class OrigamiState: ObservableObject {
             for (j, nn) in [3, 4].enumerated() { let i = wix(nn); wsEyeN[j] = SIMD3(center[i].x, center[i].y, dist[i]) }
             wsEyeLock = settled
         }
+        do { let g = R * SIMD4(wsEyeN[1] * ((1 - projBlend) / max(0.5, camW)), 0); wsG3 = SIMD3(g.x, g.y, g.z) + wsMEW }   // 右で w が写る向きと長さ（左のたとえも同じに）
         func rot(_ v: SIMD3<Double>) -> SIMD3<Double> { let r = R * SIMD4(v, 0); return SIMD3(r.x, r.y, r.z) }
         let k = 1 / (2 * Self.half), V = wsV.map { dep(rot($0)) }
         // 奥の胞を自動で出す（wsAuto）：今の向きでいちばん奥（4D の奥行き）に写る胞を、画面の決まった向きへ、決まった量だけ出す。手で引いた分（wsVec）は足す
@@ -1303,7 +1324,7 @@ final class OrigamiState: ObservableObject {
     //   手前の端のずれ wsMNear（どちらも出しはじめの向きで）。点のずれ ＝ 奥 ×（奥にどれだけ近いか）＋ 手前 ×（手前にどれだけ近いか）
     //   ＝ (奥＋手前)／2 ＋ (手前−奥)×w／2H。1 次式のままなので、写し方は正しい平行投影のまま（w の向きと長さが変わるだけ）
     var wsMFar = SIMD3<Double>(0, 0, 0), wsMNear = SIMD3<Double>(0, 0, 0)
-    var wsMEC = SIMD3<Double>(0, 0, 0), wsMEW = SIMD3<Double>(0, 0, 0)  // 1 コマに 1 回：今の 3D の向きへ回した分
+    var wsMEC = SIMD3<Double>(0, 0, 0), wsMEW = SIMD3<Double>(0, 0, 0), wsG3 = SIMD3<Double>(0, 0, 0)  // 1 コマに 1 回：今の 3D の向きへ回した分
     var wsDragMode = 0                                                  // 0 自由に動かす・1 ⇧ w の向きにのばす・2 ⌥ 両はしいっしょに（全体を動かす）
     /// 4D の奥行き（今の向きの w）にいちばん効いている軸と向き：奥の立方体 ＝ その軸の −向き の胞
     func wsDepthAxis() -> (Int, Double) {
@@ -1323,6 +1344,12 @@ final class OrigamiState: ObservableObject {
     }
     var wsRefC3 = matrix_identity_double4x4                             // 出しはじめた時の 3D の向き（出していない間は毎コマ今の向き）
     func wsRotNow() -> simd_double4x4 { wsRigid ? c3 * wsRefC3.transpose : matrix_identity_double4x4 }
+    /// 止まっているか（1 秒 10 コマに落とすか）を決める目じるしに、奥を出す・分解の見取り図の動きも入れる（2026-11-29）。
+    //   前は入っていなかったので、出す・もどすアニメや、つかんで放したあとの絵が 1 秒 10 コマでカクカクしていた
+    var wsSig: [Double] {
+        let a = wsMFar + wsMNear + wsVec + wsV.reduce(SIMD3<Double>(0, 0, 0), +), b = wsMFar - wsMNear
+        return [wSpread, xfS, wsAsmK, wsMap ? 1 : 0, wsHatch ? 1 : 0, wsRigid ? 1 : 0, a.x, a.y, a.z, b.x, b.y, b.z, wsEyeN[1].z]
+    }
     func wsResetAll() { wsVec = Self.wsDef; wsV = [SIMD3<Double>](repeating: .zero, count: 8); wsMFar = .zero; wsMNear = .zero; uiChanged() }
 
     static let axisCol: [SIMD3<Float>] = [[1.0, 0.365, 0.424], [0.239, 0.863, 0.518], [0.337, 0.659, 1.0], [0.690, 0.486, 1.0], [0.984, 0.749, 0.141]]   // 5 本目 v は琥珀   // 座標軸 x・y・z・w（Glass.axisCols と同じ）
@@ -2007,11 +2034,12 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     /// 見た目に関わる値の組（前のコマと同じなら止まっている）
     func drawSig() -> [Double] {
         let i = vix
-        return [st.shapeOn ? 1 : 0, Double(st.shapeKind), st.shapeCut, st.shapeMainProj ? 1 : 0, Double(st.shapeShadowMode), st.shapeShadowOn ? st.shapeShadowAlpha : -1, st.shapeGlowOn ? st.shapeGlowAlpha : -1, st.progress, st.colorProg, st.ax, st.ay, st.zw, st.xy, st.xz, st.yz, st.xw5, st.yw5, st.zw5, st.wv5, st.dim5 ? 1 : 0, st.camW, Double(st.look), st.shine ? 1 : 0, st.shineK, st.shineSpread, st.shineAz, st.shineEl,
+        let base: [Double] = [st.shapeOn ? 1 : 0, Double(st.shapeKind), st.shapeCut, st.shapeMainProj ? 1 : 0, Double(st.shapeShadowMode), st.shapeShadowOn ? st.shapeShadowAlpha : -1, st.shapeGlowOn ? st.shapeGlowAlpha : -1, st.progress, st.colorProg, st.ax, st.ay, st.zw, st.xy, st.xz, st.yz, st.xw5, st.yw5, st.zw5, st.wv5, st.dim5 ? 1 : 0, st.camW, Double(st.look), st.shine ? 1 : 0, st.shineK, st.shineSpread, st.shineAz, st.shineEl,
                 st.glare, st.vivid, st.envK, st.deep, st.inner, st.explodeE, st.xpDistK, st.counting ? 1 : 0, Double(st.countIdx), Double(st.countPhase), st.spaceFlash,
                 Double(st.spaceMode), st.bgSpace ? 1 : 0, st.starsPct, st.meshOn ? 1 : 0, st.gridN.rounded(), st.zoom[i], st.dist[i], st.center[i].x, st.center[i].y, st.pan[i].x, st.pan[i].y, st.rotRev, st.showAxes ? 1 : 0, st.foldStagger ? Double(st.foldMaxStages) : 0, st.foldCourse ? (st.courseFromB ? 2 : 1) : 0, st.projBlend, st.wireOnly ? 1 : 0, st.ehOn ? 1 : 0, st.ehWidthNear, st.ehWidthFar, st.ehWidthOther, (st.ehNearOn ? 1 : 0) + (st.ehFarOn ? 2 : 0), st.ehCells.reduce(0.0) { $0 + Double($1.key.hashValue % 9973) + Double($1.value.x + $1.value.y * 3 + $1.value.z * 7) }, st.markSize, Double(st.markNear.x + st.markNear.y * 2 + st.markNear.z * 4), Double(st.markFar.x + st.markFar.y * 2 + st.markFar.z * 4), (st.markShowNear ? 1 : 0) + (st.markShowFar ? 2 : 0) + (st.markGlue ? 4 : 0),
                 Double(st.ehNear.x + st.ehNear.y * 2 + st.ehNear.z * 4), Double(st.ehFar.x + st.ehFar.y * 2 + st.ehFar.z * 4), st.left3DAll ? 1 : 0, st.raster ? 1 : 0,
                 Double(st.ptRev), st.ptSize, st.ptLabels ? 1 : 0, st.ptLeft ? 1 : 0, st.secOn ? 1 : 0, st.secPos, st.intT, st.intOn ? 1 : 0, Double(st.intColor * 10 + st.intStars), Double(st.intLook), st.intN, st.intAmount, Double(st.intAxes), Double(st.intMethod), st.intMethod == 2 ? Double(st.ballsRev % 100000) + st.ballR : 0, st.waterTT, st.waterReal ? 1 : 0, st.waterNS ? 1 + st.waterSwirl : 0, Double(st.waterSlice) * 10 + st.waterSlicePos, st.waterFree ? 1 : 0, Double(st.waterNSRes), st.waterLidSet ? 1 : 0, st.waterBottomSet ? 1 : 0, Double(st.intLidMode), Double(st.drainMode) + (st.drainShown ? 10 : 0) + (st.holesOpenSet ? 100 : 0) + (st.waterVent ? 1000 : 0), st.holesAnimating ? CACurrentMediaTime().truncatingRemainder(dividingBy: 1000) : 0, Double(st.intShape), st.inSphere ? Double(1 + st.inSphereColor * 2 + st.inSphereLayers * 10) : 0, st.inSphereGlass ? 1 : 0, st.inSphereLon ? 1 : 0, st.inSphereCone ? 1 : 0, st.inSphereLat ? 1 : 0, st.inSphere120 ? 1 : 0, st.inSphereTouch ? 1 + Double(st.inSphereTouchCol) : 0, Double(st.lineTintMode), st.lineTint, st.depthDeep, st.slantSheen, st.line3W, st.line3K, st.lineWidthNet, st.lineWidthSolid, st.inSphereWireW, st.inSphereDepth, st.inSphereFilm ? 1 + st.inSphereTone : 0, st.inSphere ? st.inSphereAppear : 0, st.line4W, Double(st.line4), st.line4K, st.inSphereDent ? (st.inSphereDentSharp ? 2 : 1) : 0, st.inSphere && st.inSphereSpin != 0 ? st.inSphereT + Double(st.inSphereSpin * 100 + st.inSphereRatio * 10) + st.inSphereDiff * 1000 : 0, st.inSphereHopf ? 1 : 0, st.inSphereFlash ? 1 : 0, st.markSame ? 1 : 0, st.markFlashT < 0.8 ? st.markFlashT : 9, st.diceEyeK, st.diceDim, Double(st.diceMode), st.diceRoll.map { Double($0.phase) * 100 + $0.t } ?? -1, st.netMorph?.t ?? -1, st.intOn && st.intShape == 4 ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0, st.intOn && st.intBallSpin && (st.intColor == 5 || st.intColor == 7) ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0]
+        return base + st.wsSig                                            // 奥を出す・見取り図の動き（別にしないと型の計算が終わらない）
     }
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime(), dt = min(0.05, now - lastT); lastT = now
@@ -2487,6 +2515,7 @@ final class OrigamiMTKView: MTKView {
         }
         else if e.modifierFlags.contains(.shift) { st.drag(.zw, dx * 0.01) }
         else if e.modifierFlags.contains(.option) && n == 4 { st.drag(.l4x, dx * 0.01); st.drag(.l4y, dy * 0.01) }   // ⌥＋ドラッグ：w を傾ける（X‐W・Y‐W。4D の水をこぼす時など）
+        else if n == 3 && st.wsMap && st.wSpread > 0.05 { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }   // 奥を出している間は、左のドラッグも右の 3D の回転（左は正方形のずれが変わる）
         else if n == 3 || st.dim5 { st.drag(.l4x, dx * 0.01); st.drag(.l4y, dy * 0.01) }   // 左：X-W・Y-W（左は X-Z・Y-Z。5 次元では超立方体の X-W・Y-W＝5 次元の X-V・Y-V）
         else { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }            // 右：画面の縦・横の軸のまわりに形を回す
     }

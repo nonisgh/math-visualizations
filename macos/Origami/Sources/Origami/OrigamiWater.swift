@@ -353,11 +353,11 @@ extension OrigamiState {
             // 入れる所：平均の水位（体積から：V ＝ 8(h＋1)）のすぐ上（2 マス上から 3 マス）。落ちる高さを小さく（天井から落とすと はねすぎる）。
             //   柱の水面を探すと、入れた水が下とつながった時に「水面がそこまで上がった」とまちがえて、入れる所が天井までのぼっていく
             // 入れる所の高さ：注ぐ勢い（waterPourForce）0 で水面の 1 マス上（静か）、1 でふたのすぐ下（高い所から落ちて、水面を強くたたく）。既定は真ん中（2026-11-26）
-            let hAvg = max(-1, min(1, ns.lastVol / (8 * pow(H, 4)) - 1)), lS = max(0, min(ns.N - 3, Int(((hAvg * H + H) / Double(ns.par.dx)).rounded()) + 1))
+            let hAvg = max(-1, min(1, ns.lastVol / (8 * pow(H, 4)) - 1)), lS = max(0, min(ns.Nb - 3, Int(((hAvg * H + H) / Double(ns.dxW)).rounded()) + ns.wMul))   // w だけ細かい時は w の層で数える
             //   粗いマスでは、入れる所（3 マスの厚さ）が箱にくらべて大きすぎて、高くすると水位より先に上の方が水で埋まって見えた（8⁴ で 3 マス ＝ 箱の 4 割）。
             //   なので高さの効き目は 8⁴ で 0・12⁴ で半分・16⁴ 以上で全部（速さの勢いはどれも同じ）
             let hK = max(0, min(1, Double(ns.N - 8) / 8))
-            let l0 = max(0, min(ns.N - 3, lS + Int((Double(ns.N - 3 - lS) * waterPourForce * hK).rounded())))
+            let l0 = max(0, min(ns.Nb - 3, lS + Int((Double(ns.Nb - 3 - lS) * waterPourForce * hK).rounded())))
             // 上下にのばした時：注ぎ口は いちばん上（ふたの上の空間の天井）。そこから本当に落ちて、ふたの穴を通って入る
             ns.par.jetC = SIMD4(Float(Self.wUS.x + 1) / 2 * Nf, Float(Self.wUS.y + 1) / 2 * Nf, Float(Self.wUS.z + 1) / 2 * Nf, ns.above > 0 ? Float(ns.Nw - 3) : Float(l0 + ns.boxLo))
             let jr = 0.32, jv = 0.9 * (0.7 + 0.6 * waterPourForce)           // 筋の太さ（世界の単位）と速さ：4 次元では筋の切り口も 3 次元の玉なので、太くないとなかなか溜まらない。勢いで速く
@@ -491,7 +491,7 @@ extension OrigamiState {
         let hold = waterPourHold && !intPaused                              // 一時停止中は注がない
         ns.par.jetOn = hold && !full && ns.lastVol < nsVTarget + 0.01 * Vbox ? 1 : 0
         ns.par.jetD = SIMD4<Float>(gdir); ns.par.pad2 = 1; ns.par.ex2.z = 0; ns.par.ex2.w = 0   // 遊ぶモードは、ふたを開けて空気を入れる（通気口は使わない）
-        ns.par.jetC = SIMD4<Float>((E / (2 * H) + 0.5) * Double(ns.N))
+        ns.par.jetC = SIMD4<Float>((E / (2 * H) + 0.5) * SIMD4<Double>(Double(ns.N), Double(ns.N), Double(ns.N), Double(ns.Nb)))
         ns.par.jetR = Float(0.24 * (0.7 + 0.3 * waterPourRate)) / ns.par.dx; ns.par.jetV = Float(0.5 * waterPourRate * (0.7 + 0.6 * waterPourForce) * nsJetK)   // 注ぐ勢いで速く
         ns.par.topOpen = waterLidSet ? 1 : 0
         let holeOn = waterBottomSet && drainMode == 1
@@ -500,11 +500,11 @@ extension OrigamiState {
         // 体積：押している間は、押している時間の分だけ確かに増やす（勢い × 時間）。開けた所から出ていく間は、減った分を目標に。閉じている時は保つ
         // 開いた口・底に、水が本当に触れている時だけ「出ていく」とみなす（触れていなければ、計算で少しずつ減る分を戻して、減らない）
         let n4 = ns.N
-        func touches(_ l: Int) -> Bool {
+        func touches(_ l: Int) -> Bool {   // l：w の層（ふたは Nb − 1）
             for k in 0..<n4 { for j in 0..<n4 { for i in 0..<n4 where ns.phiAt(i, j, k, l) < 0 { return true } } }
             return false
         }
-        let leaking = (waterLidSet && touches(n4 - 1)) || (waterBottomSet && touches(0))
+        let leaking = (waterLidSet && touches(ns.Nb - 1)) || (waterBottomSet && touches(0))
         // 目標を増やすのは、本当に水を入れている間だけ（満タンで止めた後も増やし続けると、行き場のない水を足し続けて圧力がたまり、流れが暴れる）
         if hold && !full { nsVTarget = min(0.88 * Vbox, max(nsVTarget, ns.lastVol) + 1.0 * waterPourRate * dt) }
         else if leaking { nsVTarget = min(nsVTarget, ns.lastVol) }
@@ -673,7 +673,16 @@ extension OrigamiRenderer {
         // 3 次元の窓もレインボーに（2026-11-27、ユーザー）：景色の点から、箱の (x, y, z) へ逆にたどる（X‐Y・X‐Z・Y‐Z の回転は戻すだけ、Z‐W の遠近は数回くり返して解く）。
         //   q4 の w に 2×10⁵ の印を入れて、画素ごとに箱の場所から色を決める（OrigamiRaster の rwf）
         let l3T = st.l3.transpose, rxyT = st.rxy.transpose, zwA = st.zw, Dw = st.camW, pbl = st.projBlend
+        // 奥を出す（wsMap）の時の左のたとえ（st.place3 の写し方）：q ＝ ((1−s)·rxy ＋ s·B)·u ＋ s·ずれ（B の列 ＝ rxy x・rxy y・w の写る向きの画面の分）。1 次式なので逆に解ける
+        let wsS3 = st.wsMap ? st.wsSC : 0
+        let wsInv3: simd_double3x3? = {
+            guard wsS3 > 0 else { return nil }
+            let r = st.rxy, rx = SIMD3(r[0].x, r[0].y, r[0].z), ry = SIMD3(r[1].x, r[1].y, r[1].z), rz = SIMD3(r[2].x, r[2].y, r[2].z)
+            let g = st.wsG3, m = simd_double3x3(rx, ry, rz * (1 - wsS3) + SIMD3(g.x, g.y, 0) * wsS3)
+            return abs(m.determinant) > 1e-9 ? m.inverse : nil
+        }(), wsC3 = SIMD3(st.wsMEC.x, st.wsMEC.y, 0) * wsS3
         func box3(_ s: SIMD3<Double>) -> SIMD4<Float> {
+            if let mi = wsInv3 { let u = mi * (s - wsC3), p = l3T * SIMD4<Double>(u.x, u.y, u.z, 0); return SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 2e5) }
             var v = rxyT * SIMD4<Double>(s.x, s.y, s.z, 0)
             if zwA != 0 {
                 let cz = cos(zwA), sz = sin(zwA); var k = 1.0, z = v.z / (abs(cz) > 1e-6 ? cz : 1e-6)
@@ -826,15 +835,15 @@ extension OrigamiRenderer {
             //   前は水全体で 1 つの深さを使っていたので、うすい所も深い所と同じ濃さに見えていた（2026-11-26）
             let gd4 = st.waterFree ? st.waterGDir : st.gravCustom ? st.gravDown : SIMD4<Double>(0, 0, 0, -1)
             let gdF = SIMD4<Float>(Float(gd4.x), Float(gd4.y), Float(gd4.z), Float(gd4.w)) / max(1e-6, Float(simd_length(gd4)))
-            let dxF = ns.par.dx, HF = ns.H, NN = ns.N, thinT = Float(OrigamiState.wThinT)
+            let dxF = ns.par.dx, HF = ns.H, NN = ns.N, NBw = ns.Nb, dxWF = ns.dxW, thinT = Float(OrigamiState.wThinT)
             // 重力にいちばん近い軸の列で数えた厚み（結果が変わった時だけ作る）を、点のあるマスで読む
             var gax = 3; for a in 0..<3 where abs(gdF[a]) > abs(gdF[gax]) { gax = a }
             let tf = real ? ns.thicknessField(axis: gax) : []
             func thick(_ q0: SIMD4<Float>) -> Float {
-                guard tf.count == NN * NN * NN * NN else { return 1 }
-                let c = (q0 + HF) / dxF
-                @inline(__always) func ci(_ v: Float) -> Int { max(0, min(NN - 1, Int(v.rounded(.down)))) }
-                let i = ci(c.x), j = ci(c.y), k = ci(c.z), l = ci(c.w)
+                guard tf.count == NN * NN * NN * NBw else { return 1 }
+                let c = (q0 + HF) / SIMD4<Float>(dxF, dxF, dxF, dxWF)           // w だけ細かい時は w のマスが小さい
+                @inline(__always) func ci(_ v: Float, _ n: Int = NN) -> Int { max(0, min(n - 1, Int(v.rounded(.down)))) }
+                let i = ci(c.x), j = ci(c.y), k = ci(c.z), l = ci(c.w, NBw)
                 var L = tf[((l * NN + k) * NN + j) * NN + i]
                 if L == 0 { L = tf[((max(0, l - 1) * NN + k) * NN + j) * NN + i] }   // 水面の上のマスなら、ひとつ下
                 let t = L / thinT
@@ -891,15 +900,15 @@ extension OrigamiRenderer {
             }
             // 輪切りの切り口：軸 a ＝ c の 3D の立方体（残りの 3 つの向きが ±H）を金色の線で
             if st.waterSlice > 0 {
-                let a = st.waterSlice - 1, kk = max(0, min(ns.N - 1, Int(((st.waterSlicePos + 1) / 2 * Double(ns.N)).rounded(.down))))
-                let cv = -H + (Double(kk) + 0.5) * Double(ns.par.dx), oth = (0..<4).filter { $0 != a }
+                let a = st.waterSlice - 1, kk = max(0, min(ns.nA(a) - 1, Int(((st.waterSlicePos + 1) / 2 * Double(ns.nA(a))).rounded(.down))))
+                let cv = -H + (Double(kk) + 0.5) * Double(ns.dA(a)), oth = (0..<4).filter { $0 != a }
                 func cor(_ b: Int) -> SIMD3<Double> { var q = [0.0, 0, 0, 0]; q[a] = cv; for (j, ax) in oth.enumerated() { q[ax] = (b >> j) & 1 == 1 ? H : -H }; return st.place(q, 4).0 }
                 for b in 0..<8 { for j in 0..<3 where (b >> j) & 1 == 0 { rod(cor(b), cor(b | 1 << j), SIMD3(1, 0.8, 0.3), 1.2) } }
             }
             // 遊ぶモード：開けた面（ふた +W・底 −W）に水が来ていたら、外へこぼれ落ちる筋（景色の下向き）
             if st.waterFree {
                 let n4 = ns.N, T = st.waterTT, dxw = Double(ns.par.dx)
-                for (open, l, wq) in [(st.waterLidSet, n4 - 1, H), (st.waterBottomSet, 0, -H)] where open {
+                for (open, l, wq) in [(st.waterLidSet, ns.Nb - 1, H), (st.waterBottomSet, 0, -H)] where open {
                     var cnt = 0
                     for k in stride(from: 1, to: n4, by: 3) { for j in stride(from: 1, to: n4, by: 3) { for i in stride(from: 1, to: n4, by: 3) where ns.phiAt(i, j, k, l) < 0 && cnt < 160 {
                         cnt += 1
@@ -914,7 +923,7 @@ extension OrigamiRenderer {
             }
         } else if sliceL, let ns = sliceNS {
             // 左の窓：切った 3D の水。残りの空間の 2 つの向き → 左の x・y、w → 左の z（左の立方体の上下）
-            let a = st.waterSlice - 1, k = max(0, min(ns.N - 1, Int(((st.waterSlicePos + 1) / 2 * Double(ns.N)).rounded(.down))))
+            let a = st.waterSlice - 1, k = max(0, min(ns.nA(a) - 1, Int(((st.waterSlicePos + 1) / 2 * Double(ns.nA(a))).rounded(.down))))
             let mesh = ns.sliceMesh(axis: a, index: k), oth = (0..<3).filter { $0 != a }
             func L(_ q: SIMD4<Float>) -> SIMD3<Double> { P([Double(q[oth[0]]) / H, Double(q[oth[1]]) / H], Double(q.w)) }
             for t in 0..<mesh.kind.count {
@@ -1429,7 +1438,7 @@ extension OrigamiRenderer {
         let outNow = st.waterOut != nil || (nsO != nil && qNS > 2e-3 && (holeOut || (st.waterFree && st.waterBottomSet)))
         if real && d == 3, let ns = nsO, ns.extended, !st.waterFree {
             // 上下にのばした本物の 4D の水：排水口から下へ落ちる筋は、計算した水そのもの（層ごとの真ん中と太さ）。切り口は排水口と同じ立方体
-            let L = ns.lowerStream, dxw = Double(ns.par.dx), cs: [[Double]] = (0..<8).map { v in [v & 1 != 0 ? 1.0 : -1, v & 2 != 0 ? 1.0 : -1, v & 4 != 0 ? 1.0 : -1] }
+            let L = ns.lowerStream, dxw = Double(ns.dxW), cs: [[Double]] = (0..<8).map { v in [v & 1 != 0 ? 1.0 : -1, v & 2 != 0 ? 1.0 : -1, v & 4 != 0 ? 1.0 : -1] }
             var edges: [(Int, Int)] = []
             for (i, a) in cs.enumerated() { for (j, b) in cs.enumerated() where j > i && zip(a, b).filter({ $0 != $1 }).count == 1 { edges.append((i, j)) } }
             func ringC(_ s: NS4StreamLayer) -> [SIMD3<Double>] {
@@ -1743,8 +1752,9 @@ extension OrigamiRenderer {
             }
             while wq4.count < wtris.count { wq4.append(wq4None) }
             var wb = IntTriBatch(add: false, verts: wtris, water: true, wp: SIMD4<Float>(Float(st.waterTT), 0, Float(0.15 + 0.45 * (h + 1) / 2), Float(k)), ring: ring)
-            if d == 3, st.waterRainbow, st.waterRainbowFlat || st.waterRainbowDye, st.waterNS, let dn = st.ns4, dn.dyeOn, let db = dn.dye, dn.dyeCPU.count == dn.MM {
-                wb.pos4 = Array(wq4.prefix(wtris.count)); wb.dye = db; wb.dyeOff = dn.boxOff * 4; wb.dyeInfo = SIMD4<Float>(Float(dn.N), Float(dn.M), dn.H, dn.par.dx)   // 色水を画素ごとに読む
+            if d == 3, st.waterRainbow, st.waterRainbowFlat || st.waterRainbowDye, st.waterNS, let dn = st.ns4, dn.dyeOn, let db = dn.dyeShow, dn.dyeCPU.count == dn.MM {
+                wb.pos4 = Array(wq4.prefix(wtris.count)); wb.dye = db; wb.dyeOff = 0;   // 計算が終わった時に写した色水（ちらつかない）
+                wb.dyeInfo = SIMD4<Float>(Float(dn.N + 1000 * (dn.wMul - 1)), Float(dn.M), dn.H, dn.par.dx)   // 色水を画素ごとに読む
             }
             if d == 2 && st.waterRainbow { wb.pos4 = Array(wq4.prefix(wtris.count)) }   // 3 次元の窓：画素ごとに箱の場所から色
             wb.depth = (d == 3 || d == 2) && st.waterRainbow && (st.waterRainbowFlat || st.waterRainbowDye) && st.waterNS   // 不透明な色の水は、水どうしで奥行きを比べて描く
@@ -1918,6 +1928,8 @@ extension OrigamiState {
     static let bubMax = 260, bubRise = 0.32, bubRate = 34.0, bubGlug = 20.0   // 泡の数の上限・浮く速さ（世界の長さ／秒）・注ぐ所で 1 秒に生まれる数・ごぼっの時
     private func bubRand() -> Double { nsBubbleSeed = nsBubbleSeed &* 6364136223846793005 &+ 1442695040888963407; return Double(nsBubbleSeed >> 11) / Double(1 << 53) }
     func nsBubbleTick(_ ns: NS4, _ dt: Double, glug: Bool) {
+        // w だけ細かい計算（奥を出した時）は、4D の空気の泡を出さない（泡はマスが立方体の時の計算。もどしたら また出る）
+        if ns.wMul > 1 { if !nsBubbles.isEmpty { nsBubbles = [] }; nsAirPrev = []; return }
         guard dt > 0 else { return }
         let H = Double(ns.H), dx = Double(ns.par.dx), N = ns.N
         let g4 = SIMD4<Double>(Double(ns.par.gvec.x), Double(ns.par.gvec.y), Double(ns.par.gvec.z), Double(ns.par.gvec.w)), gl = simd_length(g4)
