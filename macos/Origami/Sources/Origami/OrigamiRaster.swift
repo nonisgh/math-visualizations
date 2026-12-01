@@ -470,6 +470,19 @@ float dyeAt(device const float* D, float4 q, float4 di) {
     }
     return s;
 }
+// 色相で回るグラデーション（手前と奥の色の水）：補色どうしをそのまま混ぜると途中が灰色になるので、色相・彩度・明るさで混ぜる
+inline float3 wRgb2Hsv(float3 c) {
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = mix(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+inline float3 wHsv2Rgb(float3 c) { float3 p = abs(fract(c.xxx + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0); return c.z * mix(float3(1.0), saturate(p - 1.0), c.y); }
+inline float3 wHueMix(float3 a, float3 b, float t) {
+    float3 A = wRgb2Hsv(a), B = wRgb2Hsv(b); float dh = B.x - A.x; dh -= round(dh);   // 色相は近い回り方で
+    return wHsv2Rgb(float3(fract(A.x + dh * t), mix(A.y, B.y, t), mix(A.z, B.z, t)));
+}
 fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant RU& r [[buffer(5)]], constant float4& wp [[buffer(2)]], constant float4* rg [[buffer(3)]], device const float* DY [[buffer(6)]], constant float4& di [[buffer(7)]], texture2d_array<float> pr [[texture(1)]]) {
     float3 d = normalize(in.P - u.eye.xyz), n = normalize(in.c.xyz);
     if (dot(n, d) > 0.0) n = -n;
@@ -550,6 +563,7 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
         body = mix(body, hb, hn);
     }
     float3 rc = float3(1.0), rcP = float3(1.0);
+    float rbC = rb ? saturate(rg[3].y) : 0.0;                               // レインボーの水のすけ具合（0 前のまま 〜 1 よくすける）
     float bandLine = 0.0, stick = 0.0; float3 aaC = float3(0.0); bool useAA = false;
     if (rb) {
         // 虹の色：4 次元の奥行きの端から端で 1 周（赤 → 黄 → 緑 → 青 → 紫）・時間でゆっくり流れる・見る角度でシャボン玉のように少しずれる
@@ -581,15 +595,22 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
             float3 c1 = clamp(abs(fmod((kn + 0.5) / nb * 0.83 * 6.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
             aaC = mix(c0, c1, t); useAA = true;
         }
+        // 手前と奥の色の水（rg[3].x、2026-11-30）：4D の奥行き hs（0 奥 〜 1 手前。左の窓は箱の z）で、奥の胞の色 → 手前の胞の色へなめらかに
+        float cellK = 0.0;
+        if (rg[3].x > 0.5 && rg[2].x < 0.5) {
+            bool w3 = in.q4.w > 1e5; float t = smoothstep(0.0, 1.0, clamp(hs, 0.0, 1.0));
+            aaC = wHueMix(w3 ? rg[6].rgb : rg[4].rgb, w3 ? rg[7].rgb : rg[5].rgb, t); useAA = true; cellK = 1.0;
+        }
         rc = useAA ? aaC : clamp(abs(fmod(hue * 6.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); rcP = rc;
-        rc = mix(float3(1.0), rc, 0.82);
+        rc = mix(float3(1.0), rc, mix(0.82, 1.0, cellK));                 // 胞の色は少し濃いめ（レインボーより色がはっきり）
         // 色ごとの明るさをそろえる：青・紫は暗い色なので、そのままだと暗い背景にとけて「そこに水が無い」ように見えた（2026-11-26）。
         //   暗い色ほど白をまぜて明るく（パステルに）し、どの色も同じくらいの明るさで光るように
         float lum = dot(rc, float3(0.30, 0.59, 0.11));
         rc = mix(rc, float3(1.0), saturate((0.62 - lum) * 1.1));
         rc *= 0.68 / max(dot(rc, float3(0.30, 0.59, 0.11)), 0.3);
-        float3 ab = exp(-th * (1.25 - min(rc, 1.0)) * 2.6);                  // その色の光ほど、よく通る（色のついた水）
-        body = mix(rc * 0.26, refr * mix(float3(1.0), rc, 0.55), ab) + rc * 0.36 * (1.0 - ab.g * 0.5) * (0.6 + 0.4 * saturate(dot(n, normalize(LD[0]))));
+        // すけ具合 rbC（rg[3].y）：吸いこみと中で散る光を弱めて、うしろの景色がよく通るように
+        float3 ab = exp(-th * (1.25 - min(rc, 1.0)) * 2.6 * (1.0 - 0.65 * rbC));                  // その色の光ほど、よく通る（色のついた水）
+        body = mix(rc * 0.26, refr * mix(float3(1.0), rc, mix(0.55, 0.85, cellK) * (1.0 - 0.25 * rbC)), ab) + rc * mix(0.36, 0.52, cellK) * (1.0 - 0.6 * rbC) * (1.0 - ab.g * 0.5) * (0.6 + 0.4 * saturate(dot(n, normalize(LD[0]))));   // 胞の色の水は色を強めに
         body = mix(body, float3(1.0, 0.98, 0.92), bandLine * 0.4);
     }
     float3 L = normalize(LD[0]), rv = reflect(d, n);
@@ -625,10 +646,10 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
         c2 *= 1.0 - 0.7 * stick;                                            // ルービックのシールのすきま
         c2 = 1.0 - exp(-c2 * 1.6);
         // 胞の中の水面（kind 1）は少しすける：奥から順に描く順番が 4 次元の重なりでまちがって、うしろの水面が細いかけらのように前に出るのをごまかす
-        float a2 = clamp(0.97 + 0.03 * Fw, 0.0, 0.995) * wp.w * (0.85 + 0.15 * tk);   // ペンキはほとんどすけない（ユーザー、2026-11-27）。奥行きを比べて描くので、胞の中の水面も同じ濃さ
+        float a2 = clamp(mix(0.97, 0.45, rbC) + 0.03 * Fw + 0.3 * rbC * (s1 + s2), 0.0, 0.995) * wp.w * (0.85 + 0.15 * tk);   // ペンキはほとんどすけない（ユーザー、2026-11-27）。奥行きを比べて描くので、胞の中の水面も同じ濃さ
         return float4(c2 * a2, a2);
     }
-    float a = clamp((kd > 0.5 ? 0.70 : 0.42) + 0.22 * hn * (1.0 - hp) + 0.30 * Fw + 0.3 * (s1 + s2) + 0.3 * foam, 0.0, 0.97) * wp.w * (0.28 + 0.72 * tk);   // うすい水はすける
+    float a = clamp((kd > 0.5 ? 0.70 : 0.42) * (1.0 - 0.55 * rbC) + 0.22 * hn * (1.0 - hp) + 0.30 * Fw + 0.3 * (s1 + s2) + 0.3 * foam, 0.0, 0.97) * wp.w * (0.28 + 0.72 * tk);   // うすい水はすける
     return float4(col * a, a);
 }
 fragment float4 rif(IVo in [[stage_in]], constant float& spin [[buffer(0)]], constant float4* DP [[buffer(1)]]) {
@@ -910,8 +931,8 @@ final class OrigamiRaster {
                 // リアルな水：0 番に景色の値（目の位置）、2 番に水の値（映りこみの絵があるかは、ここで入れる）
                 var wpv = b.wp; wpv.y = useProbe ? 1 : 0
                 e.setFragmentBytes(&u, length: MemoryLayout<TLUni>.stride, index: 0); e.setFragmentBytes(&wpv, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
-                var rg = b.ring.count >= 2 ? b.ring : [.zero, SIMD4<Float>(1, 0, 0, 0)]; while rg.count < 3 { rg.append(.zero) }   // 3 つめ：平面レインボー（x 入り切り・y 段の数）
-                e.setFragmentBytes(&rg, length: MemoryLayout<SIMD4<Float>>.stride * 3, index: 3)
+                var rg = b.ring.count >= 2 ? b.ring : [.zero, SIMD4<Float>(1, 0, 0, 0)]; while rg.count < 18 { rg.append(.zero) }   // 3 つめ：平面レインボー（x 入り切り・y 段の数）。4〜18：胞の色の水
+                e.setFragmentBytes(&rg, length: MemoryLayout<SIMD4<Float>>.stride * 18, index: 3)
                 // 4 次元の場所（頂点ごと）と色水。無い時は「無し」の印と、小さなからの入れ物
                 var q4 = b.pos4.count == vv.count ? b.pos4 : [SIMD4<Float>](repeating: SIMD4(1e6, 0, 0, 0), count: vv.count)
                 if let qb = device.makeBuffer(bytes: &q4, length: MemoryLayout<SIMD4<Float>>.stride * max(1, q4.count), options: .storageModeShared) { e.setVertexBuffer(qb, offset: 0, index: 9) }

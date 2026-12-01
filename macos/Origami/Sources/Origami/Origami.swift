@@ -214,6 +214,15 @@ final class OrigamiState: ObservableObject {
     @Published var wsMap = true                                     // 4D の奥行きを 3D の奥行きに（本来の大きさ・正面はそのまま。wsMapOff）
     @Published var wsLos = false                                     // 正面は見た目そのまま（奥行きの分は視線にそって。wsLosFix）
     @Published var wsRigid = true                                    // 奥を出した形を、ひとつの立体として 3D で回す（wsRotNow）
+    // 等角図ふう（wsIso、2026-11-30）：奥を出した時、手前と奥の立方体はそのままで、4D の奥行きを立方体の対角線の向きへ出す
+    //   （手前と奥の立方体の角が重なる。iso4。左のたとえは正方形 2 つが角で重なる）
+    @Published var wsIso = false
+    var wsIsoK = 0.0
+    // 遠近のまま（wsIsoSmall、2026-12-01、ユーザー）：大きさを 4D の遠近のままにする（奥の立方体は小さい）。2×2 の表の縦。
+    //   等角図ふう：向きは同じで、手前を 1 にそろえて角を重ねる（isoSmall）。4D の奥行き：4D の奥行きの同じ所ごとに、
+    //   真ん中のずれだけ動かして大きさは変えない（wsMapOff4）
+    @Published var wsIsoSmall = false
+    var wsIsoSK = 0.0
     @Published var wsAsm = false                                     // 組み上げモード「奥を出す」：組み上がると、今の向きでいちばん奥の胞が外へ出る（下のボタン）
     @Published var wsAuto = true                                     // 見取り図：バラすと、今の向きでいちばん奥に写る胞を自動で出す（向き wsAutoDir・量 wsAutoAmt）
     @Published var wsAutoDir = 0
@@ -287,6 +296,36 @@ final class OrigamiState: ObservableObject {
     @Published var waterPourForce = 0.5                            // 注ぐ勢い（本物の水）：0 水面のすぐ上からそっと・1 ふたの近くの高い所から勢いよく。既定は真ん中
     @Published var waterRainbow = false                            // レインボーの水（ふしぎな 4 次元の水）：色が 4 次元の奥行き（画面に写すと消える向き）を表す
     @Published var waterHeavy = 0.5                               // 水の重さ（フィクション、0 とても軽い 〜 0.5 ふつうの水 〜 1 とても重い液体）。OrigamiWater の nsLight・nsHeavy（2026-11-26 に「水の軽さ」から改名）
+    // 手前と奥の色の水（2026-11-30、ユーザー）：なめらかなレインボーの水の色を、4D の奥行きにそって
+    //   奥の胞の色 → 手前の胞の色 のグラデーションに。奥・手前の胞は今の向きで自動で決める（奥を出すの奥・手前の立方体と同じ wsDepthAxis）。
+    //   同じ色の時は奥を補色に。明るさはレインボーと同じにそろえる（前の「胞の色」：水がいる胞の色・すけない A は、どちらもわかりにくくてやめた）
+    @Published var waterRainbowCell = false
+    @Published var waterRainbowClear = 0.4                           // レインボーの水のすけ具合（0 前のまま 〜 1 よくすける）。OrigamiRaster の rwf（ring の 4 つめの y）
+    var waterGradOn: Bool { intOn && intMethod == 1 && waterRainbow && waterRainbowCell && !waterRainbowDye && !waterRainbowFlat }
+    /// 手前と奥の色の水の、奥・手前の胞（パレットの名前 "nw" など）と色。n ＝ 4：超立方体（今の向きの 4D の奥行き、wsDepthAxis）・3：左の立方体（±z）。
+    //   同じ色なら奥を補色に。水の色・右上の札の色の帯は、どちらもこれ（奥と手前の立方体のふちを光らせるのは、試して やめた）
+    func waterGrad(_ n: Int) -> (farKey: String, nearKey: String, far: SIMD3<Float>, near: SIMD3<Float>) {
+        let P = effPal(n == 3 ? 3 : 4)
+        var a = "z", nearP = true
+        if n != 3 { let (ax, sg) = wsDepthAxis(); a = ["x", "y", "z", "w"][ax]; nearP = sg > 0 }
+        let nk = (nearP ? "p" : "n") + a, fk = (nearP ? "n" : "p") + a
+        let nh = P[nk] ?? 0x888888, fh0 = P[fk] ?? 0x888888
+        return (fk, nk, Self.rgb(nh == fh0 ? Self.compHex(nh) : fh0), Self.rgb(nh))
+    }
+    /// 色相で回るまぜ方（水のシェーダーの wHueMix と同じ。札の色の帯に使う）
+    static func hueMix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> {
+        func hsv(_ c: SIMD3<Float>) -> SIMD3<Float> {
+            let mx = max(c.x, c.y, c.z), mn = min(c.x, c.y, c.z), d = mx - mn
+            var h: Float = 0
+            if d > 1e-6 { h = mx == c.x ? (c.y - c.z) / d : mx == c.y ? (c.z - c.x) / d + 2 : (c.x - c.y) / d + 4; h /= 6; if h < 0 { h += 1 } }
+            return SIMD3(h, mx > 1e-6 ? d / mx : 0, mx)
+        }
+        let A = hsv(a), B = hsv(b); var dh = B.x - A.x; dh -= dh.rounded(.toNearestOrAwayFromZero)
+        var h = A.x + dh * t; h -= h.rounded(.down)
+        let s = A.y + (B.y - A.y) * t, v = A.z + (B.z - A.z) * t
+        func f(_ o: Float) -> Float { var k = (h * 6 + o).truncatingRemainder(dividingBy: 6); if k < 0 { k += 6 }; return v - v * s * max(0, min(1, min(k, 4 - k))) }
+        return SIMD3(f(5), f(3), f(1))
+    }
     @Published var waterRainbowMarble = false                        // 色水の模様を墨流し（マーブル）に：ななめの細い七色のしまが、流れでのびて折りたたまれる。waterRainbowDye と いっしょに使う
     @Published var waterRainbowConc = false                          // 色水の模様を 4 次元の同心の虹に（真ん中からの 4 次元のきょりで 7 つの殻）。waterRainbowDye と いっしょに使う
     @Published var waterRainbowStripe = false                        // 色水の模様を七色の縞に（積分パートの「立方体の面（縞）」：y の向きに 7 本の帯）。waterRainbowDye と いっしょに使う
@@ -949,6 +988,8 @@ final class OrigamiState: ObservableObject {
         }
         flashT += dt
         // 水の見取り図：バラすのをやめて くっついたら、引っぱった胞の位置を全部もどす（次にバラした時は はじめの形から）
+        wsIsoK += ((wsIso ? 1 : 0) - wsIsoK) * min(1, dt / 0.25); if abs(wsIsoK - (wsIso ? 1 : 0)) < 1e-3 { wsIsoK = wsIso ? 1 : 0 }   // 等角図へなめらかに
+        wsIsoSK += ((wsIsoSmall ? 1 : 0) - wsIsoSK) * min(1, dt / 0.25); if abs(wsIsoSK - (wsIsoSmall ? 1 : 0)) < 1e-3 { wsIsoSK = wsIsoSmall ? 1 : 0 }   // 奥を小さく へなめらかに
         wsAsmK += ((wsAsm ? 1 : 0) - wsAsmK) * min(1, dt / 0.25); if abs(wsAsmK - (wsAsm ? 1 : 0)) < 1e-3 { wsAsmK = wsAsm ? 1 : 0 }   // 奥を出す：0.6 秒くらいで出る・もどる
         if wSpread < 0.001 || !wsRefSet { wsRefC3 = c3; wsRefSet = true }                                 // 出していない間は、今の向きを覚えておく（出しはじめの向き）
         if wSpread < 0.001 && !wsGrab && (wsVec != Self.wsDef || wsV.contains { $0 != .zero } || wsMFar != .zero || wsMNear != .zero) { wsResetAll() }   // 出していない時（バラしていない・奥を出すを切った）
@@ -1086,8 +1127,16 @@ final class OrigamiState: ObservableObject {
             //   左は 3D の奥行き（z）を 画面の平面の中に借りる＝手前の正方形と奥の正方形が同じ大きさで、ずれて重なる平らな絵。
             //   ずれの向きと長さは、右で w が画面に写る向き（wsG3 の画面の x・y）。右を回して w が横を向くほど、2 つの正方形が大きくずれる。
             //   左のドラッグも（奥を出している間は）右の 3D の回転なので、左を回しても正方形がずれていく
-            let u = l3 * SIMD4(p[0], p[1], p[2], 0), b = rxy * SIMD4(u.x, u.y, 0, 0)
-            let t = SIMD3(b.x, b.y, b.z) + SIMD3(wsG3.x, wsG3.y, 0) * u.z + SIMD3(wsMEC.x, wsMEC.y, 0)
+            let u = l3 * SIMD4(p[0], p[1], p[2], 0), (B, c) = wsLeftB()
+            var t = B * SIMD3(u.x, u.y, u.z) + c
+            if wsIsoSK > 0 {                                                // 遠近のまま：左も、奥の正方形を遠近の大きさに（z が右の w にあたる）
+                let D = camW, zc = max(-D + 0.5, min(D - 0.5, u.z)), kz = 1 + (1 / (1 - zc / D) - 1) * (1 - projBlend), (kr, a) = isoSmall(kz)
+                let r = rxy, rx = SIMD3(r[0].x, r[0].y, r[0].z), ry = SIMD3(r[1].x, r[1].y, r[1].z), r3 = simd_double3x3(rx, ry, SIMD3(r[2].x, r[2].y, r[2].z))
+                let qi = Self.iso2B * SIMD3(u.x, u.y, u.z), qs = SIMD3(u.x * kr + u.z * a, u.y * kr + u.z * a, 0) * Self.isoG
+                let dIso = r3 * (qs - qi)                                       // 等角図ふう：手前を 1 にそろえて角を重ねる
+                let dOku = (rx * u.x + ry * u.y) * (kz - 1) * wsIsoSK          // 4D の奥行き：ずれはそのまま、正方形の大きさだけ遠近に
+                t += dIso * wsIsoK + dOku * (1 - wsIsoK)
+            }
             return (pp + (t - pp) * s, k)
         }
         let off = wsOff(p[2], s) + wsCells(p[0], p[1], p[2], 0, 3) * s
@@ -1101,7 +1150,7 @@ final class OrigamiState: ObservableObject {
         let D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)   // 平行投影の分だけ縮みを 1 へ
         let pp = SIMD3(v.x * k, v.y * k, v.z * k)
         guard s > 0 else { return (pp, k) }
-        if wsMap { return (pp + wsMapOff(pp, k, s, 4, v.w), k) }                // 4D の奥行きを 3D の奥行きに
+        if wsMap { return (pp + wsMapOff4(pp, k, s, v), k) }                    // 4D の奥行きを 3D の奥行きに（等角図もまぜる）
         let off = wsOff(wsFar ? v.w : p[3], s) + wsCells(p[0], p[1], p[2], p[3], 4) * s
         return (pp + (wsLos ? wsLosFix(pp, off, 4) : off), k)
     }
@@ -1201,7 +1250,7 @@ final class OrigamiState: ObservableObject {
         guard wsSC > 0 else { return .zero }
         if wsMap {                                                          // 玉・形の真ん中も同じように（大きさの変化までは入れない）
             let v = m4 * b, D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - projBlend)
-            return wsMapOff(SIMD3(v.x * k, v.y * k, v.z * k), k, wsSC, 4, v.w)
+            return wsMapOff4(SIMD3(v.x * k, v.y * k, v.z * k), k, wsSC, v)
         }
         return wsOff(wsFar ? (m4 * b).w : b.w, wsSC) + wsCells(b.x, b.y, b.z, b.w, 4) * wsSC
     }
@@ -1290,7 +1339,11 @@ final class OrigamiState: ObservableObject {
             let i = wix(n), z = max(0.1, dist[i] - place(p, n).0.z)
             let perPt = 2 * z * tan(22.5 * Double.pi / 180) / Double(size.height)
             if wsDragMode == 1 {                                            // ⇧：w の向きにのばす・縮める（上へ＝のばす。正面からでも奥・手前へ）
-                let e = wsEyeN[1] * ((1 - projBlend) / max(0.5, camW)) + (wsMNear - wsMFar) / (2 * Self.half)
+                // w が 1 進むと写る向き（出しはじめの向きで）。等角図では c3·(½, ½, ½) を、出しはじめの向きへもどしたもの
+                let i4 = wsRc.transpose * (c3 * SIMD4(Self.iso4(SIMD4(0, 0, 0, 1)), 0)), eIso = SIMD3(i4.x, i4.y, i4.z)
+                let e0 = wsEyeN[1] * ((1 - projBlend) / max(0.5, camW))
+                let eMix: SIMD3<Double> = e0 + (eIso - e0) * wsIsoK, eHand: SIMD3<Double> = (wsMNear - wsMFar) / (2 * Self.half)
+                let e: SIMD3<Double> = eMix + eHand
                 guard simd_length(e) > 1e-6 else { return }
                 let u = simd_normalize(e) * (-dy * perPt / s)
                 if far { wsMFar -= u } else { wsMNear += u }
@@ -1320,6 +1373,49 @@ final class OrigamiState: ObservableObject {
         let r = wsRc * SIMD4(e + (pr - e) * lam - pr, 0)
         return SIMD3(r.x, r.y, r.z) + (wsMEC + wsMEW * w4) * s       // 手前・奥の立方体を手で動かした分（4D の奥行き w4 に比例してまっすぐのびる）
     }
+    /// 4D の等角図ふう（2026-11-30、ユーザー）：手前（w ＝ ＋1）と奥（w ＝ −1）の立方体はゆがめず本来の立方体のまま、
+    //   4D の奥行き w を 立方体の対角線 (1,1,1) の向きへ出す：q ＝ g·((x, y, z) ＋ w·(1, 1, 1))（3D の回転の前の座標で）。
+    //   手前の立方体の角 (−1,−1,−1) と奥の立方体の角 (＋1,＋1,＋1) が ちょうど重なる（立方体の等角図で、手前と奥の頂点が重なるのと同じ）。
+    //   前は 4D の対角線から見たまっすぐの写し方（4 本とも 87%）だったが、手前と奥の立方体までゆがんだ。g は全体の大きさ（画面に収まるように）
+    static let isoG: Double = Double(ProcessInfo.processInfo.environment["OGISOG"] ?? "") ?? 1.0
+    @inline(__always) static func iso4(_ v: SIMD4<Double>) -> SIMD3<Double> {
+        SIMD3(v.x + v.w, v.y + v.w, v.z + v.w) * isoG
+    }
+    /// 奥を出す（wsMapOff）と等角図を wsIsoK でまぜたずれ。v は 4D の今の向きの点（m4 をかけたもの）、pp は 4D の遠近で写した点
+    @inline(__always) func wsMapOff4(_ pp: SIMD3<Double>, _ k: Double, _ s: Double, _ v: SIMD4<Double>) -> SIMD3<Double> {
+        var a = wsMapOff(pp, k, s, 4, v.w)
+        if wsIsoSK > 0 && wsIsoK < 1 {                                       // 遠近のまま：その奥行きの真ん中（xyz ＝ 0）のずれで、まるごと動かす
+            a += (wsMapOff(SIMD3(0, 0, 0), k, s, 4, v.w) - a) * wsIsoSK
+        }
+        guard wsIsoK > 0 else { return a }
+        let u = c3.transpose * v, r = c3 * SIMD4(isoQ(u, k), 0)            // 3D の回転の前で写して、3D の回転をかけなおす（ドラッグでそのまま回る）
+        let hand = (wsMEC + wsMEW * v.w) * s                              // 手前・奥の立方体を手で動かした分は、等角図でも同じに足す（2026-11-30）
+        return a + ((SIMD3(r.x, r.y, r.z) - pp) * s + hand - a) * wsIsoK
+    }
+    /// 奥は小さく（wsIsoSK）の時の、大きさの比 kr と w のずれの長さ a。k はその点の 4D の遠近の縮み。
+    //   手前の立方体（w ＝ ＋H）を 1 にそろえて kr ＝ k／k手前。手前の角 (−H) と奥の角 (＋H) が重なるには a ＝ (1 ＋ k奥／k手前)／2
+    func isoSmall(_ k: Double) -> (kr: Double, a: Double) {
+        let D = camW, H = Self.half, f = { (w: Double) -> Double in let wc = max(-D + 0.5, min(D - 0.5, w)); return 1 + (1 / (1 - wc / D) - 1) * (1 - self.projBlend) }
+        let kN = f(H), kF = f(-H), t = wsIsoSK
+        return (1 + (k / kN - 1) * t, 1 + ((1 + kF / kN) / 2 - 1) * t)
+    }
+    /// 等角図ふうの点（3D の回転の前）：ふつうは iso4、奥は小さくの時は大きさに遠近の比をかける
+    @inline(__always) func isoQ(_ u: SIMD4<Double>, _ k: Double) -> SIMD3<Double> {
+        guard wsIsoSK > 0 else { return Self.iso4(u) }
+        let (kr, a) = isoSmall(k)
+        return SIMD3(u.x * kr + u.w * a, u.y * kr + u.w * a, u.z * kr + u.w * a) * Self.isoG
+    }
+    /// 左のたとえ（3D → 2D）の写し方：q ＝ B·u ＋ c（u は左の立方体を X-Z・Y-Z で回したもの）。
+    //   奥を出す：z を右で w が写る向き（wsG3）へずらす平らな見取り図。等角図ふう：手前と奥の正方形はそのまま、z を正方形の対角線 (1, 1) へずらす
+    //   （手前の正方形の角と奥の正方形の角がちょうど重なる。右の超立方体と同じ）
+    static let iso2B: simd_double3x3 = simd_double3x3(rows: [SIMD3(1, 0, 1) * isoG, SIMD3(0, 1, 1) * isoG, SIMD3(0, 0, 0)])
+    func wsLeftB() -> (simd_double3x3, SIMD3<Double>) {
+        let r = rxy, rx = SIMD3(r[0].x, r[0].y, r[0].z), ry = SIMD3(r[1].x, r[1].y, r[1].z)
+        let ob = simd_double3x3(rx, ry, SIMD3(wsG3.x, wsG3.y, 0)), oc = SIMD3(wsMEC.x, wsMEC.y, 0)
+        guard wsIsoK > 0 else { return (ob, oc) }
+        let r3 = simd_double3x3(rx, ry, SIMD3(r[2].x, r[2].y, r[2].z)), ib = r3 * Self.iso2B
+        return (ob + (ib - ob) * wsIsoK, oc)
+    }
     // 手前・奥の立方体をつかんで、さらにのばす・動かす（2026-11-29）：奥の端（今の向きで 4D のいちばん奥）のずれ wsMFar と
     //   手前の端のずれ wsMNear（どちらも出しはじめの向きで）。点のずれ ＝ 奥 ×（奥にどれだけ近いか）＋ 手前 ×（手前にどれだけ近いか）
     //   ＝ (奥＋手前)／2 ＋ (手前−奥)×w／2H。1 次式のままなので、写し方は正しい平行投影のまま（w の向きと長さが変わるだけ）
@@ -1348,7 +1444,7 @@ final class OrigamiState: ObservableObject {
     //   前は入っていなかったので、出す・もどすアニメや、つかんで放したあとの絵が 1 秒 10 コマでカクカクしていた
     var wsSig: [Double] {
         let a = wsMFar + wsMNear + wsVec + wsV.reduce(SIMD3<Double>(0, 0, 0), +), b = wsMFar - wsMNear
-        return [wSpread, xfS, wsAsmK, wsMap ? 1 : 0, wsHatch ? 1 : 0, wsRigid ? 1 : 0, a.x, a.y, a.z, b.x, b.y, b.z, wsEyeN[1].z]
+        return [wSpread, xfS, wsAsmK, wsIsoK, wsIsoSK, wsMap ? 1 : 0, wsHatch ? 1 : 0, wsRigid ? 1 : 0, a.x, a.y, a.z, b.x, b.y, b.z, wsEyeN[1].z]
     }
     func wsResetAll() { wsVec = Self.wsDef; wsV = [SIMD3<Double>](repeating: .zero, count: 8); wsMFar = .zero; wsMNear = .zero; uiChanged() }
 

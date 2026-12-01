@@ -25,28 +25,25 @@ enum UIC {
 struct OrigamiView: View {
     @StateObject private var st = OrigamiState()
     /// ドラッグ・つまむ途中の値（@State にすると、マウスが動くたびに画面全部を作り直してコマが飛ぶので、作り直しの起きない入れ物に）
-    final class GestureBox { var last = CGSize.zero; var pinch0: Double? = nil; var split0: Double? = nil; var grav: Bool? = nil }
+    final class GestureBox { var last = CGSize.zero; var pinch0: Double? = nil; var split0: Double? = nil; var grav: Bool? = nil; var sheet0: Double? = nil }
     @State private var gb = GestureBox()
+    @ObservedObject private var lay = PanelLayout.shared                  // 左右のドック（並びが変わった時だけ作り直す）
     @ObservedObject private var ks = ShortcutStore.shared
     #if os(macOS)
     @State private var keyMon: Any? = nil
     #endif
     static let panelW: CGFloat = 330
+    /// 縦長の画面（iPad の縦・iPhone）：下に出すパネルの高さ（画面の高さの割合）
+    @AppStorage("origami.sheetFrac") private var sheetFrac = 0.42
     var body: some View {
-        HStack(spacing: 0) {
-            if st.panelOpen && st.panelLeft { OrigamiPanel(st: st).frame(width: Self.panelW) }
-            ZStack(alignment: .bottom) {
-                panes
-                OrigamiRotBar(st: st).padding(.bottom, 12)
-                if !st.panelOpen {
-                    Button { st.panelOpen = true } label: { Label("パネル", systemImage: "sidebar.right") }
-                        .buttonStyle(.bordered).padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: st.panelLeft ? .topLeading : .topTrailing)
-                        .help("操作パネルを開く（スペース）")
-                }
-            }
-            if st.panelOpen && !st.panelLeft { OrigamiPanel(st: st).frame(width: Self.panelW) }
+        GeometryReader { root in
+            let tall = root.size.height > root.size.width * 1.05
+            Group { if tall { portraitLayout(root.size) } else { landscapeLayout(root.size) } }
+                .onAppear { lay.rootSize = root.size; if lay.compact != tall { lay.compact = tall } }
+                .onChange(of: root.size) { _, v in lay.rootSize = v; let t = v.height > v.width * 1.05; if lay.compact != t { lay.compact = t } }
         }
+        .overlay { PanelFloatLayer(st: st) }                                   // 浮いているパネル（Adobe 風）
+        .coordinateSpace(name: PanelLayout.space)
         .background(UIC.bg)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $ks.show) { ShortcutSheet() }
@@ -131,6 +128,13 @@ struct OrigamiView: View {
                     q.asyncAfter(deadline: .now() + 6.4) { PerfTest.info.append("内接球 押した後：\(st.inSphere)") }
                 }
                 if let v = ProcessInfo.processInfo.environment["ORIGAMI_P"], let p = Double(v) { st.progress = p; st.target = p }   // 確かめ：組み具合
+                if let path = ProcessInfo.processInfo.environment["ORIGAMI_SHOT"] {   // 確かめ：4 秒後に窓の絵を PNG に（パネル・浮き・ドックの並びを見る。Metal の絵は写らない）
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                        if let v = NSApp.windows.first(where: { $0.isVisible })?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                            v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                        }
+                    }
+                }
                 if ProcessInfo.processInfo.environment["ORIGAMI_BIG"] != nil {   // 確かめ：画面いっぱいの窓で
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if let w = NSApp.windows.first(where: { $0.isVisible }), let sc = w.screen { w.setFrame(sc.visibleFrame, display: true) } }
                 }
@@ -154,9 +158,69 @@ struct OrigamiView: View {
         #endif
     }
     /// 2 つの窓と境目（表示モード：両方・超立方体＋右上に立方体のミニ・超立方体だけ・立方体だけ。左右の入れかえ）
+    /// 横長の画面（Mac・iPad の横）：今まで通り、横にパネル
+    func landscapeLayout(_ S: CGSize) -> some View {
+        let railW = (lay.left.isEmpty ? 0 : PanelLayout.railW) + (lay.right.isEmpty ? 0 : PanelLayout.railW)
+        return HStack(spacing: 0) {
+            if st.panelOpen && st.panelLeft { OrigamiPanel(st: st).frame(width: Self.panelW) }
+            if !lay.left.isEmpty { PanelRail(st: st, side: 0).frame(width: PanelLayout.railW) }
+            ZStack(alignment: .bottom) {
+                panes
+                rotBar(S.width - (st.panelOpen ? Self.panelW : 0) - railW).padding(.bottom, 12)
+                if !st.panelOpen { openPanelButton(st.panelLeft ? .topLeading : .topTrailing) }
+            }
+            if !lay.right.isEmpty { PanelRail(st: st, side: 1).frame(width: PanelLayout.railW) }
+            if st.panelOpen && !st.panelLeft { OrigamiPanel(st: st).frame(width: Self.panelW) }
+        }
+    }
+    /// 縦長の画面（iPad の縦・iPhone）：上に窓、下からパネル（つまみを上下にドラッグで高さを変える）
+    func portraitLayout(_ S: CGSize) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                panes
+                rotBar(S.width).padding(.bottom, 8)
+                if !st.panelOpen { openPanelButton(.topTrailing) }
+            }
+            if st.panelOpen {
+                sheetGrip(S.height)
+                OrigamiPanel(st: st).frame(height: max(140, min(S.height - 200, S.height * sheetFrac)))
+            }
+        }
+    }
+    func openPanelButton(_ a: Alignment) -> some View {
+        Button { st.panelOpen = true } label: { Label("パネル", systemImage: "sidebar.right") }
+            .buttonStyle(.bordered).padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: a)
+            .help("操作パネルを開く（スペース）")
+    }
+    /// 下のパネルのつまみ：上下にドラッグで高さ・右の「たたむ」で閉じる
+    func sheetGrip(_ H: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(UIC.panel)
+            Capsule().fill(UIC.sub.opacity(0.7)).frame(width: 44, height: 5)
+            Button { st.panelOpen = false } label: { Label("たたむ", systemImage: "chevron.down") }
+                .font(.system(size: 12)).buttonStyle(.borderless).foregroundStyle(UIC.sub)
+                .padding(.trailing, 12).frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(height: 26)
+        .overlay(alignment: .top) { Rectangle().fill(UIC.line).frame(height: 1) }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2).onChanged { v in
+            if gb.sheet0 == nil { gb.sheet0 = sheetFrac }
+            sheetFrac = max(0.2, min(0.8, gb.sheet0! - Double(v.translation.height / max(1, H))))
+        }.onEnded { _ in gb.sheet0 = nil })
+    }
+    /// 下の回転バー：窓より長い時は横にスクロール（iPhone・iPad の縦ではみ出さないように）。短い時は今まで通り真ん中
+    func rotBar(_ w: CGFloat) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            OrigamiRotBar(st: st).padding(.horizontal, 8).frame(minWidth: max(0, w))
+        }
+        .frame(width: max(0, w))
+        .fixedSize(horizontal: false, vertical: true)
+    }
     var panes: some View {
         GeometryReader { g in
-            let W = g.size.width
+            let W = g.size.width, H = g.size.height, tall = H > W   // 窓の場所が縦長なら、窓を上下に並べる
             switch st.displayMode {
             case 1:
                 ZStack(alignment: .topTrailing) {
@@ -167,7 +231,7 @@ struct OrigamiView: View {
                 }
             case 2: hyperPane
             case 3: cubePane
-            default: if st.shapeOn && !st.dim5 { threePanes(W) } else { twoPanes(W) }
+            default: if st.shapeOn && !st.dim5 { threePanes(W, H, tall) } else { twoPanes(W, H, tall) }
             }
         }
     }
@@ -181,10 +245,22 @@ struct OrigamiView: View {
         else { pane(4, "超立方体（3D 展開図 → 4D）", "折りたたみでできる新しい次元＝w").overlay(alignment: .topTrailing) { AxisLenCard(st: st).padding(10) } }
     }
     /// 立体を見る：大きい窓（断面、または 4D の影）と、右に小さい窓 2 つ（3D のたとえ・4D の影＋切っている所、または断面）
-    func threePanes(_ W: CGFloat) -> some View {
+    @ViewBuilder func threePanes(_ W: CGFloat, _ H: CGFloat, _ tall: Bool) -> some View {
         let name = OrigamiState.shapeNames[max(1, min(5, st.shapeKind))], ana = OrigamiState.shapeAnalog[max(1, min(5, st.shapeKind))]
         let secT = "断面：\(name)を 3 次元の面で切った切り口", projT = "4D の影：\(name)（w の輪切りを重ねる）＋ 今切っている所"
-        return HStack(spacing: 0) {
+        if tall {
+            // 縦長：大きい窓を上に、小さい 2 つを下に横並び
+            VStack(spacing: 0) {
+                pane(4, st.shapeMainProj ? projT : secT, "ドラッグ＝回す（4 次元で回すと切る向きが変わる）。色＝七色の帯（y）", role: 1).frame(height: H * 0.6)
+                Rectangle().fill(UIC.line).frame(height: 5)
+                HStack(spacing: 0) {
+                    pane(3, "3D のたとえ：\(ana)", "平面で切ると、切り口は線（赤）")
+                    Rectangle().fill(UIC.line).frame(width: 5)
+                    pane(4, st.shapeMainProj ? secT : projT, st.shapeMainProj ? "" : "光る所＝大きい窓の断面")
+                }
+            }
+        } else {
+        HStack(spacing: 0) {
             pane(4, st.shapeMainProj ? projT : secT, "ドラッグ＝回す（4 次元で回すと切る向きが変わる）。色＝七色の帯（y）", role: 1).frame(width: W * 0.64)
             Rectangle().fill(UIC.line).frame(width: 5)
             VStack(spacing: 0) {
@@ -193,10 +269,26 @@ struct OrigamiView: View {
                 pane(4, st.shapeMainProj ? secT : projT, st.shapeMainProj ? "" : "光る所＝大きい窓の断面")
             }
         }
+        }
     }
-    func twoPanes(_ W: CGFloat) -> some View {
+    @ViewBuilder func twoPanes(_ W: CGFloat, _ H: CGFloat, _ tall: Bool) -> some View {
+        if tall {
+            // 縦長：上に立方体・下に超立方体（入れかえ可）。境目を上下にドラッグ
+            let lh = max(120, min(H - 120, H * st.split))
+            VStack(spacing: 0) {
+                if st.swapViews { hyperPane.frame(height: lh) } else { cubePane.frame(height: lh) }
+                Rectangle().fill(UIC.line).frame(height: 5)
+                    .overlay(Capsule().fill(UIC.sub.opacity(0.6)).frame(width: 34, height: 2))
+                    .contentShape(Rectangle().inset(by: -8))
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if gb.split0 == nil { gb.split0 = st.split }
+                        st.split = max(0.15, min(0.85, gb.split0! + Double(v.translation.height / max(1, H))))
+                    }.onEnded { _ in gb.split0 = nil })
+                if st.swapViews { cubePane } else { hyperPane }
+            }
+        } else {
         let lw = max(160, min(W - 160, W * st.split))
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
                 if st.swapViews { hyperPane.frame(width: lw) } else { cubePane.frame(width: lw) }
                 // 境目：ドラッグで立方体の窓の広さを変える
                 Rectangle().fill(UIC.line).frame(width: 5)
@@ -209,6 +301,7 @@ struct OrigamiView: View {
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                     #endif
                 if st.swapViews { cubePane } else { hyperPane }
+        }
         }
     }
     func pane(_ n: Int, _ title: String, _ sub: String, role: Int = 0) -> some View {
@@ -389,6 +482,24 @@ struct OrigamiRotBar: View {
                 // 「これ 1 つ」（2026-11-29）：押すと、4D の奥行きを 3D の奥行きに＋ひとつの立体として回す＋4D の奥を色で目印。ほかは「くわしく」の中
                 Text("正面はふつうの超立方体のまま。ドラッグで回すと、内側の小さい立方体が本当は同じ大きさで、いちばん奥（4 次元の奥）にあると分かる。暗い所は 4D の奥を借りた所")
                     .font(.caption2).foregroundStyle(UIC.sub).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                // 見方（2026-12-01、ユーザー）：2×2 の表。横＝出す向き（4D の奥行き／等角図ふう）・縦＝大きさ（本来の大きさ／遠近のまま）
+                Grid(alignment: .leading, horizontalSpacing: 4, verticalSpacing: 4) {
+                    GridRow {
+                        Text("")
+                        Text("4D の奥行き").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        Text("等角図ふう").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                    }
+                    GridRow {
+                        Text("本来の大きさ").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        pill("奥へ・本来", st.wsAsm && !st.wsIso && !st.wsIsoSmall, "4D の目から見た奥行きの向きを 3D の奥へ出す。どの胞も本来の大きさになる（内側の小さい立方体も、手前と同じ大きさ）。正面はふつうの超立方体の絵のまま、回すと分かる") { wsPick(false, false) }
+                        pill("等角・本来", st.wsAsm && st.wsIso && !st.wsIsoSmall, "手前と奥の立方体はゆがめず本来の大きさで、4D の奥行きを立方体の対角線の向きへ出す。手前の立方体の角と奥の立方体の角がちょうど重なる（平行投影）") { wsPick(true, false) }
+                    }
+                    GridRow {
+                        Text("遠近のまま").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        pill("奥へ・遠近", st.wsAsm && !st.wsIso && st.wsIsoSmall, "4D の奥行きの向きを 3D の奥へ出すが、大きさは 4D の遠近のまま（ふつうの超立方体の絵の大きさ）。内側の小さい立方体は小さいまま、奥へずれる") { wsPick(false, true) }
+                        pill("等角・遠近", st.wsAsm && st.wsIso && st.wsIsoSmall, "等角図ふうと同じ向きに出して角を重ねるが、大きさは 4D の遠近のまま：奥の立方体は小さく、手前は大きい") { wsPick(true, true) }
+                    }
+                }
                 pill(farMore ? "くわしく ▴" : "くわしく ▾", farMore, "出す向き・量・大きさ・ほかの見せ方") { farMore.toggle() }
                 if farMore {
                     Text("出す向き").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
@@ -467,6 +578,11 @@ struct OrigamiRotBar: View {
     #else
     static let popEdge: Edge = .top
     #endif
+    /// 奥を出すの見方を選ぶ（向き：等角図ふうか・大きさ：遠近のままか）。切れていたら奥を出すも入れる
+    func wsPick(_ iso: Bool, _ persp: Bool) {
+        st.wsIso = iso; st.wsIsoSmall = persp
+        if !st.wsAsm { st.wsAsm = true; st.wsMap = true; st.wsRigid = true; st.wsHatch = true }
+    }
     func pill(_ t: String, _ on: Bool, _ help: String, _ act: @escaping () -> Void) -> some View {
         Button(action: act) { pillLabel(t, on) }.buttonStyle(.plain).help(help)
     }
@@ -522,13 +638,20 @@ struct RightClickCatcher: NSViewRepresentable {
 // MARK: - 右のパネル（ウェブ版の ui-overlay）
 struct OrigamiPanel: View {
     @ObservedObject var st: OrigamiState
+    @State private var showWin = false
+    var only: String? = nil                    // 浮き・ドックのパネル：このパネル（区切りの見出し）だけを、見出しのつまみなしで
     var noScroll = false                      // 確かめの絵（--uipng）を書き出す時は、スクロールの枠なしで（枠の中は絵にならないので）
     static let tabs: [(String, String)] = [("折りたたみ", "slider.horizontal.3"), ("回転", "rotate.3d"), ("見え方", "eye"), ("点", "mappin"), ("積分", "sum")]
     var body: some View {
+        if let id = only { tabView(PanelCatalog.tab(of: id) ?? 0).environment(\.panelHost, id) } else { fullBody }
+    }
+    var fullBody: some View {
         VStack(spacing: 0) {
             HStack {
                 Label("次元おりがみ", systemImage: "cube.transparent").font(.system(size: 12, weight: .bold)).foregroundStyle(UIC.text)
                 Spacer()
+                Button { showWin = true } label: { Image(systemName: "rectangle.3.group") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("ウィンドウ：全部のパネルの一覧（出す・しまう・お気に入り）")
+                    .popover(isPresented: $showWin) { PanelWindowList(st: st, close: { showWin = false }).frame(minWidth: 320, idealWidth: 340, minHeight: 420, idealHeight: 560) }
                 Button { ShortcutStore.shared.show = true } label: { Image(systemName: "keyboard") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("ショートカットの設定（⇧K）")
                 Button { st.panelLeft.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("パネルを左右どちらに置くか切りかえる（B キー）")
                 Button { st.panelOpen = false } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("パネルを閉じて図形を広く（スペース）")
@@ -556,15 +679,19 @@ struct OrigamiPanel: View {
 
     var tabBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            switch st.panelTab {
-            case 0: foldTab
-            case 1: rotTab
-            case 2: viewTab
-            case 3: ptsTab
-            default: IntegralTab(st: st)
-            }
+            tabView(st.panelTab)
+            HiddenShelf(tab: st.panelTab)
         }
         .padding(10)
+    }
+    @ViewBuilder func tabView(_ k: Int) -> some View {
+        switch k {
+        case 0: foldTab
+        case 1: rotTab
+        case 2: viewTab
+        case 3: ptsTab
+        default: IntegralTab(st: st)
+        }
     }
 
     // ---- 折りたたみ ----
@@ -1054,19 +1181,384 @@ struct OrigamiPanel: View {
 
 // MARK: - パネルの部品
 /// 区切り（ウェブ版の sb-sec：見出しと中身）
+/// 区切り＝1 枚の「パネル」（id は見出しの文字）。見出しを押すとたたむ・ひらく、右の「…」（Mac は見出しの右クリックでも）で
+///   たたむ・お気に入り・しまう。しまったパネルは「ウィンドウ」の一覧か、タブのいちばん下の「しまったパネル」から出せる
 struct Sec<C: View>: View {
     let title: String, icon: String, content: C
+    @ObservedObject private var lay = PanelLayout.shared
+    @Environment(\.panelHost) private var host
     init(_ title: String, _ icon: String, @ViewBuilder _ content: () -> C) { self.title = title; self.icon = icon; self.content = content() }
+    /// ここに出すか：元のパネルでは、しまっていない・外に出ていない物。浮き・ドックでは、その 1 枚だけ
+    var show: Bool { host == nil ? (!lay.hidden.contains(title) && !lay.isPlaced(title)) : host == title }
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: icon).font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sky)
-            content.font(.system(size: 11)).foregroundStyle(UIC.text).fixedSize(horizontal: false, vertical: true)
+        if show {
+            let folded = lay.collapsed.contains(title)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Button { withAnimation(.easeOut(duration: 0.15)) { lay.toggleCollapsed(title) } } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(UIC.sub)
+                                .rotationEffect(.degrees(folded ? 0 : 90))
+                            Label(title, systemImage: icon).font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sky)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).focusable(false).help(folded ? "ひらく" : "たたむ")
+                    Spacer(minLength: 4)
+                    if lay.fav.contains(title) { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(UIC.amber) }
+                    Menu { PanelMenuItems(id: title) } label: { Image(systemName: "ellipsis").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub).frame(width: 22, height: 16).contentShape(Rectangle()) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("このパネル：たたむ・お気に入り・しまう")
+                }
+                .contextMenu { PanelMenuItems(id: title) }
+                #if os(macOS)
+                // Mac：見出しをつかんでドラッグ → 浮かせる・ほかのグループへつなぐ・画面の左右の端でドック（タッチは「…」のメニューで）
+                .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .named(PanelLayout.space))
+                    .onChanged { v in PanelDrag.shared.move(ids: [title], from: lay.stackIndex(of: title), at: v.location, grab: CGSize(width: 24, height: 12), label: title) }
+                    .onEnded { v in PanelDrag.shared.end(); lay.drop(ids: [title], from: nil, at: v.location, grab: CGSize(width: 24, height: 12)) })
+                #endif
+                if !folded {
+                    content.font(.system(size: 11)).foregroundStyle(UIC.text).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(UIC.card, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(UIC.line.opacity(0.7)))
         }
-        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(UIC.card, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(UIC.line.opacity(0.7)))
     }
 }
+/// パネルの「…」と右クリックのメニュー
+struct PanelMenuItems: View {
+    let id: String
+    @ObservedObject private var lay = PanelLayout.shared
+    var body: some View {
+        Button("⇱ 浮かせる") { lay.floatNew([id]) }
+        if !lay.compact {
+            Button("◧ 左の端にドック") { lay.dock([id], side: 0) }
+            Button("◨ 右の端にドック") { lay.dock([id], side: 1) }
+        }
+        if lay.isPlaced(id) { Button("⇲ 元の場所へ戻す") { lay.home([id]) } }
+        Divider()
+        Button(lay.collapsed.contains(id) ? "ひらく" : "たたむ") { lay.toggleCollapsed(id) }
+        Button(lay.fav.contains(id) ? "お気に入りから外す" : "お気に入りに入れる（★）") { lay.toggleFav(id) }
+        Divider()
+        Button("このパネルをしまう") { lay.setHidden(id, true) }
+    }
+}
+
+// MARK: - パネルの並び（Adobe 風の付けはずしの土台、2026-12-01）
+/// 区切り（Sec）を 1 枚ずつの「パネル」として扱う。id は見出しの文字（ウェブ版 ui-dock の data-fid と同じ考え）。
+///   保存の形はウェブ版 ui-dock の {v:2, stacks, left, right} に、ネイティブ版の hidden（しまった）・collapsed（たたんだ）・fav（お気に入り）を足したもの。
+///   stacks（浮いているグループ）・left・right（左右のドック）は次の段で使う。今は読んだものをそのまま書き戻す
+final class PanelLayout: ObservableObject {
+    static let shared = PanelLayout()
+    static let key = "origami.panelLayout"
+    struct Stack: Codable, Equatable { var x: Double; var y: Double; var ids: [String]; var collapsed: Bool?; var tabs: Bool?; var active: Int? }
+    struct Saved: Codable { var v: Int?; var stacks: [Stack]?; var left: [String]?; var right: [String]?; var hidden: [String]?; var collapsed: [String]?; var fav: [String]? }
+    @Published private(set) var hidden: Set<String> = []
+    @Published private(set) var collapsed: Set<String> = []
+    @Published private(set) var fav: [String] = []
+    @Published private(set) var stacks: [Stack] = []
+    @Published private(set) var left: [String] = []
+    @Published private(set) var right: [String] = []
+    static let space = "panelRoot"                                     // 画面全体の座標（浮き・ドラッグの場所）
+    static let railW: CGFloat = 300, stackW: CGFloat = 300, edge: CGFloat = 52
+    var rootSize = CGSize(width: 1200, height: 800)                    // 画面全体の大きさ（作り直しを起こさないように @Published にしない）
+    @Published var compact = false                                      // 縦長（iPad の縦・iPhone）：左右のドックは使わず、ドックのパネルは元の場所に出す
+    var stackFrames: [Int: CGRect] = [:]                               // 浮いているグループの今の場所（つなぐ先を探す）
+    init() {
+        // 確かめ：環境変数 ORIGAMI_PANELS に並びの JSON（保存はしない）
+        if let j = ProcessInfo.processInfo.environment["ORIGAMI_PANELS"], let s = try? JSONDecoder().decode(Saved.self, from: Data(j.utf8)) {
+            hidden = Set(s.hidden ?? []); collapsed = Set(s.collapsed ?? []); fav = s.fav ?? []; stacks = s.stacks ?? []; left = s.left ?? []; right = s.right ?? []; return
+        }
+        guard !SaveGuard.off, let d = UserDefaults.standard.data(forKey: Self.key), let s = try? JSONDecoder().decode(Saved.self, from: d) else { return }   // 確かめの時は読まない（いつも同じ形で描く）
+        hidden = Set(s.hidden ?? []); collapsed = Set(s.collapsed ?? []); fav = s.fav ?? []
+        stacks = s.stacks ?? []; left = s.left ?? []; right = s.right ?? []
+    }
+    /// 今の並びを JSON に（ウェブ版と同じ形＋ネイティブ版の分）
+    var json: Data? { try? JSONEncoder().encode(Saved(v: 2, stacks: stacks, left: left, right: right, hidden: hidden.sorted(), collapsed: collapsed.sorted(), fav: fav)) }
+    func save() { guard !SaveGuard.off, let d = json else { return }; UserDefaults.standard.set(d, forKey: Self.key) }
+    func setHidden(_ id: String, _ on: Bool) { if on { hidden.insert(id); unplace([id]) } else { hidden.remove(id) }; save() }
+    // ---- 浮き・ドック（ウェブ版 ui-dock と同じ考え）----
+    func isPlaced(_ id: String) -> Bool { stacks.contains { $0.ids.contains(id) } || (!compact && (left.contains(id) || right.contains(id))) }
+    func stackIndex(of id: String) -> Int? { stacks.firstIndex { $0.ids.contains(id) } }
+    /// どこからでも外す（空になったグループは消す）
+    private func unplace(_ ids: [String]) {
+        for i in stacks.indices { stacks[i].ids.removeAll { ids.contains($0) }; if let a = stacks[i].active, a >= stacks[i].ids.count { stacks[i].active = max(0, stacks[i].ids.count - 1) } }
+        stacks.removeAll { $0.ids.isEmpty }
+        left.removeAll { ids.contains($0) }; right.removeAll { ids.contains($0) }
+    }
+    func home(_ ids: [String]) { unplace(ids); save() }
+    func homeAll() { stacks = []; left = []; right = []; save() }
+    func dock(_ ids: [String], side: Int) { unplace(ids); for id in ids { collapsed.remove(id) }; if side == 0 { left += ids } else { right += ids }; save() }
+    /// 新しいグループとして浮かせる（場所を指定しない時は、画面の真ん中あたりに少しずつずらして）
+    func floatNew(_ ids: [String], at p: CGPoint? = nil) {
+        unplace(ids); for id in ids { collapsed.remove(id) }
+        let q = p ?? CGPoint(x: rootSize.width * 0.5 - Self.stackW / 2 + CGFloat(stacks.count % 5) * 28, y: 90 + CGFloat(stacks.count % 5) * 28)
+        stacks.append(Stack(x: Double(q.x), y: Double(q.y), ids: ids, collapsed: nil, tabs: nil, active: nil)); save()
+    }
+    func setStack(_ i: Int, collapsed c: Bool? = nil, tabs t: Bool? = nil, active a: Int? = nil) {
+        guard stacks.indices.contains(i) else { return }
+        if let c { stacks[i].collapsed = c }; if let t { stacks[i].tabs = t }; if let a { stacks[i].active = a }; save()
+    }
+    /// ドラッグで離した所に置く：画面の左右の端ならドック・ほかのグループの上ならそこにつなぐ・ドックの上ならそこへ・それ以外は浮かせる。
+    ///   from：グループごと動かしている時のグループの番号（そのグループは動かすだけ）
+    func drop(ids: [String], from: Int?, at p: CGPoint, grab: CGSize) {
+        let W = rootSize.width
+        if !compact && p.x < Self.edge { dock(ids, side: 0); return }
+        if !compact && p.x > W - Self.edge { dock(ids, side: 1); return }
+        if let hit = stackFrames.first(where: { $0.key != from && stacks.indices.contains($0.key) && $0.value.contains(p) }) {
+            let j = hit.key
+            let target = stacks[j]
+            unplace(ids)
+            if let k = stacks.firstIndex(where: { $0.x == target.x && $0.y == target.y && !$0.ids.isEmpty }) { stacks[k].ids += ids.filter { !stacks[k].ids.contains($0) } }
+            else { stacks.append(Stack(x: target.x, y: target.y, ids: ids, collapsed: nil, tabs: nil, active: nil)) }
+            save(); return
+        }
+        let x = max(0, min(W - Self.stackW, p.x - grab.width)), y = max(0, min(rootSize.height - 40, p.y - grab.height))
+        if let i = from, stacks.indices.contains(i), Set(stacks[i].ids) == Set(ids) { stacks[i].x = Double(x); stacks[i].y = Double(y); save(); return }
+        floatNew(ids, at: CGPoint(x: x, y: y))
+    }
+    func toggleCollapsed(_ id: String) { if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }; save() }
+    func toggleFav(_ id: String) { if let i = fav.firstIndex(of: id) { fav.remove(at: i) } else { fav.append(id) }; save() }
+    func showAll() { hidden = []; save() }
+    func expandAll() { collapsed = []; save() }
+    func collapseAll(_ ids: [String]) { collapsed.formUnion(ids); save() }
+    /// 見つけた時：しまっていたら出して、たたんでいたらひらく
+    func reveal(_ id: String) { hidden.remove(id); collapsed.remove(id); save() }
+}
+/// パネルの一覧（タブごと、パネルの中の順）。ウィンドウの一覧と「しまったパネル」の棚で使う。区切りを足したらここにも足す
+enum PanelCatalog {
+    static let tabs: [[(id: String, icon: String)]] = [
+        [("折りたたみ進行", "chart.bar.fill"), ("展開図のかたち", "square.grid.3x3.square"), ("再生", "play.fill"), ("向きと記憶", "cube.transparent"), ("分解（どんな形でできているか）", "square.split.2x2")],
+        [("角度（スライダー・数値・↺・自動回転）", "dial.medium"), ("5 次元 β：5 次元だけの面", "hexagon"), ("立方体", "cube"), ("回転アニメ（入力した角度まで再生）", "play.circle"), ("角度のプリセット", "bookmark"),
+         ("角度の往復（A〜D）", "arrow.left.arrow.right"), ("往復のプリセット", "bookmark.fill"), ("サイコロ（超立方体サイコロ）", "dice"), ("内接球（超球面）", "circle.circle"), ("軸の操作", "move.3d"), ("説明（立方体と超立方体の対応）", "info.circle")],
+        [("どこから見る", "scope"), ("4 次元の立体を見る（3 つの窓）", "square.stack.3d.up"), ("断面（3 次元の包丁で切る）", "scissors"), ("プリセットへ移行（アニメ）", "wand.and.stars"), ("垂直軸", "arrow.up.and.down"),
+         ("視覚効果", "sparkles"), ("表示", "display"), ("胞の色（パレット）", "paintpalette"), ("同期（Google でログイン）", "arrow.triangle.2.circlepath"), ("お遊び", "gamecontroller"), ("24面サイコロ（お遊び）", "die.face.5")],
+        [("辺を色で強調（手前・奥・好きな胞）", "highlighter"), ("手前と奥の目印（頂点の玉）", "circle.circle"), ("座標を指定して点を置く", "mappin.and.ellipse"), ("頂点のプリセット（16個）", "circle.grid.3x3"), ("注目点のプリセット", "star"), ("置いた点", "list.bullet")],
+        [("動かす", "play.circle"), ("① なにの体積？", "cube"), ("② どう足す？", "square.stack.3d.up"), ("③ 見た目", "paintbrush"), ("④ 動かし方", "slider.horizontal.3"), ("⑤ 積分中の見え方", "eye")],
+    ]
+    static func tab(of id: String) -> Int? { tabs.firstIndex { $0.contains { $0.id == id } } }
+}
+/// タブのいちばん下：このタブでしまったパネルを、押すとまた出す
+struct HiddenShelf: View {
+    let tab: Int
+    @ObservedObject private var lay = PanelLayout.shared
+    var body: some View {
+        let ids = (PanelCatalog.tabs[safe: tab] ?? []).map(\.id).filter { lay.hidden.contains($0) }
+        if !ids.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("しまったパネル（押すとまた出す）", systemImage: "tray").font(.system(size: 10, weight: .semibold)).foregroundStyle(UIC.sub)
+                FlowRow(ids) { id in Btn("＋ " + id) { lay.setHidden(id, false) } }
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(UIC.line.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        }
+    }
+}
+/// 浮き・ドックのパネルの中：この見出しの区切りだけを出す（nil は元のパネル）
+private struct PanelHostKey: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues { var panelHost: String? { get { self[PanelHostKey.self] } set { self[PanelHostKey.self] = newValue } } }
+
+/// ドラッグ中のようす（浮きの層だけが見る。パネルや画面全体は作り直さない）
+final class PanelDrag: ObservableObject {
+    static let shared = PanelDrag()
+    @Published var at: CGPoint? = nil                // 指・マウスの場所（画面全体の座標）
+    @Published var label = ""                        // つかんでいるパネルの名前
+    @Published var stack: Int? = nil                 // グループごと動かしている時の番号
+    @Published var offset: CGSize = .zero            // そのグループのずれ
+    func move(ids: [String], from: Int?, at p: CGPoint, grab: CGSize, label: String) { at = p; self.label = label }
+    func moveStack(_ i: Int, by d: CGSize, at p: CGPoint) { stack = i; offset = d; at = p; label = "" }
+    func end() { at = nil; stack = nil; offset = .zero; label = "" }
+    /// 離すとどうなるかの知らせ（端の帯・つなぐ先の枠）
+    func hint(_ lay: PanelLayout) -> (side: Int?, join: Int?) {
+        guard let p = at else { return (nil, nil) }
+        if !lay.compact && p.x < PanelLayout.edge { return (0, nil) }
+        if !lay.compact && p.x > lay.rootSize.width - PanelLayout.edge { return (1, nil) }
+        return (nil, lay.stackFrames.first { $0.key != stack && $0.value.contains(p) }?.key)
+    }
+}
+
+/// 浮いているパネルの層（画面全体の上）。グループ＝縦につながったパネル（タブにもできる）。上のつまみで動かす・たたむ・タブ・全部戻す
+struct PanelFloatLayer: View {
+    @ObservedObject var st: OrigamiState
+    @ObservedObject private var lay = PanelLayout.shared
+    @ObservedObject private var drag = PanelDrag.shared
+    var body: some View {
+        let h = drag.hint(lay)
+        ZStack(alignment: .topLeading) {
+            Color.clear.allowsHitTesting(false)
+            // 端の帯：ここで離すとドック
+            if let sd = h.side {
+                Rectangle().fill(UIC.cyan.opacity(0.18)).overlay(Rectangle().stroke(UIC.cyan.opacity(0.8), lineWidth: 2))
+                    .frame(width: PanelLayout.railW, height: lay.rootSize.height)
+                    .offset(x: sd == 0 ? 0 : lay.rootSize.width - PanelLayout.railW)
+                    .overlay(alignment: .center) { Text(sd == 0 ? "◧ 左にドック" : "◨ 右にドック").font(.system(size: 13, weight: .bold)).foregroundStyle(UIC.cyan) }
+                    .allowsHitTesting(false)
+            }
+            ForEach(Array(lay.stacks.enumerated()), id: \.offset) { i, sk in
+                PanelStackView(st: st, i: i, sk: sk, joinHL: h.join == i)
+                    .offset(x: max(0, min(lay.rootSize.width - PanelLayout.stackW, CGFloat(sk.x))) + (drag.stack == i ? drag.offset.width : 0),
+                            y: max(0, min(lay.rootSize.height - 40, CGFloat(sk.y))) + (drag.stack == i ? drag.offset.height : 0))
+            }
+            // 見出しをつかんで動かしている時の札
+            if let p = drag.at, !drag.label.isEmpty {
+                Label(drag.label, systemImage: "rectangle.portrait.on.rectangle.portrait").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+                    .padding(.horizontal, 9).padding(.vertical, 5).background(UIC.card.opacity(0.95), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(UIC.cyan.opacity(0.7)))
+                    .offset(x: p.x + 10, y: p.y + 8).allowsHitTesting(false)
+            }
+        }
+    }
+}
+struct PanelStackView: View {
+    @ObservedObject var st: OrigamiState
+    let i: Int, sk: PanelLayout.Stack, joinHL: Bool
+    @ObservedObject private var lay = PanelLayout.shared
+    var body: some View {
+        let tabs = (sk.tabs ?? false) && sk.ids.count > 1, folded = sk.collapsed ?? false, act = max(0, min(sk.ids.count - 1, sk.active ?? 0))
+        VStack(spacing: 0) {
+            // つまみ：ドラッグでグループごと動かす（端でドック・ほかのグループの上でつなぐ）
+            HStack(spacing: 8) {
+                Image(systemName: "line.3.horizontal").foregroundStyle(UIC.sub)
+                Text(sk.ids.count == 1 ? sk.ids[0] : "\(sk.ids.count) 枚のパネル").font(.system(size: 10, weight: .semibold)).foregroundStyle(UIC.sub).lineLimit(1)
+                Spacer(minLength: 4)
+                if sk.ids.count > 1 {
+                    Button { lay.setStack(i, tabs: !tabs) } label: { Image(systemName: tabs ? "rectangle.split.1x2" : "menubar.rectangle") }.buttonStyle(.plain).foregroundStyle(tabs ? UIC.cyan : UIC.sub).help(tabs ? "縦に並べる" : "タブにまとめる")
+                }
+                Button { lay.setStack(i, collapsed: !folded) } label: { Image(systemName: folded ? "chevron.down" : "chevron.up") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help(folded ? "ひらく" : "たたむ（つまみだけに）")
+                Button { lay.home(sk.ids) } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("全部 元の場所へ戻す")
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(UIC.card)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(PanelLayout.space))
+                .onChanged { v in PanelDrag.shared.moveStack(i, by: v.translation, at: v.location) }
+                .onEnded { v in
+                    PanelDrag.shared.end()
+                    let grab = CGSize(width: v.startLocation.x - CGFloat(sk.x), height: v.startLocation.y - CGFloat(sk.y))
+                    lay.drop(ids: sk.ids, from: i, at: v.location, grab: grab)
+                })
+            .onTapGesture(count: 2) { lay.setStack(i, collapsed: !folded) }
+            if !folded {
+                if tabs {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 3) {
+                            ForEach(Array(sk.ids.enumerated()), id: \.offset) { k, id in
+                                Button { lay.setStack(i, active: k) } label: {
+                                    Text(id).font(.system(size: 10, weight: .semibold)).lineLimit(1).foregroundStyle(k == act ? UIC.cyan : UIC.sub)
+                                        .padding(.horizontal, 7).padding(.vertical, 4)
+                                        .background(k == act ? UIC.cyan.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                                }.buttonStyle(.plain)
+                            }
+                        }.padding(.horizontal, 6).padding(.vertical, 4)
+                    }
+                    ScrollView { OrigamiPanel(st: st, only: sk.ids[act]).padding(6) }
+                } else {
+                    ScrollView { VStack(spacing: 6) { ForEach(sk.ids, id: \.self) { OrigamiPanel(st: st, only: $0) } }.padding(6) }
+                }
+            }
+        }
+        .frame(width: PanelLayout.stackW)
+        .frame(maxHeight: folded ? 26 : max(120, lay.rootSize.height - CGFloat(sk.y) - 12))
+        .fixedSize(horizontal: false, vertical: true)
+        .background(UIC.panel.opacity(0.97))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(joinHL ? UIC.cyan : UIC.line, lineWidth: joinHL ? 2 : 1))
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+        .controlSize(.small)
+        .background(GeometryReader { g in Color.clear
+            .onAppear { lay.stackFrames[i] = g.frame(in: .named(PanelLayout.space)) }
+            .onChange(of: g.frame(in: .named(PanelLayout.space))) { _, f in lay.stackFrames[i] = f } })
+        .onDisappear { lay.stackFrames[i] = nil }
+    }
+}
+/// 画面の左右の端のドック（もう 1 つの道具の場所）。中のパネルは縦に並ぶ。上の「⇲」で全部戻す
+struct PanelRail: View {
+    @ObservedObject var st: OrigamiState
+    let side: Int
+    @ObservedObject private var lay = PanelLayout.shared
+    var body: some View {
+        let ids = side == 0 ? lay.left : lay.right
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: side == 0 ? "sidebar.left" : "sidebar.right").foregroundStyle(UIC.sub)
+                Text(side == 0 ? "左のドック" : "右のドック").font(.system(size: 10, weight: .semibold)).foregroundStyle(UIC.sub)
+                Spacer()
+                Button { lay.home(ids) } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("全部 元の場所へ戻す")
+            }
+            .font(.system(size: 11)).padding(.horizontal, 10).frame(height: 26).background(UIC.card)
+            ScrollView { VStack(spacing: 6) { ForEach(ids, id: \.self) { OrigamiPanel(st: st, only: $0) } }.padding(6) }
+        }
+        .background(UIC.panel)
+        .overlay(alignment: side == 0 ? .trailing : .leading) { Rectangle().fill(UIC.line).frame(width: 1) }
+        .controlSize(.small)
+    }
+}
+/// 折り返して並べる（ボタンのチップ用）
+struct FlowRow<Item: Hashable, V: View>: View {
+    let items: [Item], cell: (Item) -> V
+    init(_ items: [Item], @ViewBuilder _ cell: @escaping (Item) -> V) { self.items = items; self.cell = cell }
+    var body: some View { FlowLayout(spacing: 5) { ForEach(items, id: \.self) { cell($0) } } }
+}
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 5
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let W = proposal.width ?? 300; var x: CGFloat = 0, y: CGFloat = 0, h: CGFloat = 0, maxX: CGFloat = 0
+        for v in subviews { let s = v.sizeThatFits(.unspecified); if x > 0 && x + s.width > W { x = 0; y += h + spacing; h = 0 }; x += s.width + spacing; maxX = max(maxX, x); h = max(h, s.height) }
+        return CGSize(width: min(W, maxX), height: y + h)
+    }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = b.minX, y = b.minY, h: CGFloat = 0
+        for v in subviews { let s = v.sizeThatFits(.unspecified); if x > b.minX && x + s.width > b.maxX { x = b.minX; y += h + spacing; h = 0 }; v.place(at: CGPoint(x: x, y: y), proposal: .unspecified); x += s.width + spacing; h = max(h, s.height) }
+    }
+}
+/// 「ウィンドウ」：全部のパネルの一覧（Photoshop の「ウィンドウ」メニューのように）。目で出す・しまう、★でお気に入り、名前を押すとそのタブへ飛んで見せる
+struct PanelWindowList: View {
+    @ObservedObject var st: OrigamiState
+    @ObservedObject private var lay = PanelLayout.shared
+    var close: () -> Void = {}
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("ウィンドウ（パネルの一覧）", systemImage: "rectangle.3.group").font(.system(size: 12, weight: .bold)).foregroundStyle(UIC.text)
+                Spacer()
+                Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(UIC.sub)
+            }
+            HStack(spacing: 6) {
+                Btn("全部出す") { lay.showAll() }
+                Btn("全部ひらく") { lay.expandAll() }
+                Btn("今のタブを全部たたむ") { lay.collapseAll((PanelCatalog.tabs[safe: st.panelTab] ?? []).map(\.id)) }
+            }
+            Text("👁 出す・しまう　★ お気に入り　名前を押すと、そのパネルへ飛ぶ").font(.system(size: 10)).foregroundStyle(UIC.sub)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(PanelCatalog.tabs.indices, id: \.self) { k in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(OrigamiPanel.tabs[k].0, systemImage: OrigamiPanel.tabs[k].1).font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sky)
+                            ForEach(PanelCatalog.tabs[k], id: \.id) { p in
+                                let shown = !lay.hidden.contains(p.id)
+                                HStack(spacing: 8) {
+                                    Button { lay.setHidden(p.id, shown) } label: { Image(systemName: shown ? "eye" : "eye.slash").frame(width: 20) }
+                                        .buttonStyle(.plain).foregroundStyle(shown ? UIC.cyan : UIC.sub).help(shown ? "しまう" : "出す")
+                                    Button { lay.reveal(p.id); TabTimer.open(st, k); close() } label: {
+                                        Label(p.id, systemImage: p.icon).font(.system(size: 11)).foregroundStyle(shown ? UIC.text : UIC.sub)
+                                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                    Button { lay.toggleFav(p.id) } label: { Image(systemName: lay.fav.contains(p.id) ? "star.fill" : "star") }
+                                        .buttonStyle(.plain).foregroundStyle(lay.fav.contains(p.id) ? UIC.amber : UIC.sub).help("お気に入り")
+                                }
+                                .padding(.vertical, 3).padding(.leading, 6)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(UIC.panel)
+        .preferredColorScheme(.dark)
+    }
+}
+extension Array { subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil } }
 /// まだ移していない区切りの中身
 struct Later: View {
     var body: some View { Text("これから移します（ウェブ版と同じに）").font(.caption2).foregroundStyle(UIC.sub) }
@@ -1265,7 +1757,14 @@ struct AxisLenCard: View {
         let m = st.m4, c = m.columns, cs: [SIMD4<Double>] = [c.0, c.1, c.2, c.3]
         let e4 = st.wsRc * SIMD4(st.wsEyeN[1], 0), ev = SIMD3(e4.x, e4.y, e4.z) * (s * (1 - st.projBlend) / max(0.5, st.camW))
         let ew = ev + st.wsMEW * s                                          // 手前・奥の立方体を手で動かした分も
-        return cs.map { v in simd_length(SIMD3(v.x, v.y, v.z) + ew * v.w) }
+        let ik = st.wsIsoK, c3 = st.c3                                     // 等角図ふう（x・y・z は 100%、w は √3 ≈ 173%）を wsIsoK でまぜる
+        return cs.map { v in
+            let a = SIMD3(v.x, v.y, v.z) + ew * v.w
+            guard ik > 0 else { return simd_length(a) }
+            let q = st.isoQ(c3.transpose * v, 1), r = c3 * SIMD4(q, 0), xyz = SIMD3(v.x, v.y, v.z)
+            let iso: SIMD3<Double> = xyz + (SIMD3(r.x, r.y, r.z) - xyz) * s + st.wsMEW * (s * v.w)   // 手で引いた分も
+            return simd_length(a + (iso - a) * ik)
+        }
     }
     var body: some View {
         // 書きかえは角度の知らせ（1 秒 15 回まで）で。TimelineView(.animation) は間隔をあけても毎コマ画面全体の並べ直しが走って、絵のコマが落ちる
@@ -1280,12 +1779,31 @@ struct AxisLenCard: View {
                 AxisLenRow(name: Glass.axisNames[1], col: st.axisColorUI(1, 4), v: vs[1], top: top)
                 AxisLenRow(name: Glass.axisNames[2], col: st.axisColorUI(2, 4), v: vs[2], top: top)
                 AxisLenRow(name: Glass.axisNames[3], col: st.axisColorUI(3, 4), v: vs[3], top: top)
+                if st.waterGradOn { WaterGradRow(g: st.waterGrad(4)) }       // 手前と奥の色の水：どの胞の色から どの胞の色へか
             }
             .padding(.horizontal, 9).padding(.vertical, 6)
             .background(UIC.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(UIC.line))
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 手前と奥の色の水の色の帯（2026-11-30）：奥の胞 ■ → 手前の胞 ■（水と同じ、色相で回るまぜ方）
+struct WaterGradRow: View {
+    let g: (farKey: String, nearKey: String, far: SIMD3<Float>, near: SIMD3<Float>)
+    static func name(_ k: String) -> String { (k.hasPrefix("p") ? "＋" : "−") + k.dropFirst().uppercased() }
+    static func col(_ c: SIMD3<Float>) -> Color { Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("水の色（4D の奥行き）").font(.system(size: 9, weight: .bold)).foregroundStyle(UIC.sub).padding(.top, 3)
+            HStack(spacing: 4) {
+                Text("奥 \(Self.name(g.farKey))").font(.system(size: 9)).foregroundStyle(Self.col(g.far))
+                LinearGradient(colors: (0...8).map { Self.col(OrigamiState.hueMix(g.far, g.near, Float($0) / 8)) }, startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 54, height: 6).clipShape(Capsule())
+                Text("\(Self.name(g.nearKey)) 手前").font(.system(size: 9)).foregroundStyle(Self.col(g.near))
+            }
+        }
     }
 }
 

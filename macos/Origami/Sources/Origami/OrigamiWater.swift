@@ -335,7 +335,9 @@ extension OrigamiState {
             ns.dyeNow = Float(max(0, min(1, ns.lastVol / (16 * pow(H, 4)) / max(0.5, min(0.995, waterFillMaxNow)))))
             nsPrevT = t
             // 通気口（排水口があって、通気口ありの時）：上 +W の面の通気口を、外の空気につながった口にする（圧力 0）。底から抜ける分だけ、ここから空気が入る
-            let ventOn = waterVent && drainShown
+            //   底を全部開ける抜き方（drainMode 0）も、上の通気口を使う（2026-11-30）：前は通気口が排水口の時だけで、空気の層のために 90%（12⁴）で
+            //   止まり、4D の遠近では いちばん外側（＋w）の殻が空いて大きく見えて「満タンにならない」ように見えた。底が全部開くので、ごぼごぼの見せ方は関係ない
+            let ventOn = (waterVent && drainShown) || (intOn && intMethod == 1 && drainMode == 0)
             // 満タンの上限：通気口があれば 100% まで（16⁴ 以上）。無ければ、いちばん上に空気の層が 1 マス以上残るように（空気が無いと、閉じた箱で水が抜けない）。
             //   8⁴ は通気口があっても 85%：満タンからは抜け始めなかった（原因はまだ分からない。2026-11-26）
             let fillMax = ventOn && ns.N >= Self.wFullN ? 0.995 : min(0.95, 1 - 1.2 / Double(ns.N))   // 8⁴ は 93% でも抜け始めなかった（空気の層が 1 マス要る）
@@ -678,9 +680,9 @@ extension OrigamiRenderer {
         let wsInv3: simd_double3x3? = {
             guard wsS3 > 0 else { return nil }
             let r = st.rxy, rx = SIMD3(r[0].x, r[0].y, r[0].z), ry = SIMD3(r[1].x, r[1].y, r[1].z), rz = SIMD3(r[2].x, r[2].y, r[2].z)
-            let g = st.wsG3, m = simd_double3x3(rx, ry, rz * (1 - wsS3) + SIMD3(g.x, g.y, 0) * wsS3)
+            let B = st.wsLeftB().0, m = simd_double3x3(rx, ry, rz) * (1 - wsS3) + B * wsS3   // 等角図もまぜた左の写し方（st.place3 と同じ）
             return abs(m.determinant) > 1e-9 ? m.inverse : nil
-        }(), wsC3 = SIMD3(st.wsMEC.x, st.wsMEC.y, 0) * wsS3
+        }(), wsC3 = st.wsLeftB().1 * wsS3
         func box3(_ s: SIMD3<Double>) -> SIMD4<Float> {
             if let mi = wsInv3 { let u = mi * (s - wsC3), p = l3T * SIMD4<Double>(u.x, u.y, u.z, 0); return SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 2e5) }
             var v = rxyT * SIMD4<Double>(s.x, s.y, s.z, 0)
@@ -805,7 +807,7 @@ extension OrigamiRenderer {
                 }
                 let w = max(-D + 0.5, min(D - 0.5, v.w)), kk = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)
                 var r = SIMD3(v.x * kk, v.y * kk, v.z * kk)
-                if wsS > 0 && mapOn { r += st.wsMapOff(r, kk, wsS, 4, v.w) }
+                if wsS > 0 && mapOn { r += st.wsMapOff4(r, kk, wsS, v) }
                 else if wsS > 0 {
                     let dd: Double = byD ? v.w : ww
                     var c: SIMD3<Double> = A4; c += Bx * x; c += By * y; c += Bz * z; c += Bw * ww
@@ -1715,7 +1717,15 @@ extension OrigamiRenderer {
             let tEnd = OrigamiState.wOPEN + OrigamiState.wPOUR, wt = st.waterT
             let ringK = free ? 0 : st.waterPhase == 1 ? min(1, (wt - OrigamiState.wOPEN) * 3) : (wt >= tEnd ? exp(-(wt - tEnd) / 0.8) : 0)
             let c0 = P(su, surfS), sc = simd_length(P(su.map { _ in 1.0 }, surfS) - P(su.map { _ in -1.0 }, surfS)) / 2 / Double(su.count).squareRoot()
-            let ring = [SIMD4<Float>(gpuW(c0), Float(ringK * thin)), SIMD4<Float>(Float(max(1e-3, sc)), Float(st.nsHoneyColor), Float(st.nsHoneyPale), Float(st.waterGloss)), SIMD4<Float>(st.waterRainbowDye && st.waterNS ? 2 : st.waterRainbowFlat ? 1 : 0, Float(min(64, st.intNax)), st.waterRainbowMarble ? 3 : st.waterRainbowConc ? 2 : st.waterRainbowStripe ? 1 : 0, Float(H))]   // z：縞か・w：箱の半分の大きさ（3 次元の窓の色）   // 2 つめの y・z：はちみつの色の濃さ・淡さ
+            var ring = [SIMD4<Float>(gpuW(c0), Float(ringK * thin)), SIMD4<Float>(Float(max(1e-3, sc)), Float(st.nsHoneyColor), Float(st.nsHoneyPale), Float(st.waterGloss)), SIMD4<Float>(st.waterRainbowDye && st.waterNS ? 2 : st.waterRainbowFlat ? 1 : 0, Float(min(64, st.intNax)), st.waterRainbowMarble ? 3 : st.waterRainbowConc ? 2 : st.waterRainbowStripe ? 1 : 0, Float(H))]   // z：縞か・w：箱の半分の大きさ（3 次元の窓の色）   // 2 つめの y・z：はちみつの色の濃さ・淡さ
+            // 手前と奥の色の水：4 つめに入り切り、5・6 番に 4D の奥・手前の胞の色、7・8 番に左の窓の奥（−z）・手前（＋z）の面の色
+            //   4 つめの y はレインボーの水のすけ具合（いつも入れる）
+            let gradOn = st.waterRainbow && st.waterRainbowCell && !st.waterRainbowDye && !st.waterRainbowFlat
+            ring.append(SIMD4<Float>(gradOn ? 1 : 0, Float(st.waterRainbowClear), 0, 0))
+            if gradOn {
+                let g4 = st.waterGrad(4), g3 = st.waterGrad(3), f4 = g4.far, n4 = g4.near, f3 = g3.far, n3 = g3.near
+                ring.append(SIMD4<Float>(f4, 0)); ring.append(SIMD4<Float>(n4, 0)); ring.append(SIMD4<Float>(f3, 0)); ring.append(SIMD4<Float>(n3, 0))
+            }
             // 水の値：時刻・（映りこみの絵があるかは描く時に）・深さ（水の厚み 0〜1）・濃さ
             // 積分の水（不透明）：水の三角形を、奥から手前の順に並べかえて描く（絵描きの順）。奥行きを比べて描くと、箱のガラスの面の奥行きに
             //   かくれて、箱の中の水がぜんぶ見えなくなった（外側がガラスのむらさきだけに。2026-11-27）
