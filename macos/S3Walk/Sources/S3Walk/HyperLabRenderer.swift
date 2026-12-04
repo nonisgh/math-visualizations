@@ -55,7 +55,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var wirePipe: MTLRenderPipelineState!, wirePipeAdd: MTLRenderPipelineState!, segPipe: MTLRenderPipelineState!
     var ringPipe: MTLRenderPipelineState!, ringMesh: MTLBuffer?, ringMeshCount = 0, rings: [HLRing] = []
     var leftRings: [(rho: Double, h: Double, col: SIMD3<Float>)] = []
-    var rPipeAdd: MTLRenderPipelineState!, starPipe: MTLRenderPipelineState!, bgPipe: MTLRenderPipelineState!, bgMakePipe: MTLRenderPipelineState!
+    var rPipeAdd: MTLRenderPipelineState!, starPipe: MTLRenderPipelineState!, bgPipe: MTLRenderPipelineState!, bgMakePipe: MTLRenderPipelineState!, gskyPipe: MTLRenderPipelineState!
     var bgTex: MTLTexture?                                    // 宇宙の背景の絵（大きさが変わった時だけ作る。毎コマ星雲を計算すると重い）
     var bgTex2: MTLTexture?
     /// 天の川：S³ の大きな球面（法線 milkyN に垂直な S²）のまわりに、細かい星と、ぼんやりした光の雲。寄ると見える
@@ -182,7 +182,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         for a in 0..<sa { for b in 0..<sb { mesh += [rq(a, b), rq(a + 1, b), rq(a + 1, b + 1), rq(a, b), rq(a + 1, b + 1), rq(a, b + 1)] } }
         ringMeshCount = mesh.count
         ringMesh = mesh.withUnsafeBytes { d.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf")
+        rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf"); gskyPipe = pipe(true, "dsv", "gskyf")
         let bp = MTLRenderPipelineDescriptor(); bp.vertexFunction = lib.makeFunction(name: "bgv"); bp.fragmentFunction = lib.makeFunction(name: "bgf")
         bp.colorAttachments[0].pixelFormat = .bgra8Unorm; bgMakePipe = try! d.makeRenderPipelineState(descriptor: bp)
         let dp = MTLRenderPipelineDescriptor(); dp.vertexFunction = lib.makeFunction(name: "dsv"); dp.fragmentFunction = lib.makeFunction(name: "dsf")
@@ -386,12 +386,52 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 投影（新）の見方：（左の x の所・y の所・捨てる向き）（回したあとの x・y・z の空間で）
     func f3() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) { let q = st.h3Q(); return (q.act(SIMD3<Double>(1, 0, 0)), q.act(SIMD3<Double>(0, 1, 0)), q.act(SIMD3<Double>(0, 0, 1))) }
     /// 投影（新）：回したあとの 4D の点を左の 3D へ（捨てる向きの成分は落とす＝影）
+    /// 輪郭（lzw 8）：全部の輪を合わせた外側の形を、画面の上で半径 R の正円にもどす 3D の変形（画面に平行な向きだけ。奥行きの向きはそのまま）。
+    ///   ずらす演出がないと外側はいつも正円（4D の球の影は球）なので、ゆがみはずらした分。外側の幅を 36 の向きで測ってだ円に当てはめ、
+    ///   その長い向き・短い向きを R にそろえる。中の輪は同じ変形で少しゆがむ（だ円のまま）。倍率は 0.5〜2 倍まで
+    var outK = matrix_identity_double3x3
+    func fitOutline() {
+        outK = matrix_identity_double3x3
+        guard st.lzw == 8 && st.outlineRound, !rings.isEmpty else { return }
+        let v = simd_normalize(leftEye())
+        var b1 = simd_cross(v, SIMD3<Double>(0, 1, 0)); if simd_length(b1) < 1e-6 { b1 = simd_cross(v, SIMD3<Double>(1, 0, 0)) }
+        b1 = simd_normalize(b1); let b2 = simd_cross(v, b1)
+        let N = 36
+        var h = [Double](repeating: -1e9, count: N)                        // 向き φ ごとのいちばん外（支え関数）
+        let dirs = (0..<N).map { k -> SIMD2<Double> in let f = Double(k) / Double(N) * 2 * .pi; return SIMD2(cos(f), sin(f)) }
+        for rg in rings where rg.a.w == -100 {
+            let c = SIMD3<Double>(Double(rg.b.x), Double(rg.b.y), Double(rg.b.z))
+            let e1 = SIMD3<Double>(Double(rg.a.x), Double(rg.a.y), Double(rg.a.z)), e2 = SIMD3<Double>(Double(rg.d.x), Double(rg.d.y), Double(rg.d.z))
+            let c2 = SIMD2(simd_dot(c, b1), simd_dot(c, b2)), p1 = SIMD2(simd_dot(e1, b1), simd_dot(e1, b2)), p2 = SIMD2(simd_dot(e2, b1), simd_dot(e2, b2))
+            for k in 0..<N { let u = dirs[k], a = simd_dot(p1, u), b = simd_dot(p2, u); h[k] = max(h[k], simd_dot(c2, u) + (a * a + b * b).squareRoot()) }   // だ円の支え関数
+        }
+        // 幅 w(φ) ＝（h(φ) ＋ h(φ＋π)）／2 を、だ円 √(uᵀGu) に当てはめる（w² ＝ G11 cos² ＋ 2 G12 cos sin ＋ G22 sin²）
+        var A = simd_double3x3(), y = SIMD3<Double>()
+        for k in 0..<N / 2 {
+            let w = (h[k] + h[k + N / 2]) / 2, u = dirs[k], row = SIMD3(u.x * u.x, 2 * u.x * u.y, u.y * u.y)
+            A += simd_double3x3(columns: (row * row.x, row * row.y, row * row.z)); y += row * (w * w)
+        }
+        guard abs(A.determinant) > 1e-12 else { return }
+        let g = A.inverse * y, ga = g.x, gb = g.y, gc = g.z
+        let tr = ga + gc, df = ((ga - gc) * (ga - gc) + 4 * gb * gb).squareRoot()
+        let l1 = (tr + df) / 2, l2 = (tr - df) / 2
+        guard l2 > 1e-9 else { return }
+        var u1 = abs(gb) > 1e-12 ? SIMD2<Double>(gb, l1 - ga) : (ga >= gc ? SIMD2<Double>(1, 0) : SIMD2<Double>(0, 1)); u1 = simd_normalize(u1)
+        let d1 = b1 * u1.x + b2 * u1.y, d2 = simd_cross(v, d1)
+        let R = Self.R, k1 = max(0.5, min(2, R / l1.squareRoot())), k2 = max(0.5, min(2, R / l2.squareRoot()))
+        guard abs(k1 - 1) > 1e-3 || abs(k2 - 1) > 1e-3 else { return }
+        func outer(_ d: SIMD3<Double>) -> simd_double3x3 { simd_double3x3(columns: (d * d.x, d * d.y, d * d.z)) }
+        outK = matrix_identity_double3x3 + outer(d1) * (k1 - 1) + outer(d2) * (k2 - 1)
+        let K = outK
+        func f(_ x: SIMD4<Float>) -> SIMD4<Float> { let q = K * SIMD3<Double>(Double(x.x), Double(x.y), Double(x.z)); return SIMD4(SIMD3<Float>(q), x.w) }
+        for i in rings.indices where rings[i].a.w == -100 { rings[i].a = f(rings[i].a); rings[i].b = f(rings[i].b); rings[i].d = f(rings[i].d) }
+    }
     func toL3(_ m: SIMD4<Double>) -> SIMD3<Double> { let (a, b, _) = f3(), p = SIMD3<Double>(m.x, m.y, m.z); return SIMD3(simd_dot(a, p), simd_dot(b, p), m.w) }
     /// 投影（新）の演出のずれの向き：捨てた軸が右の超球で向いている向き（捨てる向き h の成分で混ぜる）
     ///   右の角度は ⇧ を押した瞬間におぼえたもの（右を回しても左は動かない）
     ///   z を捨てている時（ふだん）：⇧ でおぼえた向きを、球といっしょに回す（面内・前後・左右で回しても、表と裏が同じ見え方になる）
     func hint3Dir() -> SIMD3<Double> {
-        if st.hide3 == 2 && st.h3Prog() >= 1 { return st.p3Disp() * st.p3BaseNow() }
+        if st.hide3 == 2 && st.h3Prog() >= 1 && !st.hintFixed { return st.p3Disp() * st.p3BaseNow() }   // ずらす向きを止める時は下（⇧ でおぼえた右の角度のまま）
         let (_, _, h) = f3(), c = st.p3Cam(); return camToLeft(rightAxis3D(0, c) * h.x + rightAxis3D(1, c) * h.y + rightAxis3D(2, c) * h.z)
     }
     /// 投影（新）の z の向き：右の超球の z が向いている向きそのもの（いつも右についていく）
@@ -449,7 +489,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func rightDir(_ v: SIMD4<Double>) -> SIMD3<Double> { let m = st.rot4(v); return SIMD3(m.x, m.y, m.z) }
     /// 左の形（傾きは描く時に GPU で回すので、形は Z-W・層数・半球が変わった時だけ作る）
     func buildLeftForBench() { buildLeft() }
-    func buildLeft() {
+    func buildLeft() { buildLeft0(); fitOutline() }                    // 輪郭：外側を円にもどす（輪を作ったあとで）
+    func buildLeft0() {
         tris = []; glass = []; lines = []; ranges = []; leftRings = []; rings = []; rotLines = []; rotGlow = []
         let M = matrix_identity_double3x3, R = Self.R, cs = cos(st.zw)
         let n = max(2, st.layers), tube = n > 31 ? 0.008 : 0.02
@@ -584,6 +625,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     s1 = simd_normalize(s1); let s2 = simd_cross(qv, s1)
                     E1 = A * s1; E2 = A * s2
                 }
+
                 let lit = Float(0.72 + 0.28 * max(-1, min(1, simd_dot(dirW, leftEye()) * hid / max(Rk, 1e-9))))   // 手前ほど明るく
                 rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col * lit, 1), b: SIMD4(SIMD3<Float>(cen), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
                 continue
@@ -1234,7 +1276,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                              Double(s.layers), Double(s.mode), Double(s.hemi), Double(s.lzw), s.cutOn ? 1 : 0, Double(s.cutRef), s.cutAngDeg, s.cutWDeg, s.cutPhi, Double(s.cutKind), Double(s.planeDir), s.cutPos, s.cutSweep ? 1 : 0, Double(s.cut4Axis), s.wireW, s.wireWMap, s.wireT, s.wireAuto ? 1 : 0, s.followOn ? 1 : 0, s.followSlack, s.followDrift, s.diveT,
                              s.axes ? 1 : 0, s.axPlus ? 1 : 0, s.axThin ? 1 : 0, s.walk ? 1 : 0, s.marksOn ? 1 : 0, Double(s.cursor), Double(s.ovCursor), s.starDepth, s.autoYaw, s.autoPitch, s.diveYawOff, s.divePitchOff, s.thirdK, s.chaseDistS, s.chasePitchS, s.chaseYawS, Double(s.depth4), s.depth4K, s.depth4On ? 1 : 0, s.symGlow ? 1 : 0, s.trailW, Double(s.trailCol), s.clearAhead ? 1 : 0, s.poleEN ? 1 : 0, s.diveThird ? 1 : 0, s.chaseDist, s.chasePitch, s.chaseYaw, Double(s.shellModeNow), Double(s.polesMode), Double(s.spaceMode), s.starsPct, s.spaceNow ? 1 : 0, s.auto ? 1 : 0,
                              Double(view.drawableSize.width), Double(view.drawableSize.height),
-                             s.worldR, s.drillK, s.rOnly ? s.rOnlyR : -1, s.knifeLon ?? -9, s.knifeOn ? 1 : 0, s.chaosOn ? 1 : 0]   // R の世界・ドリル・この R だけ・ナイフ・内核の演出
+                             s.worldR, s.drillK, s.rOnly ? s.rOnlyR : -1, s.knifeLon ?? -9, s.knifeOn ? 1 : 0, s.chaosOn ? 1 : 0, s.outlineRound ? 1 : 0, s.hintFixed ? 1 : 0]   // R の世界・ドリル・この R だけ・ナイフ・内核の演出
         if (s.walk || s.marksOn), let src = wsrc {
             let w = src(); sig += [Double(w.trail.count), w.pos.x, w.pos.y, w.pos.z, w.pos.w, Double(w.marks.count), Double(w.hit.filter { $0 }.count), Double(w.poles.count)]
         }
@@ -1345,7 +1387,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let m = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1)))), ob = m.transpose * o
             if hypot(ob.x, ob.z) > 1e-3 { st.cutPhi = atan2(ob.z, -ob.x) }
         }
-        let key = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
+        let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
+        let key = (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
             if side == .left { buildLeft() } else { buildRight() }
@@ -1384,6 +1427,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         st.spaceNow = st.spaceMode == 1 || (st.spaceMode == 0 && (wk?.space ?? false))
         if st.spaceNow, let bg = spaceBackground(sz) {
             e.setRenderPipelineState(bgPipe); e.setDepthStencilState(depthAlways); e.setFragmentTexture(bg, index: 0)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        if groundNow && groundK > 0.001, let w = wk, simd_length(w.vL) > 0.5 {   // 4D の地上：空（地平線ぎわの薄明かり）と地面の空気
+            var hy = groundHorizon(w, u.mvp), gk = SIMD4<Float>(Float(groundK), st.spaceNow ? 1 : 0, 0, 0)
+            e.setRenderPipelineState(gskyPipe); e.setDepthStencilState(depthAlways)
+            e.setFragmentBytes(&gk, length: MemoryLayout<SIMD4<Float>>.stride, index: 0); e.setFragmentBytes(&hy, length: MemoryLayout<Float>.stride * 64, index: 1)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         if side == .left, !rings.isEmpty, let mb = ringMesh {
@@ -1688,7 +1737,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 v = c + Ux * u.x + Uy * u.y + Uz * u.z
             }
             let hid = simd_dot(hh, SIMD3(c.x, c.y, c.z))
-            return ((toL3(v) + hint3Dir() * (hid * 0.35)) * R, 1)
+            let pl = toL3(v) + hint3Dir() * (hid * 0.35)
+            return ((st.lzw == 8 ? outK * pl : pl) * R, 1)
         }
         let eye = camBasis().0
         var q = SIMD3(p.x, p.y, p.w)
@@ -1729,6 +1779,37 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 4D の地上：このコマで使っているか・4D の目の高さ（半径の倍。三人称のダイブと同じ）・目の場所へ動かす分・見る向き
     var groundNow = false, effTr = SIMD4<Double>(0, 0, 0, 0), gF = SIMD4<Double>(0, 0, 0, 0)
     static let groundH = 1.15, groundCam = 1.6
+    /// 4D の地上の地平線が画面のどの高さに見えるか（画面の横 64 等分ごと、uv の y・0 が上）。地平線の 2 次元の球面を細かく点に取って写し、各列でいちばん上の点
+    func groundHorizon(_ w: HyperLabState.Walk, _ mvp: simd_float4x4) -> [Float] {
+        let s = w.pos, H = Self.groundH, ch = 1 / H, sh = (1 - ch * ch).squareRoot()
+        var top = [Float](repeating: .nan, count: 64)
+        for i in 0..<48 { let th = Double.pi * (Double(i) + 0.5) / 48
+            for j in 0..<96 { let ph = 2 * Double.pi * Double(j) / 96
+                let side: SIMD4<Double> = w.vR * cos(ph) + w.vU * sin(ph)
+                let t: SIMD4<Double> = w.vL * cos(th) + side * sin(th)
+                let q: SIMD4<Double> = s * ch + t * sh
+                let e: SIMD4<Double> = q - s * H
+                guard simd_dot(e, gF) / max(1e-9, simd_length(e)) > 0.3 else { continue }
+                let P = walkPlace(q).0, c = mvp * SIMD4<Float>(Float(P.x), Float(P.y), Float(P.z), 1)
+                guard c.w > 1e-4 else { continue }
+                let ux = (c.x / c.w + 1) / 2, uy = (1 - c.y / c.w) / 2
+                guard ux >= -0.02, ux <= 1.02 else { continue }
+                let b = min(63, max(0, Int((ux * 63).rounded())))
+                if top[b].isNaN || uy < top[b] { top[b] = uy }
+            }
+        }
+        let have = top.indices.filter { !top[$0].isNaN }
+        if have.isEmpty { return [Float](repeating: simd_dot(gF, s) < 0 ? -1 : 2, count: 64) }   // 地平線が画面の外：下を見ていれば全部地面、上なら全部空
+        for i in top.indices where top[i].isNaN { let n = have.min { abs($0 - i) < abs($1 - i) }!; top[i] = top[n] }
+        for _ in 0..<2 {                                                  // 列ごとの段差をならす（地平線の光に縦の筋が出ないよう）
+            let t0 = top
+            for i in top.indices {
+                let a: Float = t0[max(0, i - 1)], b: Float = t0[i], c: Float = t0[min(63, i + 1)]
+                top[i] = (a + b + b + c) * 0.25
+            }
+        }
+        return top
+    }
     func hzVis(_ p: SIMD4<Double>) -> Double {
         guard hzK > 0 || groundNow else { return 1 }
         let l = simd_length(p); guard l > 1e-9 else { return 1 }

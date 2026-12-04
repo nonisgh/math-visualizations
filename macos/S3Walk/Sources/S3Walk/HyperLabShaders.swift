@@ -138,6 +138,17 @@ inline float hzA(float4 b, constant HR& h) {
     if (h.bc.y > 0.0) { float4 q = p - h.hp * h.bc.z; float fr = dot(q, h.gf) / max(1e-5, length(q)); a *= 1.0 - h.bc.y * (1.0 - smoothstep(1.0 / h.bc.z - 0.003, 1.0 / h.bc.z + 0.003, c) * smoothstep(0.25, 0.4, fr)); }   // bc.y：地上へ入った割合
     return a;
 }
+// 4D の地上の空気：目からの距離（地平線までを 0〜1）で遠くほど空の色にかすみ、地平線ぎわは明るいふち（大気を斜めに長く通る光）。近くは少し明るく
+inline float3 gAir(float4 b, float3 col, constant HR& h) {
+    if (h.bc.y <= 0.0) return col;
+    float l = length(b); if (l < 1e-6) return col;
+    float4 p = b / l; float H = h.bc.z, dn = clamp(length(p - h.hp * H) / sqrt(max(1e-4, H * H - 1.0)), 0.0, 1.0);
+    float lim = 1.0 - smoothstep(0.0, 0.06, dot(p, h.hp) - 1.0 / H);
+    float3 c = col * (1.0 + 0.3 * (1.0 - dn));
+    c = mix(c, float3(0.16, 0.27, 0.50), 0.6 * pow(dn, 1.6));
+    c += float3(0.45, 0.62, 1.0) * 0.4 * lim;
+    return mix(col, c, h.bc.y);
+}
 inline float3 hproj(float4 b, constant HR& h) { float4 v = h.m4 * (b * (1.0 - h.ms.w)) + h.tr; return v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w); }   // ms.w：超球の内側の殻（半径を 1 − ms.w 倍）
 // 内核の演出（h.cz：x 強さ 0〜1・y 時刻・z 脈の速さ（回／秒）・w ゆらぎの大きさ）：R が小さい殻ほど、焼けた鉄の色・かげろうのようにゆらぐ網目・脈打つ明るさ
 inline float chaosN(float4 b, constant HR& h) { float t = h.cz.y; return sin(dot(b.xyz, float3(7.1, 5.3, 6.7)) * 2.6 + t * 5.5) * sin(dot(b.yzw, float3(4.3, 6.1, 5.2)) * 2.2 - t * 3.7); }
@@ -169,7 +180,7 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     float R = h.r.x, face = mix((v.w - R * R / h.q.z) / R, 1.0, h.bc.y), bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));   // 4D の地上は、見えない所を消すので暗くしない
     float3 col = chaosCol(lc[L].rgb * h.q.x, h); float gray = dot(col, float3(0.299, 0.587, 0.114));
     O o; o.pos = u.mvp * float4(P, 1.0); o.wp = P; o.n = n; float hz = h.e.x * pow(dep4(v.w, h), 1.3);                          // 4D のかすみ：奥ほど背景の色へ溶けて淡く
-    col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85);
+    col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85); col = gAir(b, col, h);
     o.c = float4((col + (gray - col) * (0.4 * bk)) * (1.0 - 0.5 * bk), h.q.y * lc[L].a * (1.0 - 0.55 * hz)); o.ph = float(j) / float(M) * 2.0 * M_PI_F;
     // 殻（g.z ＝ 2）：光は頂点ごとに計算して面の上でなめらかにつなぐ（21 枚の半透明の殻を全部の画素で計算すると、とても重い。殻はなめらかな球なので頂点で十分）
     // 4 方向レインボー（h.r.z）：殻が何枚も重なるので、表面をざらっと（てかりがぼんやり広がる。殻ごとの小さなてかりが点々と並んで白い筋にならない）
@@ -229,7 +240,7 @@ inline void hshade(uint vid, const device float4* base, constant HR& h, const de
     col = chaosCol(col, h);
     float gray = dot(col, float3(0.299, 0.587, 0.114));
     float dp = dep4(v.w, h), hz = h.e.x * pow(dp, 1.3);
-    col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85);
+    col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85); col = gAir(b, col, h);
     bl = h.e.y * pow(dp, 1.25);                                         // 4D のぼかし：奥ほど太く・やわらかく・淡く（ぼけた線の見え方）
     float la = h.r.z > 0.0 ? min(lc[L].a, h.r.z) : lc[L].a;              // 網目の濃さの上限（4 方向レインボー）
     float sk = selfK(b, h), ak = arrowK(b, h); la *= 1.0 + 1.3 * sk + 0.8 * ak; col = col * (1.0 + 0.4 * sk) * max(headK(b, h), 0.7 + 0.3 * ak) + float3(1.0, 0.78, 0.35) * 0.18 * ak;   // 自分の近くの網目：少し強く（離れるほど元に）。遠くはヘッドライトで暗く
@@ -512,6 +523,21 @@ fragment float4 bgf(QO in [[stage_in]], constant float4& k [[buffer(0)]]) {
     float2 g = floor(in.uv * float2(k.x, 1.0) * 260.0); float r = hh(g);
     if (r > 0.9965) { float2 f = fract(in.uv * float2(k.x, 1.0) * 260.0) - 0.5; c += float3(0.8, 0.85, 1.0) * (r - 0.9965) * 250.0 * exp(-dot(f, f) * 30.0); }
     return float4(c, 1.0);
+}
+// 4D の地上の空と地面：k.x 強さ（地上へ入った割合）・k.y 宇宙の背景あり（1：星が見えるよう空を薄く）。
+//   hy[64]：画面の横 64 等分ごとの地平線の高さ（uv の y、0 が上）。上は空（地平線ぎわが明るい薄明かり）、下は地面の空気（遠い地平線ほど明るく、足もとは暗い）
+fragment float4 gskyf(QO in [[stage_in]], constant float4& k [[buffer(0)]], constant float* hy [[buffer(1)]]) {
+    float x = clamp(in.uv.x, 0.0, 1.0) * 63.0; int i0 = int(floor(x)), i1 = min(63, i0 + 1);
+    float yh = mix(hy[i0], hy[i1], x - float(i0)), t = yh - in.uv.y;   // t > 0：空（地平線からの高さ）
+    float3 c; float a;
+    if (t >= 0.0) {
+        c = mix(float3(0.16, 0.26, 0.50), float3(0.010, 0.018, 0.050), smoothstep(0.0, 0.55, t)) + float3(0.55, 0.70, 1.0) * 0.30 * exp(-t * 70.0);
+        a = mix(0.95, 0.55, k.y) * (0.35 + 0.65 * exp(-t * 4.0));
+    } else {
+        c = mix(float3(0.11, 0.18, 0.34), float3(0.006, 0.010, 0.026), smoothstep(0.0, 0.5, -t)) + float3(0.55, 0.70, 1.0) * 0.22 * exp(t * 90.0);
+        a = 0.95;
+    }
+    return float4(c, a * k.x);
 }
 // 作っておいた背景の絵を、そのまま貼る
 fragment float4 cpf(QO in [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge); return t.sample(s, in.uv); }

@@ -66,6 +66,7 @@ extension HyperLabRenderer {
     /// 投影（回転）の左の矢印の向き（k：0 x・1 y・2 z(w)）。z の目で、z に化けた軸と z(w) を、輪の束と同じだけ傾ける
     func leftAxisDir(_ k: Int) -> SIMD3<Double> {
         var d = SIMD3<Double>(0, 0, 0); d[k] = 1
+        if st.lzw == 8 && side == .left { return outK * d }               // 輪郭：外側を円にのばした分、軸も一緒に（極が軸の先からずれないよう）
         let t = k == 2 ? zwWArrowT : zwArrowT                            // z(w) は輪の束の軸と同じ傾き（90° をこえた時に、戻って反対を向かないように）
         guard (st.lzw == 4 || st.lzw == 6) && abs(t) > 1e-6 else { return d }
         let c = cos(t), s = sin(t)
