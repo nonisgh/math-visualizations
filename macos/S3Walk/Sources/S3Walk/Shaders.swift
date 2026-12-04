@@ -41,6 +41,8 @@ struct Uni {
     float4 BR, BU, BF;                       // 体の向き（進む向きの枠）：自分の模型はこの向きで立つ（前を見ると光が 1 周して自分の背中、振り返ると顔）
     float4 G0, G1, G2;                       // 世界の xyz → 球層の網目の枠（行ごと。網目の傾き・自転。ウェブ版の uGridM）
     float4 DR, DU, DF;                       // デモの模型の向き（置いた時の体の向き）
+    float4 WN, WS, WE0, WE1, WE2;            // 地面と物体のある世界（テスト）：地面（大球面）の上向き WN・太陽の向き WS・地面の上の座標の枠 WE0〜2
+    int world, wn, wh, wpad1;                // world：地面と物体を出す、wn：物体（玉）の数、wh：地面の穴の数（玉のあとに 中心・半径）
     //   tube：管の太さ（角度）、pixAng：1 画素の角度、lineW：網目の線の太さ（画素。0 でウェブ版と同じ角度の太さ）、solidWire：立体の殻の網目の濃さ（ウェブ版は 0.35）
 };
 struct Mk { float4 c; float4 col; float4 info; };   // c：中心（S³ の点）、col.xyz：色、col.w：半径（角度）、info.x：絵の表のます目（−1 で絵なし）
@@ -136,6 +138,7 @@ struct Layers {
     float lt[10];                                        // 軽い線：5 枚の殻 × 2 回
     float k0, dlt;                                       // 軽い線：いちばん内側の殻の番号と、殻の間隔
     float tt; float3 tc; float ta;                       // 管：当たる道のり・色・不透明度（少しずつ進めて探すので、その場で色も決める）
+    float wt; float3 wcl; float wa;                      // 地面と物体の世界：いちばん手前の当たり・色・不透明度（その場で色も決める）
 };
 // 手前から 4 つまでの当たりを並べて入れる（添字を決まった数にして、レジスタに乗るように）
 inline void ins4(float t, int i, thread Layers& L) {
@@ -457,6 +460,80 @@ bool modelHit(float4 p0, float4 v, float tIn, float tOut, float4 c, float r, int
 // (last, lastId) より奥で、いちばん手前の層（kind：1 目印・2 赤道の膜・3 軽い線、idx：その中の番号、id：通し番号 0〜15）。
 //   同じ道のりの層（赤道の膜と、赤道の軽い線は w ＝ 0 で同じ所）は、通し番号の順に両方重ねる
 //   （ウェブ版は「t が前より大きい」だけで選ぶので、t がちょうど同じだと片方が抜ける。抜けるかどうかは丸めしだい）
+// ---- 地面と物体のある世界（テスト）----
+//   地面：S³ の「平らな面」＝大球面（WN に直角な点の集まり）。光の道 cos t·p₀ + sin t·v は、どの大円も地面と 2 回（π ごと）交わるので、
+//   上を見ても、まっすぐ進んだ光はいつか地面に当たる（空も、遠くの地面）。物体：地面に乗った玉（中心と半径。wo[2i]・wo[2i+1]）
+inline float worldBall(float4 p0, float4 v, float4 c, float r) {
+    float cr = cos(r), A = dot(p0, c), B = dot(v, c), am = sqrt(A * A + B * B);
+    if (am < cr) return 1e9;
+    float t = gmod(atan2(B, A) - acos(clamp(cr / am, -1.0, 1.0)), 2.0 * PI);
+    return t > 1e-4 ? t : 1e9;
+}
+void worldHit(float4 p0, float4 v, thread Layers& L, constant Uni& u, constant float4* wo, texture3d<float> nz) {
+    L.wt = 1e9; L.wa = 0.0; L.wcl = float3(0.0);
+    if (u.world == 0) return;
+    float4 N = u.WN;
+    float best = u.maxD; int hk = -1, hi = -1; float holeD = 9.0;
+    float a = dot(p0, N), b = dot(v, N);
+    if (a * a + b * b > 1e-12) {
+        // 地面と交わるのは π ごと。穴の中なら通りぬけて、次（地面の反対の側）へ
+        float t0 = gmod(atan2(b, a) + PI * 0.5, PI); if (t0 < 1e-4) t0 += PI;
+        for (int k = 0; k < 3; k++) {
+            float t = t0 + float(k) * PI; if (t >= best) break;
+            float4 q = cos(t) * p0 + sin(t) * v; float hd = 9.0;
+            for (int j = 0; j < u.wh; j++) hd = min(hd, acos(clamp(dot(q, wo[2 * u.wn + 2 * j]), -1.0, 1.0)) - wo[2 * u.wn + 2 * j + 1].x);
+            if (hd < 0.0) continue;
+            best = t; hk = 0; holeD = hd; break;
+        }
+    }
+    for (int i = 0; i < u.wn; i++) { float t = worldBall(p0, v, wo[2 * i], wo[2 * i + 1].w); if (t < best) { best = t; hk = 1; hi = i; } }
+    if (hk < 0) return;
+    float t = best; float4 q = cos(t) * p0 + sin(t) * v, vt = -sin(t) * p0 + cos(t) * v;
+    float4 Sun = u.WS, SunU = u.WS - 2.0 * N * dot(u.WS, N);           // 表の太陽と、裏の世界の太陽（地面で鏡に映した向き）
+    float3 col;
+    if (hk == 0) {
+        bool top = dot(vt, N) < 0.0;                                    // 上（表）から当たった。下から当たったら裏の世界
+        float4 S = normalize((top ? Sun : SunU) - q * dot(top ? Sun : SunU, q));
+        float3 s3 = normalize(float3(dot(q, u.WE0), dot(q, u.WE1), dot(q, u.WE2)));   // 地面（球面 S²）の上の場所
+        constexpr sampler sm(filter::linear, address::repeat);
+        float4 nn = nz.sample(sm, s3 * 0.9 + (top ? 0.5 : 0.13)), n2 = nz.sample(sm, s3 * 3.1 + (top ? 0.27 : 0.71));
+        float h = nn.r * 0.75 + n2.g * 0.25;                            // 土地の高さのような値（色を決めるだけ）
+        float3 base;
+        if (top) {
+            float3 grass = mix(float3(0.16, 0.42, 0.17), float3(0.38, 0.62, 0.22), n2.r);
+            base = h < 0.44 ? mix(float3(0.05, 0.18, 0.42), float3(0.12, 0.36, 0.6), ss(0.3, 0.44, h))   // 水
+                 : h < 0.47 ? float3(0.82, 0.74, 0.5)                                                       // 砂浜
+                 : h < 0.66 ? grass : mix(float3(0.42, 0.38, 0.34), float3(0.92, 0.94, 0.98), ss(0.72, 0.8, h));   // 岩と雪
+        } else {                                                        // 裏の世界：夕暮れの砂漠・紫の湖・赤い岩
+            base = h < 0.42 ? mix(float3(0.22, 0.08, 0.38), float3(0.45, 0.2, 0.62), ss(0.3, 0.42, h))
+                 : h < 0.6 ? mix(float3(0.86, 0.52, 0.28), float3(0.96, 0.72, 0.42), n2.r)
+                 : mix(float3(0.62, 0.24, 0.16), float3(0.36, 0.12, 0.1), ss(0.6, 0.76, h));
+        }
+        // 10° ごとの道（地面の経線・緯線）：遠近がわかるように。遠いほど・細かすぎるほど薄く
+        float lat = asin(clamp(s3.z, -1.0, 1.0)), lon = atan2(s3.y, s3.x), st = PI / 18.0;
+        float dl = abs(fract(lat / st + 0.5) - 0.5) * st, dn = abs(fract(lon / st + 0.5) - 0.5) * st * cos(lat);
+        float fp = max(abs(sin(t)) * u.pixAng / max(abs(dot(vt, N)), 0.08), 1e-4);
+        float g = (1.0 - ss(0.0015, 0.0015 + fp * 1.5, min(dl, dn))) * ss(st * 0.5, st * 0.05, fp * 6.0);
+        base = mix(base, float3(0.95, 0.9, 0.75), g * 0.55);
+        float4 n = top ? N : -N;
+        float dif = max(0.0, dot(n, S));
+        // 影：太陽へ向かう光の道が玉に当たれば影
+        float sh = 1.0;
+        for (int i = 0; i < u.wn; i++) { if (worldBall(q, S, wo[2 * i], wo[2 * i + 1].w) < 1.2) { sh = 0.45; break; } }
+        col = base * (0.32 + 0.8 * dif * sh);
+        if (holeD < 0.012) col = mix(col, float3(0.45, 0.95, 1.0) * 1.4, ss(0.012, 0.0, holeD));   // 穴のふち：光る輪
+    } else {
+        float4 c = wo[2 * hi]; float3 base = wo[2 * hi + 1].xyz;
+        float4 S = normalize((dot(c, N) < 0.0 ? SunU : Sun) - q * dot(dot(c, N) < 0.0 ? SunU : Sun, q));   // 裏の世界の物体は、裏の太陽で
+        float4 n = normalize(q - c * dot(q, c));
+        float dif = max(0.0, dot(n, S));
+        float4 hh = normalize(S - vt); float sp = pow(max(0.0, dot(n, hh)), 40.0);
+        float rim = pow(1.0 - clamp(-dot(n, vt), 0.0, 1.0), 3.0);
+        col = base * (0.28 + 0.8 * dif) + float3(1.0) * sp * 0.45 + mix(base, float3(1.0), 0.5) * rim * 0.25;
+    }
+    col = mix(col, u.space == 1 ? float3(0.05, 0.06, 0.12) : float3(0.12, 0.26, 0.36), 1.0 - exp(-t * 0.55));   // 遠いほど霞む（空気の遠近）
+    L.wt = t; L.wcl = col; L.wa = 1.0;
+}
 inline bool after(float t, int id, float last, int lastId, int webTies) { return t > last || (webTies == 0 && t == last && id > lastId); }
 inline float nextLayer(thread const Layers& L, float last, int lastId, thread int& kind, thread int& idx, thread int& id, constant Uni& u) {
     float best = 1e9; kind = 0; idx = 0; id = 99;
@@ -472,11 +549,13 @@ inline float nextLayer(thread const Layers& L, float last, int lastId, thread in
         for (int j = 0; j < 10; j++) { float t = L.lt[j]; if (after(t, 6 + j, last, lastId, u.webTies) && t < best) { best = t; kind = 3; idx = j; id = 6 + j; } }
     }
     if (after(L.tt, 16, last, lastId, u.webTies) && L.tt < best) { best = L.tt; kind = 4; idx = 0; id = 16; }
+    if (after(L.wt, 17, last, lastId, u.webTies) && L.wt < best) { best = L.wt; kind = 5; idx = 0; id = 17; }
     return best;
 }
 // 層の色 lc と不透明度 la（ウェブ版で配列に入れていた値と同じ）
 // 極の惑星は自分で光る目印なので、宇宙の大きさでもや・透けを濃くしない（遠くからでも向かう先が見える）
 inline float layerFogScale(int kind, int idx, thread const Layers& L, constant Mk* mk, constant Uni& u) {
+    if (kind == 5) return 0.0;                                           // 地面と物体：透けない（遠さは worldHit で霞の色に）
     if (kind != 1) return 1.0;
     int i = idx == 0 ? L.mi0 : idx == 1 ? L.mi1 : idx == 2 ? L.mi2 : L.mi3;
     return mk[i].info.y > 0.5 || mk[i].info.y < -0.5 || mk[i].info.w > 1.5 ? 1.0 / u.uni : 1.0;   // 惑星・宇宙と一緒に大きい目印（info.y ＝ −1）・ついてくる仲間・デモの模型は、宇宙の大きさでもやを濃くしない
@@ -484,6 +563,7 @@ inline float layerFogScale(int kind, int idx, thread const Layers& L, constant M
 void shadeLayer(int kind, int idx, float t, float4 p0, float4 v, thread const Layers& L, constant Mk* mk, constant Uni& u, thread float3& lc, thread float& la, thread float3& em, texture2d<float> atlas) {
     em = float3(0.0);
     if (kind == 4) { lc = L.tc; la = L.ta; return; }
+    if (kind == 5) { lc = L.wcl; la = L.wa; return; }
     float4 q = cos(t) * p0 + sin(t) * v;
     if (kind == 1) {
         int i = idx == 0 ? L.mi0 : idx == 1 ? L.mi1 : idx == 2 ? L.mi2 : L.mi3;
@@ -721,8 +801,10 @@ inline void nebSeg(float t0, float t1, float4 p0, float4 v, thread const NebRay&
 // 画素ごとの小さなずらし（でたらめ。規則のあるずらしだと斜めの縞が見える）
 inline float ign(float2 p) { return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
 
+// 地平球（u.xpad2 ＞ 0）：自分から π/2 より先を隠す。ふちの手前 0.2 で薄くして、遠くからじわっと現れる
+inline float hzE(float t, constant Uni& u) { return u.xpad2 > 0.0 ? 1.0 - smoothstep(u.xpad2 - 0.2, u.xpad2, t) : 1.0; }
 // 景色の 1 画素。split：星雲の光を nacc に分けて、景色の色からは除く（映画の光の時。星雲だけあとでなめらかにする）
-inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant float4* sh, constant float4* uN, constant float4* nb, texture2d<float> atlas, texture3d<float> nz, thread float3& nacc, bool split) {
+inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant float4* sh, constant float4* uN, constant float4* nb, constant float4* wo, texture2d<float> atlas, texture3d<float> nz, thread float3& nacc, bool split) {
     float2 uv = in.pos.xy / u.res * 2.0 - 1.0; uv.y = -uv.y;          // Metal の画素は上から下へ
     float asp = u.res.x / u.res.y;
     float3 dir;
@@ -744,6 +826,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
     L.k0 = 0.0; L.dlt = 1.0;
     L.tt = 1e9; L.tc = float3(0.0); L.ta = 0.0;
     if ((u.pic == 0 || u.picLine > 0.0) && (u.circ == 1 || u.room == 1)) tubes(p0, v, L, u, uN);
+    worldHit(p0, v, L, u, wo, nz);                                      // 地面と物体の世界（テスト）
     // 光の道を φ だけ回した組 E1・E2：p(t) = cos(t−φ)·E1 + sin(t−φ)·E2、w(t) = amp·cos(t−φ)。
     //   w ＝ wc の殻との当たりでは cos(t−φ) ＝ wc／amp、sin(t−φ) ＝ ±√(1 − (wc／amp)²) なので、cos t・sin t が要らない
     float Aw = p0.w, Bw = v.w; float amp = sqrt(Aw * Aw + Bw * Bw); float phiW = atan2(Bw, Aw);
@@ -815,7 +898,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
             while (nt <= t) {                                               // この殻より手前の層を先に
                 NEBSEG(tN, nt, p0, v, nr, jit, nb, nz, u, col, T, nacc, nebW); tN = max(tN, nt);
                 float3 lc, le; float la; shadeLayer(kind, idx, nt, p0, v, L, mk, u, lc, la, le, atlas);
-                float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0);
+                float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), hE = hzE(nt, u), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0) * hE; le *= hE;
                 col += T * (aL * mix(lc, hz, u.space == 1 ? 0.0 : 1.0 - fgL) + le * fgL * exp(-nt * u.fade * fs)); T *= (1.0 - aL);
                 nt = nextLayer(L, nt, lid, kind, idx, lid, u);
                 if (T < 0.003) { done = true; break; }
@@ -824,7 +907,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
             NEBSEG(tN, t, p0, v, nr, jit, nb, nz, u, col, T, nacc, nebW); tN = max(tN, t);
             if (T < 0.003) { done = true; break; }
             float fadeR = clamp(1.0 - t / u.shellRange, 0.0, 1.0); fadeR *= fadeR * (3.0 - 2.0 * fadeR);   // 遠い殻ほど薄く、見える距離で 0
-            fadeR *= ss(0.004, 0.04, t);                                    // ちょうど殻の上にいる時は消す
+            fadeR *= ss(0.004, 0.04, t) * hzE(t, u);                                    // ちょうど殻の上にいる時は消す
             if (T * fadeR < 0.003) { if (t > 0.05) break; continue; }      // 目に見えないほど薄い殻は計算しない。遠いほど薄くなるだけなので、この先も全部見えない（打ち切る）
             // もやで見えなくなった殻：目印の線（もやで消さない線）が無ければ、この先の殻も全部見えない（打ち切る）。宇宙の時は透けて消え、深海の時はもやの色と同じになる
             if (u.wireFloor * clamp(log10(max(u.uni, 1.0)), 0.0, 1.0) <= 0.0 && T * fadeR * exp(-t * u.fog) < 0.004) break;
@@ -864,7 +947,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
                 while (nt <= t) {                                           // この殻より手前の層を先に
                     NEBSEG(tN, nt, p0, v, nr, jit, nb, nz, u, col, T, nacc, nebW); tN = max(tN, nt);
                     float3 lc, le; float la; shadeLayer(kind, idx, nt, p0, v, L, mk, u, lc, la, le, atlas);
-                    float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0);
+                    float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), hE = hzE(nt, u), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0) * hE; le *= hE;
                     col += T * (aL * mix(lc, hz, u.space == 1 ? 0.0 : 1.0 - fgL) + le * fgL * exp(-nt * u.fade * fs)); T *= (1.0 - aL);
                     nt = nextLayer(L, nt, lid, kind, idx, lid, u);
                     if (T < 0.003) { done = true; break; }
@@ -873,7 +956,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
                 NEBSEG(tN, t, p0, v, nr, jit, nb, nz, u, col, T, nacc, nebW); tN = max(tN, t);
                 if (T < 0.003) { done = true; break; }
                 float fadeR = clamp(1.0 - t / u.shellRange, 0.0, 1.0); fadeR *= fadeR * (3.0 - 2.0 * fadeR);   // 遠い殻ほど薄く、見える距離で 0
-                fadeR *= ss(0.004, 0.04, t);                                // ちょうど殻の上にいる時は消す
+                fadeR *= ss(0.004, 0.04, t) * hzE(t, u);                                // ちょうど殻の上にいる時は消す
                 if (T * fadeR < 0.003) continue;                            // 目に見えないほど薄い殻（1/255 未満）は、色を計算しない
                 float cs = wc * ia, sn = sqrt(max(0.0, 1.0 - cs * cs)); if (!dec) sn = -sn;
                 float4 q = cs * E1 + sn * E2, vt = -sn * E1 + cs * E2;
@@ -887,7 +970,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
     while (!done && nt < 1e8) {                                             // 残りの層
         NEBSEG(tN, min(nt, u.maxD), p0, v, nr, jit, nb, nz, u, col, T, nacc, nebW); tN = max(tN, min(nt, u.maxD));
         float3 lc, le; float la; shadeLayer(kind, idx, nt, p0, v, L, mk, u, lc, la, le, atlas);
-        float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0);
+        float fs = layerFogScale(kind, idx, L, mk, u), fgL = exp(-nt * u.fog * fs), hE = hzE(nt, u), aL = la * exp(-nt * u.fade * fs) * (u.space == 1 ? fgL : 1.0) * hE; le *= hE;
         col += T * (aL * mix(lc, hz, u.space == 1 ? 0.0 : 1.0 - fgL) + le * fgL * exp(-nt * u.fade * fs)); T *= (1.0 - aL);
         nt = nextLayer(L, nt, lid, kind, idx, lid, u);
         if (T < 0.003) break;
@@ -904,12 +987,12 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
     float3 cOut = split ? col - nacc : col;
     return float4(pow(max(cOut, 0.0), float3(0.9)), u.space == 1 ? T : 1.0);
 }
-fragment float4 fmain(VOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Mk* mk [[buffer(1)]], constant float4* sh [[buffer(2)]], constant float4* uN [[buffer(3)]], constant float4* nb [[buffer(4)]], texture2d<float> atlas [[texture(0)]], texture3d<float> nz [[texture(1)]]) {
-    float3 na = float3(0.0); return sceneMain(in, u, mk, sh, uN, nb, atlas, nz, na, false);
+fragment float4 fmain(VOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Mk* mk [[buffer(1)]], constant float4* sh [[buffer(2)]], constant float4* uN [[buffer(3)]], constant float4* nb [[buffer(4)]], constant float4* wo [[buffer(5)]], texture2d<float> atlas [[texture(0)]], texture3d<float> nz [[texture(1)]]) {
+    float3 na = float3(0.0); return sceneMain(in, u, mk, sh, uN, nb, wo, atlas, nz, na, false);
 }
 struct SceneMRT { float4 c [[color(0)]]; float4 n [[color(1)]]; };
-fragment SceneMRT fmainMRT(VOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Mk* mk [[buffer(1)]], constant float4* sh [[buffer(2)]], constant float4* uN [[buffer(3)]], constant float4* nb [[buffer(4)]], texture2d<float> atlas [[texture(0)]], texture3d<float> nz [[texture(1)]]) {
-    float3 na = float3(0.0); SceneMRT o; o.c = sceneMain(in, u, mk, sh, uN, nb, atlas, nz, na, true); o.n = float4(max(na, 0.0), 1.0); return o;
+fragment SceneMRT fmainMRT(VOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Mk* mk [[buffer(1)]], constant float4* sh [[buffer(2)]], constant float4* uN [[buffer(3)]], constant float4* nb [[buffer(4)]], constant float4* wo [[buffer(5)]], texture2d<float> atlas [[texture(0)]], texture3d<float> nz [[texture(1)]]) {
+    float3 na = float3(0.0); SceneMRT o; o.c = sceneMain(in, u, mk, sh, uN, nb, wo, atlas, nz, na, true); o.n = float4(max(na, 0.0), 1.0); return o;
 }
 
 // ---- 星（宇宙の時）：S³ の決まった点。自分から見える向きは 2 つ（近回り d と、反対向きの遠回り 2π − d）----

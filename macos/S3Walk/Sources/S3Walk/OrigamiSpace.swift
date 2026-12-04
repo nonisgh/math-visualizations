@@ -277,6 +277,8 @@ extension OrigamiRenderer {
             cb.commit(); cb.waitUntilCompleted()
         }
         let scenes: [(String, (OrigamiState) -> Void)] = [
+            ("0_初め（ウェブ版と同じ正面・宇宙は切）", { $0.spaceMode = 2; $0.xz = 0; $0.yz = 0 }),
+            ("0b_初め・展開図", { $0.spaceMode = 2; $0.xz = 0; $0.yz = 0; $0.progress = 0 }),
             ("1_展開図", { $0.progress = 0 }),
             ("2_組み立て0.45", { $0.progress = 0.45 }),
             ("3_組み立て0.75", { $0.progress = 0.75 }),

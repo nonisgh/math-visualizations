@@ -8,12 +8,12 @@ struct HLVert { var p: SIMD4<Float>; var n: SIMD4<Float>; var c: SIMD4<Float> }
 /// 描く時の定数：key・rim は照り返しライトの向き（カメラについて回る）、camR・camU はカメラの右・上（グレアの帯）、g は（光沢・グレア・光を当てる・未使用）
 /// 右の殻の毎コマの定数（シェーダーの HR）
 struct HLRight { var m4 = matrix_identity_float4x4; var q = SIMD4<Float>(1, 1, 3.8, 1.55); var r = SIMD4<Float>(1.35, 48, 0, 0); var d = SIMD4<Float>(0.6, 0, 0, 0); var e = SIMD4<Float>(0, 0, 0, 0); var s = SIMD4<Float>(0, 0, 0, 0); var t = SIMD4<Float>(0, 0, 0, 0); var f = SIMD4<Float>(0, 0, 0, 0)
-    var a0 = SIMD4<Float>(0, 0, 0, 0), a1 = SIMD4<Float>(0, 0, 0, 0), a2 = SIMD4<Float>(0, 0, 0, 0), a3 = SIMD4<Float>(0, 0, 0, 0), n = SIMD4<Float>(0, 0, 0, 0), v = SIMD4<Float>(0, 0, 0, 0), ey = SIMD4<Float>(0, 0, 1, 0), fd = SIMD4<Float>(0, 0, 0, 0), ms = SIMD4<Float>(1, 0, 0, 0), cz = SIMD4<Float>(0, 0, 0, 0) }   // a0〜a3：予定の道の矢印の明かり（S³ の点。強さは t.w）   // f：進む向き（S³ の接する向き。ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くを濃くする強さ（下の HR と同じ）
+    var a0 = SIMD4<Float>(0, 0, 0, 0), a1 = SIMD4<Float>(0, 0, 0, 0), a2 = SIMD4<Float>(0, 0, 0, 0), a3 = SIMD4<Float>(0, 0, 0, 0), n = SIMD4<Float>(0, 0, 0, 0), v = SIMD4<Float>(0, 0, 0, 0), ey = SIMD4<Float>(0, 0, 1, 0), fd = SIMD4<Float>(0, 0, 0, 0), ms = SIMD4<Float>(1, 0, 0, 0), cz = SIMD4<Float>(0, 0, 0, 0), bc = SIMD4<Float>(0, 0, 0, 0), hp = SIMD4<Float>(0, 0, 0, 1), gf = SIMD4<Float>(0, 0, 0, 0), tr = SIMD4<Float>(0, 0, 0, 0) }   // bc.x：地平球の強さ、bc.y：4D の地上（1）、bc.z：その目の高さ（半径の倍）、hp：自分のいる所（S³ の点）、gf：4D の目の見る向き、tr：4D の目へ動かす分（回したあとに足す）   // a0〜a3：予定の道の矢印の明かり（S³ の点。強さは t.w）   // f：進む向き（S³ の接する向き。ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くを濃くする強さ（下の HR と同じ）
 /// 名前の札の頂点（位置・文字の絵の座標）
 struct HLLabelVert { var p: SIMD4<Float>; var uv: SIMD4<Float> }
 struct HLCometVert { var p: SIMD4<Float>; var q: SIMD4<Float>; var c = SIMD4<Float>(1, 1, 1, 1) }
 /// 左の輪 1 本（シェーダーの RI）
-struct HLRing { var a: SIMD4<Float>; var c: SIMD4<Float> }
+struct HLRing { var a: SIMD4<Float>; var c: SIMD4<Float>; var b = SIMD4<Float>(0, 0, 0, 0); var d = SIMD4<Float>(0, 0, 0, 0) }   // d：だ円の 2 本目の半径の向き・管の太さ（4 軸（斜め））   // b.xyz：傾けたあとに足す中心のずれ（投影（回転）のつぶす戻り）
 struct HLUni {
     var mvp = matrix_identity_float4x4; var model = matrix_identity_float4x4
     var eye = SIMD4<Float>(0, 0, 5, 1), key = SIMD4<Float>(0, 0, 1, 0), rim = SIMD4<Float>(0, 0, -1, 0)
@@ -65,20 +65,42 @@ vertex O hlv(uint vid [[vertex_id]], constant V* vs [[buffer(0)]], constant U& u
 }
 float4 lightHL(float3 nIn, float3 wp, float4 c, float roughAdd, constant U& u);
 // 左の輪（細い管）：1 本の型（cos u, sin u, cos v, sin v）を、輪ごとの半径 ρ・高さ h・管の太さで GPU が組み立てる（Z-W を動かしても CPU で作り直さない）
-struct RI { float4 a; float4 c; };                            // a：ρ・h・管の太さ、c：色
+struct RI { float4 a; float4 c; float4 b; float4 d; };                            // a：ρ・h・管の太さ、c：色
 vertex O ringv(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* m [[buffer(0)]], constant U& u [[buffer(1)]], const device RI* ri [[buffer(2)]]) {
     float4 q = m[vid]; RI r = ri[iid];
     float3 n = float3(q.z * q.x, q.z * q.y, q.w), p = float3(r.a.x * q.x, r.a.x * q.y, r.a.y) + n * r.a.z;
-    if (r.a.w > 2.5) {                                                   // 経度（β）：z の両極を通る大きな輪。xy の輪を立てて（xz へ）、z のまわりに回す。a.w − 3 ＝ 4 × 軸（0 z・1 x・2 y）＋ 回す角
+    if (r.a.w < -50.0) {                                                 // 4 軸（斜め）：だ円の太い管。中心 b.xyz、半径の向き a.xyz・d.xyz、管の太さ d.w
+        float3 e1 = r.a.xyz, e2 = r.d.xyz, t = -e1 * q.y + e2 * q.x, pn = cross(e1, e2);
+        if (length(pn) < 1e-6) { pn = cross(t, float3(0.0, 0.0, 1.0)); if (length(pn) < 1e-6) pn = cross(t, float3(1.0, 0.0, 0.0)); }   // 真横から見て線になる時
+        pn = normalize(pn); float3 m = normalize(cross(t, pn) + 1e-9);
+        if (dot(m, e1 * q.x + e2 * q.y) < 0.0) m = -m;                  // 外向き
+        n = q.z * m + q.w * pn; p = e1 * q.x + e2 * q.y + n * r.d.w;
+    } else if (r.a.w < -10.5) {                                          // 投影（回転）で x を z に化けさせた時：輪の束ごと y 軸のまわりに傾ける（t ＝ −11 − a.w）
+        float t = -11.0 - r.a.w, ct = cos(t), st = sin(t);
+        p = float3(ct * p.x + st * p.z, p.y, -st * p.x + ct * p.z); n = float3(ct * n.x + st * n.z, n.y, -st * n.x + ct * n.z);
+    } else if (r.a.w < -0.5) {                                           // 投影（回転）：輪の束ごと x 軸のまわりに傾ける（t ＝ −1 − a.w ＝ Z-W の角。見えない z は y の向きを借りる）
+        float t = -1.0 - r.a.w, ct = cos(t), st = sin(t);
+        p = float3(p.x, ct * p.y - st * p.z, st * p.y + ct * p.z); n = float3(n.x, ct * n.y - st * n.z, st * n.y + ct * n.z);
+        if (r.d.x != 0.0) {                                              // z を y の所ではなく、右の z に合わせた向きに出す時：z(w) のまわりに d.x だけ回す（輪は z(w) のまわりで丸いので、傾きの向きだけが変わる）
+            float cp = cos(r.d.x), sp = sin(r.d.x);
+            p = float3(cp * p.x - sp * p.y, sp * p.x + cp * p.y, p.z); n = float3(cp * n.x - sp * n.y, sp * n.x + cp * n.y, n.z);
+        }
+    } else if (r.a.w > 2.5) {                                            // 経度（β）：z の両極を通る大きな輪。xy の輪を立てて（xz へ）、z のまわりに回す。a.w − 3 ＝ 4 × 軸（0 z・1 x・2 y）＋ 回す角
         float t = r.a.w - 3.0, ax = floor(t / 4.0), ph = t - 4.0 * ax, cp = cos(ph), sp = sin(ph); float3 p1 = float3(p.x, -p.z, p.y), n1 = float3(n.x, -n.z, n.y);
         p = float3(cp * p1.x - sp * p1.y, sp * p1.x + cp * p1.y, p1.z); n = float3(cp * n1.x - sp * n1.y, sp * n1.x + cp * n1.y, n1.z);
         if (ax > 1.5) { p = p.xzy; n = n.xzy; } else if (ax > 0.5) { p = p.zxy; n = n.zxy; }   // 殻の輪と同じ入れかえ：y・x の両極を通る輪
     } else if (r.a.w > 1.5) { p = p.xzy; n = n.xzy; } else if (r.a.w > 0.5) { p = p.zxy; n = n.zxy; }   // 4 方向・軸の色：y・x の軸のまわりの輪
-    O o; o.hole = 0.0; float4 w = u.model * float4(p, 1.0); o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(n, 0.0)).xyz; o.c = r.c; o.ph = 0.0; return o;
+    p += r.b.xyz;                                                        // 中心のずれ（ふだんは 0）
+    O o; o.hole = 0.0; float4 w = u.model * float4(p, 1.0); o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(n, 0.0)).xyz; o.c = r.c; o.ph = 0.0;
+    if (r.b.w > 0.5) {                                                   // 両方（新）の遠近：カメラの向きで奥の側ほど暗く（b.w ＝ 球の半径）
+        float k = clamp(dot(w.xyz, normalize(u.eye.xyz)) / r.b.w, -1.0, 1.0);
+        o.c.rgb *= mix(0.2, 1.0, 0.5 + 0.5 * k);
+    }
+    return o;
 }
 // 右の殻（GPU で 4D の回転・遠近）：元の点（層ごとに緯度 × 経度の 4D の点）は 1 度だけ送り、回す行列だけを毎コマ渡す。
 //   法線はとなりの点を同じように写して求める。4D の裏側（4D の視点から見て奥の半分）は暗く・くすませる（ウェブ版の「裏側を暗く」）
-struct HR { float4x4 m4; float4 q; float4 r; float4 d; float4 e; float4 s; float4 t; float4 f; float4 a0; float4 a1; float4 a2; float4 a3; float4 n; float4 v; float4 ey; float4 fd; float4 ms; float4 cz; };   // v：地図の殻の立体感（x 強さ・yzw 光の向き）、ey：xyz は地図ではカメラの向き・ダイブではカメラの場所、w は升の大きさ。fd：遠くの線と殻を消す（x 強さ・y 始まり・z 終わりの距離）   // a0〜a3：矢印の明かり   // f：進む向き（ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くの殻・網目を濃くする強さ（selfK）
+struct HR { float4x4 m4; float4 q; float4 r; float4 d; float4 e; float4 s; float4 t; float4 f; float4 a0; float4 a1; float4 a2; float4 a3; float4 n; float4 v; float4 ey; float4 fd; float4 ms; float4 cz; float4 bc; float4 hp; float4 gf; float4 tr; };   // v：地図の殻の立体感（x 強さ・yzw 光の向き）、ey：xyz は地図ではカメラの向き・ダイブではカメラの場所、w は升の大きさ。fd：遠くの線と殻を消す（x 強さ・y 始まり・z 終わりの距離）   // a0〜a3：矢印の明かり   // f：進む向き（ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くの殻・網目を濃くする強さ（selfK）
 // 自分のいる所の近さ（0〜1）：S³ の上の角度で 0.15 以内は 1、0.6 で 0 へ（殻が自分のそばを通り過ぎる時に浮かぶ）
 // ヘッドライト（h.t.y）：自分のいる所から S³ の上で遠いほど暗く（0.35 で 1、1.6 で 0.4 倍）。ダイブの景色の時だけ
 inline float headK(float4 b, constant HR& h) {
@@ -106,7 +128,17 @@ inline float ballK(float4 b, constant HR& h) { if (h.e.w <= 0.0) return 1.0; ret
 inline float coreK(float4 b, constant HR& h) { return h.fd.x > 0.0 || h.fd.y <= 0.0 ? 1.0 : 1.0 - h.fd.y * 0.94 * smoothstep(0.78, 0.92, abs(b.w) / h.r.x); }
 // 赤玉・紫玉のまわりの殻：遠くても消さない（暗くすると、黒い穴に見える）
 inline float poleKeep(float4 b, constant HR& h) { return smoothstep(0.62, 0.86, abs(b.w) / h.r.x); }
-inline float3 hproj(float4 b, constant HR& h) { float4 v = h.m4 * (b * (1.0 - h.ms.w)); return v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w); }   // ms.w：超球の内側の殻（半径を 1 − ms.w 倍）
+// 地平球（h.bc.x）：ダイブの間、自分のいる所（h.hp）から 90° より先を隠す（78°〜90° でなめらかに薄く）
+inline float hzA(float4 b, constant HR& h) {
+    if (h.bc.x <= 0.0 && h.bc.y <= 0.0) return 1.0;
+    float l = length(b); if (l < 1e-6) return 1.0;
+    float4 p = b / l; float c = dot(p, h.hp), a = 1.0;
+    if (h.bc.x > 0.0) a *= 1.0 - h.bc.x * (1.0 - smoothstep(0.0, 0.2, c));
+    // 4D の地上：目（自分のいる所の bc.z 倍の所）から見て、惑星の中身の向こう（地平線の先：cos ＜ 1／bc.z）は見えない。目の前の 70° より外も描かない
+    if (h.bc.y > 0.0) { float4 q = p - h.hp * h.bc.z; float fr = dot(q, h.gf) / max(1e-5, length(q)); a *= 1.0 - h.bc.y * (1.0 - smoothstep(1.0 / h.bc.z - 0.003, 1.0 / h.bc.z + 0.003, c) * smoothstep(0.25, 0.4, fr)); }   // bc.y：地上へ入った割合
+    return a;
+}
+inline float3 hproj(float4 b, constant HR& h) { float4 v = h.m4 * (b * (1.0 - h.ms.w)) + h.tr; return v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w); }   // ms.w：超球の内側の殻（半径を 1 − ms.w 倍）
 // 内核の演出（h.cz：x 強さ 0〜1・y 時刻・z 脈の速さ（回／秒）・w ゆらぎの大きさ）：R が小さい殻ほど、焼けた鉄の色・かげろうのようにゆらぐ網目・脈打つ明るさ
 inline float chaosN(float4 b, constant HR& h) { float t = h.cz.y; return sin(dot(b.xyz, float3(7.1, 5.3, 6.7)) * 2.6 + t * 5.5) * sin(dot(b.yzw, float3(4.3, 6.1, 5.2)) * 2.2 - t * 3.7); }
 inline float3 hprojC(float4 b, constant HR& h) { float3 P = hproj(b, h); return h.cz.w > 0.0 ? P * (1.0 + h.cz.w * chaosN(b, h)) : P; }
@@ -130,11 +162,11 @@ inline bool cellIn(const device float4* base, uint o0, uint ci, uint cj, uint S,
 }
 vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]], const device float4* lc [[buffer(3)]]) {
     uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, L = vid / per, k = vid % per, i = k / M1, j = k % M1, o0 = L * per;
-    float4 b = base[vid], v = h.m4 * b; float3 P = hprojC(b, h);
+    float4 b = base[vid], v = h.m4 * b + h.tr; float3 P = hprojC(b, h);
     float3 a = hproj(base[o0 + min(M, i + 1) * M1 + j], h) - hproj(base[o0 + (i > 0 ? i - 1 : 0) * M1 + j], h);
     float3 c = hproj(base[o0 + i * M1 + (j + 1) % M1], h) - hproj(base[o0 + i * M1 + (j + M - 1) % M], h);
     float3 n = cross(a, c); if (length(n) < 1e-7) n = P;
-    float R = h.r.x, face = (v.w - R * R / h.q.z) / R, bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));
+    float R = h.r.x, face = mix((v.w - R * R / h.q.z) / R, 1.0, h.bc.y), bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));   // 4D の地上は、見えない所を消すので暗くしない
     float3 col = chaosCol(lc[L].rgb * h.q.x, h); float gray = dot(col, float3(0.299, 0.587, 0.114));
     O o; o.pos = u.mvp * float4(P, 1.0); o.wp = P; o.n = n; float hz = h.e.x * pow(dep4(v.w, h), 1.3);                          // 4D のかすみ：奥ほど背景の色へ溶けて淡く
     col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85);
@@ -163,7 +195,7 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     // W 消失地図の演出：h.ms.x は殻ごとの濃さ（玉ねぎ）、h.ms.y は升をばらばらに抜く割合（ポリゴン）、h.ms.z は抜き方の種
     if (h.ms.y > 0.0) { uint S = max(1u, M / 10), ci = i - i % S, cj = j - j % S; if (fract(sin(dot(float2(ci, cj) + h.ms.z, float2(12.9898, 78.233))) * 43758.5453) < h.ms.y) o.hole = 1.0; }
     o.c.a *= h.ms.x;
-    o.c.a *= ballK(b, h) * coreK(b, h);                                                           // 反射・斜めの濃さ・ふちも一緒に透かす（どれも不透明さを足すので、いちばんあとで。ふちだけ残らない）
+    o.c.a *= ballK(b, h) * coreK(b, h) * hzA(b, h);                                                           // 反射・斜めの濃さ・ふちも一緒に透かす（どれも不透明さを足すので、いちばんあとで。ふちだけ残らない）
     return o;
 }
 // ---- 太さのある線（ワイヤー）：1 画素の線（.line）は Retina では髪の毛ほど細く、色が薄く見えるので、線分ごとに画面の上で帯に広げる ----
@@ -189,8 +221,8 @@ inline WO wideLine(float4 ca, float4 cb, float4 colA, float4 colB, float3 wa, fl
 // 右の網目：線分 iid の両はしの番号は idx[2 iid]・idx[2 iid ＋ 1]（殻と同じ写し方・色）
 inline void hshade(uint vid, const device float4* base, constant HR& h, const device float4* lc, thread float3& P, thread float4& c, thread float& ph, thread float& bl) {
     uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, L = vid / per, kk = vid % per, j = kk % M1;
-    float4 b = base[vid], v = h.m4 * b; P = hprojC(b, h);
-    float R = h.r.x, face = (v.w - R * R / h.q.z) / R, bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));
+    float4 b = base[vid], v = h.m4 * b + h.tr; P = hprojC(b, h);
+    float R = h.r.x, face = mix((v.w - R * R / h.q.z) / R, 1.0, h.bc.y), bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));   // 4D の地上は、見えない所を消すので暗くしない
     float3 col = lc[L].rgb * h.q.x;
     // 4 方向レインボー：光の線にするので、暗い色（紫・青）は明るさをそろえて光らせる（色合いはそのまま）
     if (h.r.z > 0.0) { float mx = max(max(col.r, col.g), col.b); col = col / max(mx, 0.05) * mix(0.75, mx, 0.4); }
@@ -203,7 +235,7 @@ inline void hshade(uint vid, const device float4* base, constant HR& h, const de
     float sk = selfK(b, h), ak = arrowK(b, h); la *= 1.0 + 1.3 * sk + 0.8 * ak; col = col * (1.0 + 0.4 * sk) * max(headK(b, h), 0.7 + 0.3 * ak) + float3(1.0, 0.78, 0.35) * 0.18 * ak;   // 自分の近くの網目：少し強く（離れるほど元に）。遠くはヘッドライトで暗く
     c = float4((col + (gray - col) * (h.d.y * bk)) * (1.0 - h.d.z * bk), h.q.y * la * (1.0 - 0.5 * hz) / (1.0 + 3.5 * bl) * ballK(base[vid], h)); ph = float(j) / float(M) * 2.0 * M_PI_F;   // 網目の裏側：灰色へ寄せる割合 d.y・暗くする割合 d.z
     if (h.v.x > 0.0) { float near = clamp(dot(P, h.ey.xyz) / (h.r.x * h.q.w), -1.0, 1.0); c.rgb *= mix(1.0, 0.8 + 0.3 * near, h.v.x); c.a *= mix(1.0, 0.7 + 0.45 * near, h.v.x); }   // 地図の網目も、手前ほど明るく・濃く
-    c.a *= h.ms.x;
+    c.a *= h.ms.x * hzA(b, h);
     if (h.fd.x > 0.0) c.a *= 1.0 - h.fd.x * smoothstep(h.fd.y, h.fd.z, distance(P, h.ey.xyz)) * (1.0 - poleKeep(base[vid], h));   // ダイブ画面の網目は近くだけ残す（遠くの線が重なると奥行きがわからなくなる）
 }
 vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]],
@@ -425,8 +457,8 @@ vertex SO stv(uint vid [[vertex_id]], uint iid [[instance_id]], const device Sta
     Star s = st[iid * uint(k.z)];                                       // k：大きさ・左右（0 右・1 左）・間引き・明るさ
     float R = h.r.x; float3 P; float vis = 1.0, sblur = 0.0;
     if (k.y < 0.5) {
-        float4 v = h.m4 * (s.p * R); P = v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w);
-        vis = 0.45 + 0.55 * smoothstep(-0.1, 0.05, (v.w - R * R / h.q.z) / R);
+        float4 v = h.m4 * (s.p * R) + h.tr; P = v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w);
+        vis = mix(0.45 + 0.55 * smoothstep(-0.1, 0.05, (v.w - R * R / h.q.z) / R), 1.0, h.bc.y) * hzA(s.p, h);
         float dp = dep4(v.w, h), bl = h.e.y * pow(dp, 1.5);
         vis *= (1.0 - 0.6 * h.e.x * pow(dp, 1.3)) / (1.0 + 3.0 * bl); sblur = bl;
     } else if (k.y > 1.5) {                                             // 4D で切る：超平面（法線 h.r.w の軸）＝ h.r.z のすぐそばの星だけ（切り口の 3D の中に、遠近なしで。切った軸の所に w を置く）

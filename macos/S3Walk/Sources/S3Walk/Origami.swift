@@ -17,8 +17,8 @@ final class OrigamiState: ObservableObject {
     @Published var ay = 0.0                   // 左 Y-Z ／ 右 Y-W
     @Published var zw = 0.0                   // Z-W
     @Published var xy = 0.0                   // 3D の回転（右の超立方体。左は X-Y だけ＝ウェブ版の標準）
-    @Published var xz = 0.55
-    @Published var yz = -0.4
+    @Published var xz = 0.0                   // 初めは正面（ウェブ版と同じ。全部の角度が 0 ＝「胞から」）
+    @Published var yz = 0.0
     @Published var spinW = false
     @Published var spin3 = false
     @Published var camW = 4.5
@@ -35,12 +35,11 @@ final class OrigamiState: ObservableObject {
     @Published var deep = 0.5                // 奥の胞ほど濃く・深い色に
     @Published var inner = 0.5               // 入れ子の内側の面ほど濃く
     // ---- 宇宙（OrigamiSpace.swift：組み立てるにつれて、箱が宇宙モードの雰囲気に。組み上がった瞬間に光の波）----
-    @Published var spaceMode = 0             // 0 組み立てに合わせる・1 入・2 切
+    @Published var spaceMode = 2             // 0 組み立てに合わせる・1 入・2 切（初めは切＝ウェブ版の見た目）
     @Published var starsPct = 100.0          // 星の数（%）
     @Published var bgSpace = false           // 背景も宇宙に（星空と星雲）。ふだんは紺のまま
     @Published var meshOn = false            // 面の光の網目（ふだんは出さない）
     @Published var gridN = 6.0               // 面の光の網目：1 辺の升の数
-    @Published var paneStill = [false, false] // 左・右の絵が止まっている（ゆっくり描く。軸と札の絵も止める）
     var flashT = 9.0, lastProg = 1.0         // 光の波が出てからの秒・前のコマの組み立て具合（組み上がった瞬間を見つける）
     /// 照り返しライトの時のざらつきの倍率（visual-fx の shineRough：今までの 0.8 倍、広さで −85%〜0.7 まで）
     func roughMul(_ r0: Double) -> Double {
@@ -58,10 +57,11 @@ final class OrigamiState: ObservableObject {
 
     func reset() {
         ax = 0; ay = 0; zw = 0; xy = 0; xz = 0; yz = 0; zoom = [1, 1]
-        xyManualOff = 0; pend = [0, 0, 0, 0, 0]; vel = [0, 0, 0, 0, 0]; updateMats()
+        xyManualOff = 0; pend = [0, 0, 0, 0, 0]; updateMats()
     }
 
-    // ---- 手で回す（ウェブ版 hypercube.html と同じ回し方。ドラッグになめらかについていき、離すと少しすべって止まる）----
+    // ---- 手で回す（ウェブ版 hypercube.html と同じ回し方。ドラッグになめらかについていく）----
+    //   （離すとすべって止まる慣性は、ウェブ版に無いのでやめた）
     //   左の窓のドラッグ：X-W・Y-W（左は X-Z・Y-Z）の角度に足す。Z-W で裏返っている間（cos < 0）は向きを逆に（見た目の前後が逆になるので）
     //   右の窓のドラッグ：つかんだ形を、画面の縦の軸（左右ドラッグ）・横の軸（上下ドラッグ）のまわりに回し、X-Y → X-Z → Y-Z の 3 つの角度に分け直す（ウェブ版の turn3D）。
     //     右へドラッグ＝手前の面が右へ、下へドラッグ＝手前の面が下へ。手で回して生まれた X-Y は左の立方体には伝えない（xyManualOff）。⇧＋横ドラッグ：Z-W
@@ -69,16 +69,16 @@ final class OrigamiState: ObservableObject {
     var rotRev = 0.0                          // 手で回した回数（止まっているかの判定に）
     var dragging = false
     enum DragCh: Int { case l4x, l4y, zw, r3x, r3y }
-    var pend = [0.0, 0, 0, 0, 0], vel = [0.0, 0, 0, 0, 0]   // まだ回していない分・すべる速さ（ラジアン／秒）
+    var pend = [0.0, 0, 0, 0, 0]              // まだ回していない分（なめらかについていく。離したらその場で止まる＝ウェブ版と同じ）
     func drag(_ ch: DragCh, _ d: Double) { pend[ch.rawValue] += d; dragging = true }
     func tickDrag(_ dt: Double) {
         guard dt > 0 else { return }
-        let follow = 1 - exp(-dt * 25), decay = exp(-dt * 2.8)
+        let follow = 1 - exp(-dt * 30)
         for c in 0..<5 {
-            var step = pend[c] * follow; pend[c] -= step
-            if dragging { vel[c] = vel[c] * 0.7 + max(-6, min(6, step / dt)) * 0.3 }
-            else { step += vel[c] * dt; vel[c] *= decay; if abs(vel[c]) < 0.02 { vel[c] = 0 } }
-            if abs(step) > 1e-9 { applyStep(c, step) }
+            var step = pend[c] * follow
+            if abs(pend[c] - step) < 1e-4 { step = pend[c] }                    // 残りがわずかなら最後まで（いつまでも動き続けない）
+            pend[c] -= step
+            if abs(step) > 1e-12 { applyStep(c, step) }
         }
     }
     static func wrapPi(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }
@@ -210,7 +210,7 @@ final class OrigamiState: ObservableObject {
     func toggleFold() { target = progress > 0.5 ? 0 : 1; playing = true }
     func tick(_ dt: Double) {
         if playing {
-            let sp = dt / 2.4, d = target - progress
+            let sp = dt * 0.3, d = target - progress                          // ウェブ版の 1 倍と同じ（1 秒に 0.3 ＝ 約 3.3 秒）
             if abs(d) <= sp { progress = target; playing = false } else { progress += d > 0 ? sp : -sp }
         }
         flashT += dt
@@ -337,7 +337,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         for i in CV.indices { for k in CV[i].indices { CV[i][k] += off[i] } }
         st.labels[di] = CV.map { vs in vs.reduce(SIMD3<Double>(0, 0, 0), +) / Double(vs.count) }   // 番号の札の位置（離したあとの胞の中心）
         // 面の濃さ：展開図ほど濃く（ウェブ版の netOpacity：0.30 → 0.85）
-        let pr = st.progress, mix = pow(1 - max(0, min(1, pr)), 1.5), base = 0.24, alpha0 = min(0.97, base + (max(base, 0.85) - base) * mix)
+        let pr = st.progress, mix = pow(1 - max(0, min(1, pr)), 1.5), base = 0.26, alpha0 = min(0.97, base + (max(base, 0.85) - base) * mix)
         // 奥・内側（visual-fx の cellDepth・innerAmount・shadeFace）：超立方体は 4D の遠近の縮み K（大きいほど手前）、立方体はカメラからの距離で。
         //   奥の胞ほど色を深く・濃く、手前の胞は薄く＝奥の濃い色が手前を透かして見える（組み上がった形の色が、重なり方から自然に決まる）
         var depthOf: [Double] = []
@@ -426,9 +426,10 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         return (quads, rods, balls, rMax, c)
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-    // ---- 軽くする：止まっている時はゆっくり（1 秒に 10 回）、動いている時は少し粗く（7.5 割の細かさで描いて拡大）----
+    // ---- 軽くする：止まっている時はゆっくり（1 秒に 10 回）。描く細かさはいつも同じ（切りかえるとちらつくので）----
     private var lastSig: [Double] = [], movedT = 0.0, drawnT = 0.0, drawnSize = CGSize.zero
-    static let stillAfter = 0.6, stillFPS = 10.0, moveScale = 0.75
+    private var fitKey: [Double] = [], fitWant = 9.0, fitCtr = SIMD2<Double>(0, 0)   // 大きさと真ん中を決めた時の値
+    static let stillAfter = 0.6, stillFPS = 10.0
     /// 見た目に関わる値の組（前のコマと同じなら止まっている）
     func drawSig() -> [Double] {
         let i = n == 3 ? 0 : 1
@@ -436,25 +437,12 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
                 st.glare, st.vivid, st.envK, st.deep, st.inner, st.explodeE, st.xpDistK, st.counting ? 1 : 0, Double(st.countIdx), Double(st.countPhase), st.spaceFlash,
                 Double(st.spaceMode), st.bgSpace ? 1 : 0, st.starsPct, st.meshOn ? 1 : 0, st.gridN.rounded(), st.zoom[i], st.dist[i], st.center[i].x, st.center[i].y, st.rotRev]
     }
-    /// 描く画素の数（画面の細かさ × k）。画面には拡大して出す
-    static func fit(_ view: MTKView, _ k: Double) {
-        #if os(macOS)
-        let bs = view.window?.backingScaleFactor ?? 2
-        #else
-        let bs = view.window?.screen.scale ?? UIScreen.main.scale
-        #endif
-        let want = CGSize(width: max(8, (view.bounds.width * bs * k).rounded()), height: max(8, (view.bounds.height * bs * k).rounded()))
-        if view.autoResizeDrawable { view.autoResizeDrawable = false }
-        if view.drawableSize != want { view.drawableSize = want }
-    }
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime(), dt = min(0.05, now - lastT); lastT = now
         if n == 3 { st.tick(dt) }
         let sig = drawSig()
         if sig.count != lastSig.count || zip(sig, lastSig).contains(where: { abs($0 - $1) > 1e-5 }) { lastSig = sig; movedT = now }
-        let still = now - movedT > Self.stillAfter, pi = n == 3 ? 0 : 1
-        if st.paneStill[pi] != still { st.paneStill[pi] = still }
-        Self.fit(view, still ? 1 : Self.moveScale)
+        let still = now - movedT > Self.stillAfter
         if still && view.drawableSize == drawnSize && now - drawnT < 1 / Self.stillFPS { return }
         guard let rpd = view.currentRenderPassDescriptor, let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
         let sz = view.drawableSize
@@ -472,8 +460,16 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         // カメラ：正面（ウェブ版と同じく、物を回してカメラは回さない）。全体が収まる距離へなめらかに寄る
         let eyeW = SIMD3<Double>(st.center[i].x, st.center[i].y, st.dist[i])
         let (quads, rods, balls, rMax, ctr) = geometry(eye: eyeW)
-        let want = max(3.0, rMax * 2.75) / st.zoom[i], k = min(1, dt * 4)
-        st.dist[i] += (want - st.dist[i]) * k; st.center[i] += (ctr - st.center[i]) * k
+        // 大きさと真ん中は、折りたたみ・バラす量・離す距離・ズームが変わった時だけ決め直す。回しているだけの時は据え置き
+        //   （ウェブ版と同じ。毎コマ形に合わせると、回すたびに大きさと位置が息をするように揺れる）
+        let key = [st.progress, st.explodeE, st.xpDistK, st.zoom[i]]
+        if fitKey.count != key.count || zip(key, fitKey).contains(where: { abs($0 - $1) > 1e-4 }) {
+            fitKey = key; fitWant = max(3.0, rMax * 2.75) / st.zoom[i]; fitCtr = ctr
+        }
+        let k = min(1, dt * 6)
+        st.dist[i] += (fitWant - st.dist[i]) * k; st.center[i] += (fitCtr - st.center[i]) * k
+        if abs(fitWant - st.dist[i]) < 1e-4 { st.dist[i] = fitWant }
+        if simd_length(fitCtr - st.center[i]) < 1e-4 { st.center[i] = fitCtr }
         var u = TLUni()
         u.eye = SIMD4(gpu(eyeW), 0); u.R = SIMD4(1, 0, 0, 0); u.U = SIMD4(0, 0, 1, 0); u.F = SIMD4(0, 1, 0, 0)
         let sz = CGSize(width: w, height: h)
@@ -539,7 +535,7 @@ struct OrigamiPane: UIViewRepresentable {
 struct OrigamiAxes: View {
     let n: Int; @ObservedObject var st: OrigamiState
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: st.paneStill[n == 3 ? 0 : 1])) { _ in
+        TimelineView(.animation) { _ in
             Canvas { ctx, size in
                 let i = n == 3 ? 0 : 1, dist = st.dist[i], c = st.center[i], tanF = tan(22.5 * Double.pi / 180), asp = Double(size.width / max(1, size.height))
                 func scr(_ p: SIMD3<Double>) -> CGPoint? {
@@ -566,7 +562,7 @@ struct OrigamiLabels: View {
     let n: Int; @ObservedObject var st: OrigamiState
     var pi: Int { n == 3 ? 0 : 1 }
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: st.paneStill[pi])) { _ in
+        TimelineView(.animation) { _ in
             ZStack(alignment: .top) {
                 if st.explodeE > 0.01 || st.counting { Canvas { ctx, size in draw(ctx, size) } }
                 badge

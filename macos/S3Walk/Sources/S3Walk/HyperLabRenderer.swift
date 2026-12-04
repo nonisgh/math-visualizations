@@ -25,9 +25,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let b = HyperSound.shared.beatClock()
         return now - b.stamp < 0.4 && b.rate > 0.05 ? (b.cyc + b.rate * (now - b.stamp)) / 6 : now / 4.0
     }
-    var dvT: Double { overview ? 0 : diveWipe ? 1 : st.diveT }
-    var dvFade: Double { overview || diveWipe ? 0 : st.diveFade }
-    var dvThird: Double { overview || wipeFirst ? 0 : st.thirdK }
+    /// 4D の地上（右）：ダイブ中も地上の目のまま描く（ダイブのカメラ・景色の重ね・鏡は使わない）。切った時は、ダイブしていなければ全体の眺めへなめらかに戻す
+    var groundHold: Bool { side == .right && !overview && (st.groundOn || (groundK > 0 && st.diveT == 0)) }
+    var dvT: Double { overview || groundHold ? 0 : diveWipe ? 1 : st.diveT }
+    var dvFade: Double { overview || diveWipe || groundHold ? 0 : st.diveFade }
+    var dvThird: Double { overview || wipeFirst || groundHold ? 0 : st.thirdK }
     /// 今いる所の印（全体像は別に選べる。−1 ならふつうと同じ）
     var cur: Int { overview && st.ovCursor >= 0 ? st.ovCursor : st.cursor }
     /// ヘビーモードで描くか（小さい地図は普通のまま）
@@ -256,12 +258,195 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
 
     // ---- 左：リングの球（3D）----
     /// three.js の Euler（順序 YXZ）：ベクトルには面内（z）→ 前後（x）→ 左右（y）の順で効く
+    /// 4 軸（斜め）の斜めの軸の向き（左の 3D で。短めに、ほかの 3 本と重ならない向きへ）
+    static let obliqueDir = simd_normalize(SIMD3<Double>(0.6, 0.5, -0.6)) * 0.7
+    /// 4 軸の斜めの軸（長さはつまみ oblLen）
+    func oblDir() -> SIMD3<Double> { simd_normalize(SIMD3<Double>(0.6, 0.5, -0.6)) * max(0.05, st.oblLen) }
+    /// 4 軸の「見えない向き」（写すと長さ 0 になる 4D の向き。回したあとの座標で）：斜めの軸の向き − ほかの軸に写る分
+    func kernel4() -> SIMD4<Double> {
+        let O = oblDir(), ob = st.obl4
+        var n = SIMD4<Double>(0, 0, 0, 0); n[ob] = 1
+        for i in 0..<4 where i != ob { let slot = i == 0 ? 0 : i == 1 ? 1 : i == 3 ? 2 : (ob == 0 ? 0 : ob == 1 ? 1 : 2); n[i] -= O[slot] }
+        return simd_normalize(n)
+    }
+    /// 4 軸の遠近：見えない向きの深さ d（−1〜1、＋が手前）での大きさの倍率
+    func persp4K(_ d: Double) -> Double { st.persp4 < 0.01 ? 1 : { let D = 1.5 + (1 - st.persp4) * 8; return D / (D - d) }() }
+    /// 両方（新）の z のヒントの向き：右の超球の z（手前）に合わせ、z(w) の矢印と重ならないよう 20° ほど上・右へ
+    static let zHintDir = simd_normalize(SIMD3<Double>(0.25, 0.25, 1)) * 0.7
+    /// 4 軸（斜め）：4D の点（体の座標）を、右と同じ 4D 回転のあと、斜めの平行な影で左の 3D へ写す。
+    ///   斜めにする軸（obl4）は obliqueDir へ、ほかは左の x・y・z(w) の所へ（x→x、y→y、w→z(w)。空いた所には z が入る）
+    func left4(_ v: SIMD4<Double>) -> SIMD3<Double> {
+        let m = st.rot4(v), ob = st.obl4
+        var p = SIMD3<Double>(0, 0, 0)
+        for i in 0..<4 {
+            if i == ob { p += oblDir() * m[i]; continue }
+            let slot = i == 0 ? 0 : i == 1 ? 1 : i == 3 ? 2 : (ob == 0 ? 0 : ob == 1 ? 1 : 2)
+            p[slot] += m[i]
+        }
+        if st.proj4 == 1 {                                               // まっすぐ：同じ「見えない向き」を直角に写す（行どうしを直角にそろえる：(I + OOᵀ)^(−1/2)）。
+            //   斜めの向き O の成分だけを 1／√(1 + |O|²) 倍に縮める。S³ の写しはいつも正円の球に、4 本の軸は全部見えたまま
+            let O = oblDir(), o2 = simd_length_squared(O), on = O / o2.squareRoot()
+            p += on * (simd_dot(on, p) * (1 / (1 + o2).squareRoot() - 1))
+        }
+        return p
+    }
+    /// 投影（回転）：輪の束の傾き（z の目の間）。左の z と z(w) の矢印も同じだけ傾ける（体の z・w の向き）。目 0 で 0
+    var zwArrowT = 0.0
+    /// 投影（回転）：z(w) の矢印の傾き（輪の束の軸と同じ。90° をこえて回すと、戻ったあとは下向き）
+    var zwWArrowT = 0.0
+    var shiftWas = false, eyeWasOn = false, zwAtPress = 0.0             // 両方（新）の ⇧ の切りかえ（押した時の様子）
+    /// 軸入れかえ：今の組の 3 本の向き（回したあとの x・y・z の空間で）。左の x の所・y の所・見えない軸。組の間は (1,1,1) のまわりに回して、なめらかに
+    func axFrame() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let q = simd_quatd(angle: 2 * .pi / 3 * st.axViewNow(), axis: simd_normalize(SIMD3<Double>(1, 1, 1)))
+        return (q.act(SIMD3<Double>(1, 0, 0)), q.act(SIMD3<Double>(0, 1, 0)), q.act(SIMD3<Double>(0, 0, 1)))
+    }
+    /// 軸入れかえ：回したあとの 4D の点を、左の 3D（x の所・y の所・w）へ（見えない軸の向きは切り口なので 0）
+    func axToL(_ v: SIMD4<Double>) -> SIMD3<Double> { let (fa, fb, _) = axFrame(), p = SIMD3<Double>(v.x, v.y, v.z); return SIMD3(simd_dot(fa, p), simd_dot(fb, p), v.w) }
     func leftRot() -> simd_double3x3 {
+        if st.p3 || st.lzw == 5 || st.lzw == 7 { return matrix_identity_double3x3 }   // 4 軸（斜め）・軸入れかえ：回転は 4D で。3D の傾きはかけない
         func rx(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[1, 0, 0], [0, cos(a), -sin(a)], [0, sin(a), cos(a)]]) }
         func ry(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[cos(a), 0, sin(a)], [0, 1, 0], [-sin(a), 0, cos(a)]]) }
         func rz(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[cos(a), -sin(a), 0], [sin(a), cos(a), 0], [0, 0, 1]]) }
-        return ry(st.roll) * rx(st.pitch) * rz(st.yaw)
+        let base = ry(st.roll) * rx(st.pitch) * rz(st.yaw)
+        return base
     }
+    /// 両方（新）：z を出す所を決める。右の超球の z（見る向き viewYaw・viewPitch の画面で）に、左の画面でいちばん近い x・y の ± を選ぶ
+    /// 右の超球の z′ の軸が、右の画面でどっちを向いているか（右の見る向き viewYaw・viewPitch から。単位の 2D の向き）
+    func rightZScreen() -> SIMD2<Double> {
+        let yaw = st.viewYaw, pit = st.viewPitch
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let t = SIMD2<Double>(Rr.z, Ur.z)
+        return simd_length(t) > 1e-6 ? simd_normalize(t) : SIMD2<Double>(-0.7, -0.7)
+    }
+    /// 右の超球の z′ の軸の向きそのもの（右のカメラから見た 右・上・手前 の成分）。左のカメラは正面なので、そのまま左の世界の向きになる
+    func rightZ3D() -> SIMD3<Double> { rightAxis3D(2) }
+    /// 4D 変身（lzw 5）：変身の度合い k（⇧ の間 1）での写し方。4D の見る向きを Z-W の面で k·90° 回し（縦の所が w → z）、
+    ///   3D の向きを、右の超球のカメラの向きへ k だけ回す（slerp）。k ＝ 1 で右とまったく同じ見え方（x・y・z、w は遠近）
+    func d5Cam() -> simd_quatd {
+        let yaw = st.d5Yaw, pit = st.d5Pitch
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        return simd_quatd(simd_double3x3(rows: [Rr, Ur, f]))
+    }
+    func d5(_ m: SIMD4<Double>) -> SIMD3<Double> {
+        let k = st.zwEyeNow(), a = k * .pi / 2
+        let p = SIMD3<Double>(m.x, m.y, cos(a) * m.w + sin(a) * m.z)
+        return st.d5CamQ().act(p)                                         // 見る角度：一度変身したら右と同じ角度のまま
+    }
+    /// 4D 変身：落とす向きの深さ（k ＝ 1 で w）による遠近の倍率（k ＝ 0 では 1）
+    func d5F(_ m: SIMD4<Double>) -> Double {
+        let k = st.zwEyeNow(), a = k * .pi / 2, t = sin(a) * m.w - cos(a) * m.z
+        return 1 + k * (st.camW / max(0.6, st.camW - t * Self.R) - 1)
+    }
+    /// 右の超球の軸 i（0 x′・1 y′・2 z′）の向きそのもの（右のカメラから見た 右・上・手前 の成分＝左の世界の向き）
+    ///   cam を渡すと、その角度（投影（新）のおぼえた角度など）で
+    func rightAxis3D(_ i: Int, _ cam: (Double, Double)? = nil) -> SIMD3<Double> {
+        let (yaw, pit) = cam ?? (st.viewYaw, st.viewPitch)
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        return SIMD3<Double>(Rr[i], Ur[i], f[i])
+    }
+    /// 左の球のカメラ（行：右・上・目の向き＝原点から目へ）。正面なら単位行列
+    func leftCamM() -> simd_double3x3 {
+        let yaw = st.lViewYaw, pit = st.lViewPitch
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        return simd_double3x3(rows: [Rr, Ur, f])
+    }
+    /// 輪郭（lzw 8）の「正円の向きから見る」：層の影（パンケーキ）はどれも同じ向きの、よこ r・r で厚みだけうすい回転楕円体。
+    ///   その厚みの向き（3D）＝ 捨てる向きを層の 3 次元へ写した g の像。そこから見ると、全部の輪が同時に正円になる。左のカメラをそこへなめらかに向ける
+    var roundT = -1.0
+    func roundViewStep() {
+        let now = ProcessInfo.processInfo.systemUptime, dt = roundT < 0 ? 1.0 / 60 : min(0.1, now - roundT); roundT = now
+        guard st.roundFollow else { return }                               // ふつうのドラッグで回した後は追いかけない（かたまりの回転は、正円の向きから見ると打ち消されて見えなくなるので）
+        func xyz(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(v.x, v.y, v.z) }
+        let (_, _, hh) = f3()
+        let Ux = st.rot4(SIMD4<Double>(1, 0, 0, 0)), Uy = st.rot4(SIMD4<Double>(0, 1, 0, 0)), Uz = st.rot4(SIMD4<Double>(0, 0, 1, 0))
+        let g = SIMD3<Double>(simd_dot(hh, xyz(Ux)), simd_dot(hh, xyz(Uy)), simd_dot(hh, xyz(Uz)))
+        guard simd_length(g) > 1e-3 else { return }                      // 影がまんまるの球（どこから見ても正円）：今の向きのまま
+        //   厚みの向き＝そのままの大きさで写る 2 本（g に直角な p・q の像）の両方に直角な向き（0° で平たい時もこわれない）
+        let gn = simd_normalize(g)
+        var p = simd_cross(gn, SIMD3<Double>(1, 0, 0)); if simd_length(p) < 1e-6 { p = simd_cross(gn, SIMD3<Double>(0, 1, 0)) }
+        p = simd_normalize(p); let q = simd_cross(gn, p)
+        func img(_ u: SIMD3<Double>) -> SIMD3<Double> { toL3(Ux * u.x + Uy * u.y + Uz * u.z) }
+        var n = simd_cross(img(p), img(q)); guard simd_length(n) > 1e-6 else { return }
+        n = simd_normalize(n); if simd_dot(n, leftEye()) < 0 { n = -n }   // 今の目に近い側から
+        let ty = atan2(n.x, n.z), tp = max(-1.5, min(1.5, asin(max(-1, min(1, n.y)))))
+        let dy = (n.x * n.x + n.z * n.z).squareRoot() < 0.08 ? 0 : HyperLabState.norm(ty - st.lViewYaw), dp = tp - st.lViewPitch   // 真上・真下の近くでは横の角度はとばさない
+        guard abs(dy) > 1e-5 || abs(dp) > 1e-5 else { return }
+        let a = 1 - exp(-dt * 7)
+        st.lViewYaw = HyperLabState.norm(st.lViewYaw + dy * a); st.lViewPitch += dp * a
+        st.version &+= 1
+    }
+    /// 左の目の向き（原点から目へ。正面なら (0, 0, 1)）
+    func leftEye() -> SIMD3<Double> { let yaw = st.lViewYaw, pit = st.lViewPitch; return SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit)) }
+    /// カメラから見た向き（右・上・手前）を、左の世界の向きへ（左のカメラが回っている分を戻す）
+    func camToLeft(_ v: SIMD3<Double>) -> SIMD3<Double> { leftCamM().transpose * v }
+    /// 投影（新）の見方：（左の x の所・y の所・捨てる向き）（回したあとの x・y・z の空間で）
+    func f3() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) { let q = st.h3Q(); return (q.act(SIMD3<Double>(1, 0, 0)), q.act(SIMD3<Double>(0, 1, 0)), q.act(SIMD3<Double>(0, 0, 1))) }
+    /// 投影（新）：回したあとの 4D の点を左の 3D へ（捨てる向きの成分は落とす＝影）
+    func toL3(_ m: SIMD4<Double>) -> SIMD3<Double> { let (a, b, _) = f3(), p = SIMD3<Double>(m.x, m.y, m.z); return SIMD3(simd_dot(a, p), simd_dot(b, p), m.w) }
+    /// 投影（新）の演出のずれの向き：捨てた軸が右の超球で向いている向き（捨てる向き h の成分で混ぜる）
+    ///   右の角度は ⇧ を押した瞬間におぼえたもの（右を回しても左は動かない）
+    ///   z を捨てている時（ふだん）：⇧ でおぼえた向きを、球といっしょに回す（面内・前後・左右で回しても、表と裏が同じ見え方になる）
+    func hint3Dir() -> SIMD3<Double> {
+        if st.hide3 == 2 && st.h3Prog() >= 1 { return st.p3Disp() * st.p3BaseNow() }
+        let (_, _, h) = f3(), c = st.p3Cam(); return camToLeft(rightAxis3D(0, c) * h.x + rightAxis3D(1, c) * h.y + rightAxis3D(2, c) * h.z)
+    }
+    /// 投影（新）の z の向き：右の超球の z が向いている向きそのもの（いつも右についていく）
+    func proj3ZWorld() -> SIMD3<Double> { rightZ3D() }
+    /// 両方（新）：z を出す向き u（傾ける前の x・y の面の中）を、左の画面で右の超球の z とできるだけ同じ向きになるように（1° ずつ探す）
+    /// 両方（新）の z の向き：k ＝ 0 では水平（uh）、k ＝ 1 では右の z の向きそのもの（zwDir）。vv は uh に直角な水平の向き
+    func sinkFrame6(_ k: Double) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let d = st.zwDir; var h = SIMD3<Double>(d.x, d.y, 0)
+        h = simd_length(h) > 1e-4 ? simd_normalize(h) : SIMD3<Double>(0, -1, 0)
+        let u = simd_normalize(h * (1 - k) + d * k), v = SIMD3<Double>(-h.y, h.x, 0)
+        return (u, h, v)
+    }
+    /// 両方（新）：z を出す向き（傾ける前の左の 3D）。右の超球の z の向きから、w（縦）に直角な成分だけを使う（z と w が重なって線につぶれないように）。
+    ///   右の z が w とほとんど重なる時は、右の z の画面の上での向きを、それも決まらない時は下向きを使う
+    func pickZDir() {
+        let Lt = leftRot().transpose, ew = SIMD3<Double>(0, 0, 1)
+        var d = Lt * rightZ3D(); d -= ew * simd_dot(d, ew)
+        if simd_length(d) < 0.15 {
+            let t = rightZScreen(); var s2 = Lt * SIMD3<Double>(t.x, t.y, 0); s2 -= ew * simd_dot(s2, ew)
+            d = simd_length(s2) > 1e-3 ? s2 : SIMD3<Double>(0, -1, 0)
+        }
+        st.zwDir = simd_normalize(d)
+    }
+    func pickZSlot() {
+        let yaw = st.viewYaw, pit = st.viewPitch
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        var tgt = SIMD2<Double>(Rr.z, Ur.z); guard simd_length(tgt) > 1e-6 else { return }
+        tgt = simd_normalize(tgt)
+        let lr = leftRot(); var best = -9.0
+        for (a, e) in [(1, SIMD3<Double>(0, 1, 0)), (2, SIMD3<Double>(1, 0, 0))] {
+            for sg in [1.0, -1.0] {
+                let v = lr * (e * sg), p = SIMD2<Double>(v.x, v.y), l = simd_length(p)
+                guard l > 1e-3 else { continue }
+                let sc = simd_dot(p / l, tgt) * min(1, l / 0.4)
+                if sc > best { best = sc; st.zwAxis = a; st.zwSign = sg }
+            }
+        }
+    }
+    /// 両方（新）：Z-W だけ回した 4D の点
+    func zwOnly(_ v: SIMD4<Double>) -> SIMD4<Double> { st.rot4(v, SIMD4<Double>(st.zw, 0, 0, 0)) }
+    /// 両方（新）：Z-W だけ回した 4D の点を、傾ける前の左の 3D へ。x・y・w はそのまま、z は斜めの短い向き（⇧ の間だけ 0 からのびる）で足し、
+    ///   4 軸の「まっすぐ」と同じく直角にそろえる（(I + OOᵀ)^(−1/2)。輪郭はいつもまんまる）。傾き（前後・左右・面内）は、このあと GPU で
+    func p6(_ b: SIMD4<Double>) -> SIMD3<Double> {
+        let k = st.zwEyeNow(); var p = SIMD3<Double>(b.x, b.y, b.w)
+        guard k > 1e-4 else { return p }
+        let O = simd_normalize(SIMD3<Double>(-0.75, -0.55, 0.3)) * (0.7 * k), o2 = simd_length_squared(O), on = O / o2.squareRoot()   // 右の超球の z と同じく手前・左下へ
+        p += O * b.z
+        p += on * (simd_dot(on, p) * (1 / (1 + o2).squareRoot() - 1))
+        return p
+    }
+    /// 両方（新）の z の矢印の向き（画面に固定。右の超球の z と同じく手前・左下）
+    static let zDirWorld = simd_normalize(SIMD3<Double>(-0.5, -0.4, 0.75)) * 0.75
+    /// 両方（新）の右の見方の写し方：右の超球と同じ 4D 回転（4 つの角度全部）のあと w′ を落とす（3D の x・y・z。遠近は呼ぶ側で）
+    func rightDir(_ v: SIMD4<Double>) -> SIMD3<Double> { let m = st.rot4(v); return SIMD3(m.x, m.y, m.z) }
     /// 左の形（傾きは描く時に GPU で回すので、形は Z-W・層数・半球が変わった時だけ作る）
     func buildLeftForBench() { buildLeft() }
     func buildLeft() {
@@ -276,6 +461,23 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 let pal = list.map { $0.col }, ax = Double(fk == 3 ? 0 : fk == 0 ? 1 : 2)   // シェーダー：a.w ＝ 3 ＋ 4 × 軸（0 z・1 x・2 y）＋ 回す角
                 for k in 0..<K { rings.append(HLRing(a: SIMD4(Float(R), 0, Float(tube), Float(3 + 4 * ax + Double(k) / Double(K) * .pi)), c: SIMD4(pal[k * max(0, pal.count - 1) / max(1, K - 1)], 1))) }
             }
+        }
+        if lzw == 5 {                                                    // 4D 変身：ふだんは 3D の球（x・y・w）、⇧ の間は右の超球と同じ見え方へ変身。輪は球殻の輪郭（2.5 次元）
+            for (r, w, col) in shellFams(left: true)[0].list {
+                let Cm: SIMD4<Double> = st.rot4(SIMD4<Double>(0, 0, 0, w / R)), fz: Double = self.d5F(Cm)
+                let cBase: SIMD3<Double> = self.d5(Cm), sC: Double = R * fz, sR: Double = r * fz
+                let C: SIMD3<Double> = cBase * sC
+                func col4(_ i: Int) -> SIMD3<Double> { var e = SIMD4<Double>(0, 0, 0, 0); e[i] = 1; let v: SIMD3<Double> = self.d5(st.rot4(e)); return v * sR }
+                let Am = simd_double3x3(columns: (col4(0), col4(1), col4(2)))
+                let Ar = Am + matrix_identity_double3x3 * (r * 1e-4)          // つぶれきった時のため
+                let qv = simd_normalize(Ar.inverse * self.leftEye())   // 左の目から見た輪郭：u が A⁻¹·v に直角な所
+                var p1 = SIMD3<Double>(1, 0, 0) - qv * qv.x; if simd_length(p1) < 1e-6 { p1 = SIMD3<Double>(0, 1, 0) - qv * qv.y }
+                p1 = simd_normalize(p1); let p2 = simd_cross(qv, p1)
+                let E1 = Am * p1, E2 = Am * p2
+                let lit = Float(min(1.25, max(0.5, pow(fz, 1.5))))             // 4D で手前ほど明るく（変身中）
+                rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col * lit, 1), b: SIMD4(SIMD3<Float>(C), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
+            }
+            return
         }
         if cm == 5 {                                                     // 正 120 胞体のなかま：球面の正十二面体（五角形 12 枚）。色は高さ z（＝w の代わり）で殻と同じ虹
             let wl = shellFams(left: true)[0].list
@@ -324,10 +526,18 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             for (r, w, col) in list { rings.append(HLRing(a: SIMD4(Float(r), Float(w), Float(tube), k == 0 ? 1 : 2), c: SIMD4(col, 1))) }
         }
         let wList = shellFams(left: true)[0].list
+        if lzw == 4 || lzw == 6 {                                        // 矢印の傾き：輪の束と同じ向き（目に合わせて 0 へ）
+            let k = st.zwEyeNow(), th = atan2(sn, cs)
+            zwArrowT = (lzw == 6 ? (st.zwAxis == 2 ? -st.zwSign : st.zwSign) * th : st.zwAxis == 2 ? -th : th) * k   // 両方（新）は z を出す向きの ± で回る向きも変わる
+            if lzw == 4 {                                                // z(w) の矢印：輪の束の軸と同じ傾き。90° をこえて回した時は、戻ると下向き（w の＋の層が下にあるので）
+                let tw = st.zwBack != 0 ? atan2(k * sn, cs) : atan2(cos((1 - k) * .pi / 2) * sn, cs)   // つぶす：z の分だけ縮む（−k·sin, cos）。断面：輪と同じ式
+                zwWArrowT = st.zwAxis == 2 ? -tw : tw
+            } else { zwWArrowT = zwArrowT }
+        } else { zwArrowT = 0; zwWArrowT = 0 }
         for (r, w, col) in wList {
             // 影（投影。ウェブ版の leftZW 'shadow'・'both'）：層（半径 r の球面）を z の向きから写した影＝平たい回転楕円体
             //   （中心の高さ w·cos、横の半径 r、厚み r·|sin|）。網目で薄く。影だけの時（1）は輪も消えず、影の赤道（高さ w·cos・半径 r）に
-            if lzw != 0 && abs(sn) > 1e-3 {
+            if (lzw == 1 || lzw == 2) && abs(sn) > 1e-3 {
                 let a: Float = lzw == 2 ? 0.32 : 0.55, c4 = SIMD4(col * 1.25, a), th = abs(sn) * r   // 左は 2 倍に描いて縮めるので、細い線はウェブ版（0.16・0.28）の倍くらいの濃さで
                 func ep(_ i: Int, _ j: Int) -> SIMD3<Double> {
                     let t = Double(i) / 14 * .pi, f = Double(j) / 32 * 2 * .pi
@@ -336,9 +546,123 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 for i in 1..<14 { for j in 0..<32 { addLine(ep(i, j), ep(i, j + 1), c4) } }   // 緯線
                 for j in 0..<32 { for i in 0..<14 { addLine(ep(i, j), ep(i + 1, j), c4) } }   // 経線
             }
+            if lzw == 7 {                                               // 軸入れかえ：球殻（体の w＝一定の球面）を 4D で回し、今の組の切る面（見えない軸＝0）で切った円
+                let (_, _, fh) = axFrame()
+                func xyz(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(v.x, v.y, v.z) }
+                let C4 = st.rot4(SIMD4<Double>(0, 0, 0, w))
+                let Ux = st.rot4(SIMD4<Double>(1, 0, 0, 0)), Uy = st.rot4(SIMD4<Double>(0, 1, 0, 0)), Uz = st.rot4(SIMD4<Double>(0, 0, 1, 0))
+                func Uu(_ u: SIMD3<Double>) -> SIMD4<Double> { Ux * u.x + Uy * u.y + Uz * u.z }
+                let g = SIMD3<Double>(simd_dot(fh, xyz(Ux)), simd_dot(fh, xyz(Uy)), simd_dot(fh, xyz(Uz))), gl = simd_length(g), ch = simd_dot(fh, xyz(C4))
+                var t = 0.0, gh = SIMD3<Double>(0, 0, 1)
+                if gl < 1e-6 { guard abs(ch) < 1e-6 else { continue } }    // 球殻が切る面と平行：重なる時だけ（大円を 1 本）
+                else { gh = g / gl; t = -ch / (r * gl); guard abs(t) <= 1 else { continue } }
+                var p = simd_cross(gh, SIMD3<Double>(1, 0, 0)); if simd_length(p) < 1e-6 { p = simd_cross(gh, SIMD3<Double>(0, 1, 0)) }
+                p = simd_normalize(p); let q = simd_cross(gh, p), sr = r * (max(0, 1 - t * t)).squareRoot()
+                let cen = axToL(C4 + Uu(gh) * (r * t)), E1 = axToL(Uu(p)) * sr, E2 = axToL(Uu(q)) * sr
+                rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col, 1), b: SIMD4(SIMD3<Float>(cen), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
+                continue
+            }
+            if lzw == 3 || lzw == 8 {                                   // 投影（新）・輪郭：球殻を 4D で回し、捨てる軸の向きから写した影。輪は影の輪郭（捨てる向きに直角な大円）。
+                //   ずれ（演出）：捨てる向きの成分を、右の超球でその軸が向いている向きへ 0.35 倍。手前ほど明るく。真ん中の大円は動かない
+                let (_, _, hh) = f3()
+                func xyz(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(v.x, v.y, v.z) }
+                let C4 = st.rot4(SIMD4<Double>(0, 0, 0, w))
+                let Ux = st.rot4(SIMD4<Double>(1, 0, 0, 0)), Uy = st.rot4(SIMD4<Double>(0, 1, 0, 0)), Uz = st.rot4(SIMD4<Double>(0, 0, 1, 0))
+                func Uu(_ u: SIMD3<Double>) -> SIMD4<Double> { Ux * u.x + Uy * u.y + Uz * u.z }
+                var g = SIMD3<Double>(simd_dot(hh, xyz(Ux)), simd_dot(hh, xyz(Uy)), simd_dot(hh, xyz(Uz)))
+                g = simd_length(g) < 1e-6 ? SIMD3<Double>(0, 0, 1) : simd_normalize(g)
+                var p = simd_cross(g, SIMD3<Double>(1, 0, 0)); if simd_length(p) < 1e-6 { p = simd_cross(g, SIMD3<Double>(0, 1, 0)) }
+                p = simd_normalize(p); let q = simd_cross(g, p)
+                let hid = simd_dot(hh, xyz(C4)), Rk = (r * r + w * w).squareRoot(), dirW = hint3Dir()
+                let cen = toL3(C4) + dirW * (hid * 0.35)
+                var E1 = toL3(Uu(p)) * r, E2 = toL3(Uu(q)) * r
+                if lzw == 8 {                                           // 輪郭：影（パンケーキ＝だ円体 cen ＋ A·u）を正面から見た外側の線。0° でだ円、90° で正円
+                    let A = simd_double3x3(columns: (toL3(Ux) * r, toL3(Uy) * r, toL3(Uz) * r))
+                    let Ar = A + matrix_identity_double3x3 * (r * 1e-4)
+                    let qv = simd_normalize(Ar.inverse * leftEye())          // 左の目から見た輪郭
+                    var s1 = SIMD3<Double>(1, 0, 0) - qv * qv.x; if simd_length(s1) < 1e-6 { s1 = SIMD3<Double>(0, 1, 0) - qv * qv.y }
+                    s1 = simd_normalize(s1); let s2 = simd_cross(qv, s1)
+                    E1 = A * s1; E2 = A * s2
+                }
+                let lit = Float(0.72 + 0.28 * max(-1, min(1, simd_dot(dirW, leftEye()) * hid / max(Rk, 1e-9))))   // 手前ほど明るく
+                rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col * lit, 1), b: SIMD4(SIMD3<Float>(cen), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
+                continue
+            }
+            if lzw == 6 {                                               // 両方（新）：主役は内側へ入りこむ輪（影の赤道・太い光沢）、脇役は表面の輪（断面・細いわく）。同じ層どうしを細い線でつなぐ
+                let Rk = (r * r + w * w).squareRoot(), hs = w * cs, sink = max(0, 1 - (r * r + hs * hs).squareRoot() / max(Rk, 1e-9))   // 内側への入りこみ（0 表面）
+                let br = st.zwSink == 1 ? 1.0 : 1 - 0.6 * min(1, sink / 0.4)                    // 暗く：入りこんだ深さで
+                //   ⇧ を押している間（目 k）は Z-W の世界線：y の所に z が入った x・z・w の世界。Z-W 回転は輪の束がかたまりのまま x 軸のまわりに傾き、
+                //   中心は大円（0, −w·sinθ, w·cosθ）をえがく。離すと k ＝ 0 のつぶれた形（影の赤道：高さ w·cosθ、大きさ r）へ。左の球の傾きはそのまま
+                let k = st.zwEyeNow(), th = atan2(sn, cs)
+                //   z は x・y の面の中の向き u（角度 zwU。⇧ を押した時、右の超球の z と画面で同じ向き）に出す。束は u⊥ のまわりにかたまりのまま回り、
+                //   中心は u に −w·sinθ、縦に w·cosθ（大円）。k ＝ 0 では影の赤道（水平な輪）
+                let (uu, uh, vv) = sinkFrame6(k), ew = SIMD3<Double>(0, 0, 1)   // uu：z の向き（k ＝ 1 で右の z そのもの）、uh：その水平の向き、vv：uh⊥
+                let tt = th * k
+                let cMain = uu * (-w * sn * k) + ew * (w * cs)
+                let e1 = vv * r, e2 = (uu * cos(tt) + ew * sin(tt)) * r
+                let brk = Float(br + (1 - br) * k)
+                rings.append(HLRing(a: SIMD4(SIMD3<Float>(e1), -100), c: SIMD4(col * brk, 1), b: SIMD4(SIMD3<Float>(cMain), st.zwSink == 0 ? 0 : Float(Rk)), d: SIMD4(SIMD3<Float>(e2), Float(tube))))   // 主役：球殻の赤道（束ごと傾く）
+                // 脇役：断面の輪（z′＝0 の切り口。表面に乗る。切り口から外れると消える）
+                guard k < 0.5 else { continue }                          // ふくらんでいる間は、わく・つなぐ線は出さない
+                guard abs(cs) > 1e-3 || abs(w) < 1e-9 else { continue }
+                let hc = abs(w) < 1e-9 ? 0 : w / cs
+                guard abs(hc) <= Rk + 1e-6 else { continue }
+                let rc = (max(0, Rk * Rk - hc * hc)).squareRoot()
+                leftRings.append((rc, hc, col))
+                rings.append(HLRing(a: SIMD4(Float(rc), Float(hc), Float(tube * 0.4), 0), c: SIMD4(col * 0.6, 1)))
+                if abs(hc - hs) > 1e-4 || abs(rc - r) > 1e-4 {          // つなぐ線：表面の輪から内側の輪へ（4 本）
+                    for k in 0..<4 { let f = Double(k) * .pi / 2 + .pi / 4; let dd = SIMD3<Double>(cos(f), sin(f), 0); addLine(SIMD3(rc * cos(f), rc * sin(f), hc), cMain + e1 * simd_dot(dd, vv) + e2 * simd_dot(dd, uh), SIMD4(col, 0.55)) }
+                }
+                continue
+            }
+            if lzw == 4 {                                               // 投影（回転）：輪は元の大きさ・高さのまま、束ごと Z-W の角だけ傾ける（中心は y に −w·sin、z(w) に w·cos ＝ 右の球殻の中心と同じ数）
+                //   切る面：x と w′ を含み、y と z′ の間で回る 3 次元の面（目 1 で y＝0、目 0 で z′＝0）。殻 w＝一定 との交わりは円で、
+                //   その面の上では、中心が原点から h（法線 n の向き）、半径 √(R² − h²)。n ＝（y の所：−cosα·sinθ、z(w)：cosθ）
+                if st.zwBack == 2 {                                     // 試作「超球の輪郭」：つぶす戻りを本物の正射影に。層（半径 r の球面）の影＝だ円体の、見えている外側の線
+                    //   目 k の写し方：残る軸 → eK、z を出す所 es → k·z ＋ √(1−k²)·（入れかえた軸）、縦 → w（直交する 4D の正射影なので、全体の影はいつも半径 R の球）
+                    //   層 w′＝c の点：（a, b, z′）、|・| ＝ r。z ＝ cosθ·z′ − sinθ·c、w ＝ sinθ·z′ ＋ cosθ·c
+                    let k = st.zwEyeNow(), kap = (max(0, 1 - k * k)).squareRoot(), byX = st.zwAxis == 2, ps = st.zwPsi
+                    let es = byX ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(-sin(ps), cos(ps), 0)
+                    let eK = byX ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(cos(ps), sin(ps), 0), ev = SIMD3<Double>(0, 0, 1)
+                    let ca = eK, cb = es * kap, cz = es * (k * cs) + ev * sn                 // 列：a・b・z′ の行き先
+                    let cen = es * (-k * w * sn) + ev * (w * cs)
+                    let v = simd_normalize(leftRot().transpose * leftEye())                    // 左の目の向き（球の体の向きで）
+                    //   輪郭：u·m ＝ 0（m ＝ L⁻¹v）。逆行列の代わりに余因子（平たい時もこわれない）
+                    var m = SIMD3<Double>(simd_dot(simd_cross(cb, cz), v), simd_dot(simd_cross(cz, ca), v), simd_dot(simd_cross(ca, cb), v))
+                    if simd_length(m) < 1e-9 {                                                 // 平たい影を真横から：平たい向き（いちばん短い列）
+                        let ls = [simd_length(ca), simd_length(cb), simd_length(cz)], i = ls.firstIndex(of: ls.min()!)!
+                        m = i == 0 ? SIMD3(1, 0, 0) : i == 1 ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1)
+                    }
+                    m = simd_normalize(m)
+                    var p1 = simd_cross(m, SIMD3<Double>(1, 0, 0)); if simd_length(p1) < 1e-6 { p1 = simd_cross(m, SIMD3<Double>(0, 1, 0)) }
+                    p1 = simd_normalize(p1); let p2 = simd_cross(m, p1)
+                    let L = simd_double3x3(columns: (ca, cb, cz))
+                    let E1 = L * p1 * r, E2 = L * p2 * r
+                    rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col, 1), b: SIMD4(SIMD3<Float>(cen), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
+                    continue
+                }
+                if st.zwBack == 1 {                                     // つぶす戻り：目 1（束ごと傾いた輪）から目 0（影の赤道：水平な輪、高さ w·cosθ）へ。
+                    //   高さ w·cosθ はそのまま、借りた向きのずれ −w·sinθ と傾き θ だけを目に合わせて 0 へ（輪は本当の大きさ r のまま）
+                    let k = st.zwEyeNow(), byX = st.zwAxis == 2
+                    let tk = atan2(k * sn, cs)                  // 軸の向き（−k·sinθ, cosθ）：z の分だけ縮む。90° をこえた時は下向きのまま戻る（中心の線と同じ向き）
+                    var t = byX ? -tk : tk; t -= 2 * .pi * floor(t / (2 * .pi))
+                    let off = -w * sn * k, ps = st.zwPsi
+                    let ctr = byX ? SIMD4<Float>(Float(off), 0, Float(w * cs), 0) : SIMD4<Float>(Float(-off * sin(ps)), Float(off * cos(ps)), Float(w * cs), 0)   // y の所のずれを、z を出す向きへ回す
+                    rings.append(HLRing(a: SIMD4(Float(r), 0, Float(tube), Float((byX ? -11 : -1) - t)), c: SIMD4(col, 1), b: ctr, d: SIMD4(byX ? 0 : Float(ps), 0, 0, 0)))
+                    continue
+                }
+                let al = (1 - st.zwEyeNow()) * .pi / 2, nu = -cos(al) * sn, nw = cs, nl = (nu * nu + nw * nw).squareRoot(), Rk = (r * r + w * w).squareRoot()
+                guard nl > 1e-6 else { continue }
+                let hh = w / nl; guard abs(hh) <= Rk + 1e-9 else { continue }
+                //   y を置きかえる時は x 軸のまわりに（中心の y ＝ h·nu／|n|）、x を置きかえる時は y 軸のまわりに（中心の x ＝ h·nu／|n|）傾ける
+                let byX = st.zwAxis == 2
+                var t = byX ? atan2(nu, nw) : atan2(-nu, nw); t -= 2 * .pi * floor(t / (2 * .pi))
+                rings.append(HLRing(a: SIMD4(Float((max(0, Rk * Rk - hh * hh)).squareRoot()), Float(hh), Float(tube), Float((byX ? -11 : -1) - t)), c: SIMD4(col, 1), d: SIMD4(byX ? 0 : Float(st.zwPsi), 0, 0, 0)))   // d.x：傾けたあと z(w) のまわりに回す角（z を出す向きへ）
+                continue
+            }
             // 輪：断面（0・2）は z′＝0 で切った円。高さ w の層は h ＝ w／cos(Z-W) の所の円（半径 √(R² − h²)）。超球からはみ出すと消える。影（1）は影の赤道
-            var rho = r, h = w
-            if lzw == 1 { h = w * cs }
+            var rho = r, h = w, lit: Float = 1
+            if lzw == 1 { h = w * cs }                                  // 影：影の赤道（右の球殻の奥行き w′ の高さ）
             else if abs(st.zw) > 1e-6 {
                 guard abs(cs) > 1e-3 || abs(w) < 1e-9 else { continue }
                 h = abs(w) < 1e-9 ? 0 : w / cs
@@ -346,13 +670,32 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 rho = (max(0, R * R - h * h)).squareRoot()
             }
             leftRings.append((rho, h, col))
-            rings.append(HLRing(a: SIMD4(Float(rho), Float(h), Float(tube), 0), c: SIMD4(col, 1)))   // 細い管（トーラス）は GPU で組み立てる
+            rings.append(HLRing(a: SIMD4(Float(rho), Float(h), Float(tube), 0), c: SIMD4(col * lit, 1)))   // 細い管（トーラス）は GPU で組み立てる
         }
         // 球の輪郭（うすい円）と、z 軸（4 次元目の w と対応する軸）
         let eq = (0...96).map { k -> SIMD3<Double> in let a = Double(k) / 96 * 2 * .pi; return SIMD3(R * cos(a), R * sin(a), 0) }
         for k in 0..<96 { addLine(M * eq[k], M * eq[k + 1], SIMD4(0.58, 0.64, 0.72, 0.18)) }
         if !st.axes { addLine(M * SIMD3(0, 0, -R * 1.25), M * SIMD3(0, 0, R * 1.25), SIMD4(0.38, 0.65, 0.98, 0.55)) }   // 座標軸を出す時は、毎コマ drawAxes で
+        if lzw == 4 && abs(sn) > 1e-3 {                                  // 投影（回転）：傾いた輪の束の軸（体の w の向き）を点線で
+            let al = (1 - st.zwEyeNow()) * .pi / 2, nu = -cos(al) * sn, nl = max(1e-9, (nu * nu + cs * cs).squareRoot())
+            var d = st.zwAxis == 2 ? SIMD3<Double>(nu / nl, 0, cs / nl) : SIMD3<Double>(0, nu / nl, cs / nl)
+            if st.zwBack != 0 {                                          // つぶす戻り：軸の傾きも目に合わせて（目 0 で縦）
+                let t = atan2(st.zwEyeNow() * sn, cs)                  // 輪と同じ：z の分だけ縮む向き
+                d = st.zwAxis == 2 ? SIMD3<Double>(-sin(t), 0, cos(t)) : SIMD3<Double>(0, -sin(t), cos(t))
+            }
+            if st.zwAxis != 2 { let ps = st.zwPsi; d = SIMD3<Double>(-d.y * sin(ps), d.y * cos(ps), d.z) }   // z を出す向きへ（輪と同じだけ z(w) のまわりに）
+            let K = 24
+            for k in stride(from: 0, to: K, by: 2) { let a = -1.25 + 2.5 * Double(k) / Double(K), b = -1.25 + 2.5 * Double(k + 1) / Double(K); addLine(d * (a * R), d * (b * R), SIMD4(0.78, 0.6, 1.0, 0.85)) }
+        }
         if cm == 2 || cm == 4 { merRings() }                             // 両方・全部：緯度の輪に経線の輪を重ねる（地球儀の格子）
+    }
+    /// うすいガラスの球（半径 R）：超球の影の輪郭。どの向きから見ても正円
+    func addGlassBall(_ R: Double) {
+        let LA = 20, LO = 40, gc = SIMD4<Float>(0.55, 0.75, 1.0, 0.07)
+        func sp(_ i: Int, _ j: Int) -> SIMD3<Double> { let t = Double(i) / Double(LA) * .pi, f = Double(j) / Double(LO) * 2 * .pi; return SIMD3(sin(t) * cos(f), sin(t) * sin(f), cos(t)) }
+        for i in 0..<LA { for j in 0..<LO {
+            for q in [sp(i, j), sp(i + 1, j), sp(i + 1, j + 1), sp(i, j), sp(i + 1, j + 1), sp(i, j + 1)] { glass.append(HLVert(p: SIMD4(SIMD3<Float>(q * R), 1), n: SIMD4(SIMD3<Float>(q), 0), c: gc)) }
+        } }
     }
     func addRotLine(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD4<Float>) {   // 左の球と一緒に回る線
         rotLines.append(HLVert(p: SIMD4(SIMD3<Float>(a), 1), n: .zero, c: c)); rotLines.append(HLVert(p: SIMD4(SIMD3<Float>(b), 1), n: .zero, c: c))
@@ -380,7 +723,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let c = cos(a), s = sin(a), t = v[i] * c - v[j] * s
             v[j] = v[i] * s + v[j] * c; v[i] = t
         }
-        return v
+        return st.extraR * v                                            // 4D 変身で積み重ねた回転
     }
     func buildRight() {
         tris = []; glass = []; lines = []; ranges = []; rColW = nil
@@ -868,7 +1211,26 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if !lowFPS { view.preferredFramesPerSecond = hz }
         }
         #endif
-        var sig: [Double] = [s.pitch, s.roll, s.yaw, s.zw, s.viewYaw, s.viewPitch, s.viewDist, s.leftDist, s.camW, s.gloss, s.glare ? 1 : 0,
+        #if os(macOS)
+        let shiftNow = NSEvent.modifierFlags.contains(.shift)
+        if s.lzw == 6 {
+            if side == .left && !overview {                              // 両方（新）：⇧ で Z-W の世界線へ。回したら離してもそのまま、ポンと押す（回さない）と元の世界へ
+                if shiftNow && !shiftWas { eyeWasOn = s.zwEyeOn; zwAtPress = s.zw; if !s.zwEyeOn { pickZDir(); s.zwEyeOn = true } }
+                if !shiftNow && shiftWas && eyeWasOn && abs(s.zw - zwAtPress) < 1e-6 { s.zwEyeOn = false }
+                shiftWas = shiftNow
+            }   // 両方（新）：⇧ を押している間だけ Z-W の世界線（y の所に z）。離すとつぶれた形へ
+        } else if s.lzw == 7 {                                           // 軸入れかえ：⇧ を押すたびに、見える軸の組を 1 つ進める
+            if side == .left && !overview { if shiftNow && !shiftWas { s.axViewStep() }; shiftWas = shiftNow }
+        } else if s.p3 || s.lzw == 5 {                             // 投影（新）：⇧ の間だけ z の矢印（演出）。4D 変身：⇧ の間だけ 4D の見え方
+            if side == .left && !overview && s.zwEyeOn != shiftNow { if shiftNow && s.lzw == 5 { s.d5Yaw = s.viewYaw; s.d5Pitch = s.viewPitch }; if shiftNow && s.p3 { s.p3Capture() }; s.zwEyeOn = shiftNow; if shiftNow && s.lzw == 5 { s.d5CamOn = true } }   // ⇧ を押した瞬間の右の角度をおぼえる
+        } else if s.zwEyeOn && !shiftNow { s.zwEyeOn = false }             // ⇧ を離した：元の目（x・y・w）へ戻り始める
+        #endif
+        if side == .left && !overview { HyperLabState.leftViewSize = view.bounds.size }   // クリックで軸を化けさせる時の、画面の大きさ
+        #if os(macOS)
+        #endif
+        s.alignStep()
+        if side == .left && !overview && s.lzw == 8 && s.roundView && s.alignT0 < 0 { roundViewStep() }
+        var sig: [Double] = [s.lViewYaw + s.lViewPitch * 3, s.p3 ? s.h3Prog() + Double(s.hoverAxis) * 7 + Double(s.hide3) * 3 + s.p3Cam().0 * 17 + s.p3Cam().1 * 19 : 0, s.p3 || s.lzw == 4 || s.lzw == 5 || s.lzw == 6 ? s.zwEyeNow() : 0, s.lzw == 5 ? s.d5CamK() : 0, s.extraR[0][0] + s.extraR[1][2] * 3 + s.extraR[2][3] * 5 + s.extraR[3][0] * 7 + s.extraR[0][1] * 11 + s.extraR[1][3] * 13, s.lzw == 7 ? s.axViewNow() : 0, s.pitch, s.roll, s.yaw, s.zw, s.viewYaw, s.viewPitch, s.viewDist, s.leftDist, s.camW, s.gloss, s.glare ? 1 : 0,
                              Double(s.layers), Double(s.mode), Double(s.hemi), Double(s.lzw), s.cutOn ? 1 : 0, Double(s.cutRef), s.cutAngDeg, s.cutWDeg, s.cutPhi, Double(s.cutKind), Double(s.planeDir), s.cutPos, s.cutSweep ? 1 : 0, Double(s.cut4Axis), s.wireW, s.wireWMap, s.wireT, s.wireAuto ? 1 : 0, s.followOn ? 1 : 0, s.followSlack, s.followDrift, s.diveT,
                              s.axes ? 1 : 0, s.axPlus ? 1 : 0, s.axThin ? 1 : 0, s.walk ? 1 : 0, s.marksOn ? 1 : 0, Double(s.cursor), Double(s.ovCursor), s.starDepth, s.autoYaw, s.autoPitch, s.diveYawOff, s.divePitchOff, s.thirdK, s.chaseDistS, s.chasePitchS, s.chaseYawS, Double(s.depth4), s.depth4K, s.depth4On ? 1 : 0, s.symGlow ? 1 : 0, s.trailW, Double(s.trailCol), s.clearAhead ? 1 : 0, s.poleEN ? 1 : 0, s.diveThird ? 1 : 0, s.chaseDist, s.chasePitch, s.chaseYaw, Double(s.shellModeNow), Double(s.polesMode), Double(s.spaceMode), s.starsPct, s.spaceNow ? 1 : 0, s.auto ? 1 : 0,
                              Double(view.drawableSize.width), Double(view.drawableSize.height),
@@ -876,6 +1238,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if (s.walk || s.marksOn), let src = wsrc {
             let w = src(); sig += [Double(w.trail.count), w.pos.x, w.pos.y, w.pos.z, w.pos.w, Double(w.marks.count), Double(w.hit.filter { $0 }.count), Double(w.poles.count)]
         }
+        sig.append(s.groundOn ? 1 : 0); sig += [groundK, s.groundYaw, s.groundPitch]   // 地上へ入る・出る間と首振りも描き直す
+        if s.groundOn, let src = wsrc { let w = src(); sig += [w.vL.x, w.vL.y, w.vL.z, w.vL.w, w.vU.x, w.vU.y, w.vU.z, w.vU.w] }   // 4D の地上：その場で向きを変えた時も描き直す
         if owner { HyperLabState.planWanted = s.walk && s.planOn; HyperLabState.railWanted = s.walk && s.railOn }
         if s.drillOn || s.drillK > 0 || s.runOn || s.tunnelNow || (s.chaosOn && (s.worldR < 0.9995 || s.expandOn || s.fillOn || s.rOnly)) { sig.append(CACurrentMediaTime()) }   // ドリル・内核の演出（ゆらぐ・脈打つ）の間は描き続ける
         if flashing || s.paneBusy || s.diveT != (s.diveOn ? 1 : 0) || (side == .right && (diveWipe || s.lightWrap || s.diveT > 0.05)) || (s.walk && [1, 3, 4].contains(s.cursor)) || (HyperLabState.planWanted && HyperLabState.planActive) { sig.append(CACurrentMediaTime()) }   // 光の彗星を出している間も（すじが流れる）   // 光っている間・寄っている間（星がまたたく）は、止まっていても描き続ける                 // 当たった瞬間の光の間は、止まっていても描き続ける
@@ -981,7 +1345,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let m = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1)))), ob = m.transpose * o
             if hypot(ob.x, ob.z) > 1e-3 { st.cutPhi = atan2(ob.z, -ob.x) }
         }
-        let key = side == .left ? "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
+        let key = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
         if builtKey != key {
             builtKey = key
             if side == .left { buildLeft() } else { buildRight() }
@@ -1053,6 +1417,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             hg.d.x = Float(effClamp); hl.d.x = Float(effClamp)
             hl.d.y = Float(HyperLabState.wireBackGray); hl.d.z = Float(HyperLabState.wireBackDark)   // 宇宙：殻と網目は控えめに（中の星が見えるよう）
             hg.r = SIMD4(Float(Self.R), Float(rMesh), 0, 0); hl.r = SIMD4(Float(Self.R), Float(rMeshW), 0, 0)
+            hzK = 0
+            if groundNow, let w = wsrc?() { hzPos = w.pos }
+            if side == .right && !overview && dvT > 0 && (Self.hzForce || (HyperLabState.walkRendererGet?()?.set.horizon ?? false)), let w = wsrc?() {
+                hzK = Self.diveEase(dvT).1; hzPos = w.pos
+            }
+            hg.bc = SIMD4(Float(hzK), groundNow ? Float(groundK) : 0, Float(Self.groundH), 0); hg.hp = SIMD4<Float>(hzPos); hg.gf = SIMD4<Float>(gF); hg.tr = SIMD4<Float>(effTr)
+            hl.bc = hg.bc; hl.hp = hg.hp; hl.gf = hg.gf; hl.tr = hg.tr
+            if groundNow { let k = Float(1 - groundK); hg.e.x *= k; hg.e.y *= k; hl.e.x *= k; hl.e.y *= k }   // 4D の地上：4D の奥行きのかすみ・ぼかしは使わない（奥行きの向きがちがう）
             // 自分のいる所の近くの殻・網目を濃く（さんぽの跡を出している時。4 方向・4 軸は強め、ほかは控えめ）
             if st.walk, let w = wsrc?() {
                 let k: Float = (st.shellModeNow == 1 || st.shellModeNow == 2) ? 1 : 0.6
@@ -1118,7 +1490,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 var hs = hg; hs.r.z = Float(st.cutPos * Self.R); hs.r.w = Float(st.cut4Axis); drawStars(e, u, hs, slice: true)
                 return
             }
-            if dvT == 0 || st.axesDive { drawAxes4(e, u) }           // ダイブの間も（「ズーム中も」を切ると出さない）
+            if (dvT == 0 || st.axesDive) && !groundNow { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない           // ダイブの間も（「ズーム中も」を切ると出さない）
             // 地図のカーソルのまわり：殻と網目だけを薄くして、カーソルを目立たせる（星は消さない）。上の地図は、ポリゴンごと抜く穴（holeIn）
             if overview, naviM == nil, st.walk, let w = (wsrc)?() {
                 let q = u.mvp * SIMD4(SIMD3<Float>(wPlace(w.pos).0), 1)
@@ -1241,7 +1613,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if st.spaceNow && st.shellModeNow == 1 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
             if dvT == 0 && !overview && st.rot2On && st.rot2Rings && !st.demoOn { drawRot2Rings(e, u) }
             if dvT == 0 && !overview && st.expandOn { drawExpand(e, u) }
-            if dvT == 0 || st.axesDive { drawAxisLabels(e, u) }
+            if (dvT == 0 || st.axesDive) && !groundNow { drawAxisLabels(e, u) }   // 4D の地上では軸の名前も出さない
             return
         }
         if let b = glassBuf {
@@ -1300,12 +1672,38 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func walkPlace(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) {
         let R = Self.R, camW = side == .right ? effCamW : st.camW
         if side == .right {                                                // 右はカメラの向きを使わない（camBasis は重いので、左の時だけ求める）
-            let v = effM * (p * R), s = camW / max(effClamp, camW - v.w) * Self.SCALE
-            return (SIMD3(v.x, v.y, v.z) * s, smoothstep(-0.1, 0.05, (v.w - R * R / camW) / R))
+            let v = effM * (p * R) + effTr, s = camW / max(effClamp, camW - v.w) * Self.SCALE
+            let fc = smoothstep(-0.1, 0.05, (v.w - R * R / camW) / R); return (SIMD3(v.x, v.y, v.z) * s, groundNow ? fc + (1 - fc) * groundK : fc)
+        }
+        if st.p3 {                                                       // 投影（新）・輪郭：輪と同じく 4D で回して、捨てる軸の向きから影を落とし、その球殻のずれ（演出）を足す
+            let (_, _, hh) = f3(), c = st.rot4(SIMD4<Double>(0, 0, 0, p.w))
+            var v = st.rot4(p)
+            if st.lzw == 3 {                                             // 投影（新）：輪は層の影（パンケーキ）の縁の大円なので、点も同じ平らなメントスへ。
+                //   傾いてパンケーキに厚みが出た時、厚みの向き g の成分を落とす（落とさないと、極や跡が輪の束の外へはみ出す）。回していない時は今までと同じ
+                func xyz(_ q: SIMD4<Double>) -> SIMD3<Double> { SIMD3(q.x, q.y, q.z) }
+                let Ux = st.rot4(SIMD4<Double>(1, 0, 0, 0)), Uy = st.rot4(SIMD4<Double>(0, 1, 0, 0)), Uz = st.rot4(SIMD4<Double>(0, 0, 1, 0))
+                var g = SIMD3<Double>(simd_dot(hh, xyz(Ux)), simd_dot(hh, xyz(Uy)), simd_dot(hh, xyz(Uz)))
+                g = simd_length(g) < 1e-6 ? SIMD3<Double>(0, 0, 1) : simd_normalize(g)
+                let u0 = SIMD3<Double>(p.x, p.y, p.z), u = u0 - g * simd_dot(u0, g)
+                v = c + Ux * u.x + Uy * u.y + Uz * u.z
+            }
+            let hid = simd_dot(hh, SIMD3(c.x, c.y, c.z))
+            return ((toL3(v) + hint3Dir() * (hid * 0.35)) * R, 1)
         }
         let eye = camBasis().0
-        var q = SIMD3(p.x, p.y, p.w); let l = simd_length(q); q = l < 1e-9 ? SIMD3(0, 0, 1) : q / l
-        let w = leftRot() * (q * R * 1.012)
+        var q = SIMD3(p.x, p.y, p.w)
+        if st.lzw == 4 {                                                 // 投影（回転）：輪と同じ写し方。Z-W で回した z・w を、目 k で（残る軸・z を出す所・縦）へ写す
+            //   z を出す所は k·z ＋ √(1−k²)·（入れかえた軸）
+            let cs = cos(st.zw), sn = sin(st.zw), zd = cs * p.z - sn * p.w, wd = sn * p.z + cs * p.w
+            let k = st.zwEyeNow(), kap = (max(0, 1 - k * k)).squareRoot(), ps = st.zwPsi
+            if st.zwAxis == 2 { q = SIMD3(k * zd + kap * p.x, p.y, wd) }
+            else { let a = p.x, b = k * zd + kap * p.y; q = SIMD3(a * cos(ps) - b * sin(ps), a * sin(ps) + b * cos(ps), wd) }
+            //   表面へは押し出さない（本当の影の場所：アナ極は赤い輪の真ん中、点は自分の層の輪の中に）
+            let w = leftRot() * (q * R), n = simd_length(w)
+            return (w, n < 1e-6 ? 1 : smoothstep(-0.15, 0.1, simd_dot(w / n, simd_normalize(eye - w)) * min(1, n / (R * 0.5))))
+        }
+        let l = simd_length(q); q = l < 1e-9 ? SIMD3(0, 0, 1) : q / l
+        let w = st.lzw == 5 ? left4(p) * (R * 1.012) : leftRot() * (q * R * 1.012)   // 4 軸（斜め）：目印も同じ 4D 回転と斜めの影で
         return (w, smoothstep(-0.15, 0.1, simd_dot(simd_normalize(w), simd_normalize(eye - w))))
     }
     /// 強い照り返しのよけ：殻が平たくなる向きでは、何枚もの殻の照り返しが同じ所へ重なって白いかたまりになる。少ない点で殻の照り返しを足して、
@@ -1323,6 +1721,25 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var flashing: Bool { let now = ProcessInfo.processInfo.systemUptime; return Journey.hitPulse.contains { now - $0.t < 1.0 } }
     // ---- ダイブ ----
     var effM = matrix_identity_double4x4, effCamW = 3.8, effClamp = 0.6, diveFov = 70.0
+    /// 地平球（さんぽの設定）：ダイブの間、自分から 90° より先を隠す強さ（寄るほど強く）と、そのコマの自分のいる所
+    var hzK = 0.0, hzPos = SIMD4<Double>(0, 0, 0, 1)
+    /// 4D の地上へ入る割合（0：全体の眺め → 1：地上の目）。入る・出る時に約 1 秒でなめらかに
+    var groundK = 0.0, groundKT = -1.0
+    static var hzForce = false                                         // 確かめの絵用：さんぽの窓がなくても地平球にする
+    /// 4D の地上：このコマで使っているか・4D の目の高さ（半径の倍。三人称のダイブと同じ）・目の場所へ動かす分・見る向き
+    var groundNow = false, effTr = SIMD4<Double>(0, 0, 0, 0), gF = SIMD4<Double>(0, 0, 0, 0)
+    static let groundH = 1.15, groundCam = 1.6
+    func hzVis(_ p: SIMD4<Double>) -> Double {
+        guard hzK > 0 || groundNow else { return 1 }
+        let l = simd_length(p); guard l > 1e-9 else { return 1 }
+        let q = p / l, c = simd_dot(q, hzPos); var a = 1.0
+        if hzK > 0 { a *= 1 - hzK * (1 - smoothstep(0.0, 0.2, c)) }
+        if groundNow {                                                    // 4D の地上：地平線の先と、目の前の 70° より外は描かない（シェーダーの hzA と同じ）
+            let H = Self.groundH, e = q - hzPos * H, fr = simd_dot(e, gF) / max(1e-5, simd_length(e))
+            a *= 1 - groundK * (1 - smoothstep(1 / H - 0.003, 1 / H + 0.003, c) * smoothstep(0.25, 0.4, fr))
+        }
+        return a
+    }
     /// おくれて追うカメラの向き（S³ の自分のいる所の接空間）と、彗星が画面の中で先へ出た分（3D）・カメラの傾き（バンク）
     var lagR: SIMD4<Double>?, lagU = SIMD4<Double>(), lagL = SIMD4<Double>(), lagT = 0.0
     var leadOff = SIMD3<Double>(), bank = 0.0, lagMix = 0.0
@@ -1346,9 +1763,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// ときどき彗星が画面の手前へ迫る強さ（0〜1）。たまにだけ（3 つのゆっくりした波が重なって強まる時。メリハリが大事）。
     ///   迫る間は、予定の道の矢印の間も詰めて見せる（望遠のように、奥行きが詰まって見える）
     var surgeK: Double {
-        guard side == .right, st.autoCam, !st.camHeld, dvThird > 0.3 else { return 0 }
+        guard side == .right, st.autoCam, dvThird > 0.3 else { return 0 }
+        let mix = st.noSink ? (st.camHeld ? 0 : 1) : st.surgeMix          // 書き出しは記録のまま。ふだんはオートの入り切り（ドラッグ・フリー）でなめらかに
+        guard mix > 1e-3 else { return 0 }
         let t = nowT, zw = max(0, sin(t * 0.21) * sin(t * 0.53 + 0.7) * sin(t * 0.083 + 2.1))
-        return smoothstep(0.3, 0.7, zw)
+        return smoothstep(0.3, 0.7, zw) * mix
     }
     // 目印の色の候補：金・暖かい白・水色・青白・桃色・若葉
     static let beadPalette: [SIMD4<Float>] = [SIMD4(1.0, 0.78, 0.35, 1), SIMD4(1.0, 0.93, 0.8, 1), SIMD4(0.5, 0.9, 1.0, 1), SIMD4(0.75, 0.85, 1.0, 1), SIMD4(1.0, 0.68, 0.9, 1), SIMD4(0.65, 1.0, 0.7, 1)]
@@ -1376,7 +1795,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// カメラの位置と、右・上・うしろ（画面の奥と逆）の向き
     func camBasis() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
         let ovFixed = ovMotion || naviM != nil                           // 2 枚の地図は、ドラッグの 3D の向きを使わない
-        var yaw = side == .left ? 0 : ovMotion ? ovViewYaw + ovSpin + st.ovDragYaw : ovFixed ? 0 : st.viewYaw, pit = side == .left ? 0 : ovMotion ? max(-1.45, min(1.45, ovPitch + st.ovDragPitch)) : ovFixed ? 0 : st.viewPitch, dist = side == .left ? st.leftDist : st.viewDist
+        var yaw = side == .left ? st.lViewYaw : ovMotion ? ovViewYaw + ovSpin + st.ovDragYaw : ovFixed ? 0 : st.viewYaw, pit = side == .left ? st.lViewPitch : ovMotion ? max(-1.45, min(1.45, ovPitch + st.ovDragPitch)) : ovFixed ? 0 : st.viewPitch, dist = side == .left ? st.leftDist : st.viewDist
         if ovMotion { dist *= ovZoomK }
         if side == .right && dvT > 0 {                              // ダイブ：見る向きは正面へ、3D のカメラは自分のいる所（原点）へ
             let (e1, e2) = Self.diveEase(dvT)

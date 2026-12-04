@@ -24,6 +24,8 @@ struct Uni {
     var BR = SIMD4<Float>(), BU = SIMD4<Float>(), BF = SIMD4<Float>()   // 体の向き（進む向きの枠。自分の模型の向き）
     var G0 = SIMD4<Float>(1, 0, 0, 0), G1 = SIMD4<Float>(0, 1, 0, 0), G2 = SIMD4<Float>(0, 0, 1, 0)   // 世界の xyz → 球層の網目の枠（行ごと。ウェブ版の uGridM）
     var DR = SIMD4<Float>(), DU = SIMD4<Float>(), DF = SIMD4<Float>()   // デモの模型の向き（置いた時の体の向き）
+    var WN = SIMD4<Float>(), WS = SIMD4<Float>(), WE0 = SIMD4<Float>(), WE1 = SIMD4<Float>(), WE2 = SIMD4<Float>()   // 地面と物体の世界：地面の上向き・太陽・地面の座標の枠
+    var world: Int32 = 0, wn: Int32 = 0, wh: Int32 = 0, wpad1: Int32 = 0   // wh：地面の穴の数
 }
 /// 星の見え方の値（シェーダーの StarU と同じ並び、112 バイト）
 struct StarU {
@@ -46,6 +48,8 @@ struct MkGPU { var c: SIMD4<Float>; var col: SIMD4<Float>; var info = SIMD4<Floa
 struct Settings {
     var fov = 70.0
     var maxD = 5.9, fog = 0.22, fade = 0.25, depth = 0.5
+    var horizon = false         // 地平球：自分から 90°（π/2）より先を隠す（中から見た S³ 全部。さんぽの景色・ダイブ）。本当の S³ では裏まで見えるので、見やすさのための表示
+    var maxDEff: Double { horizon ? min(maxD, Double.pi / 2) : maxD }   // 光の距離（地平球の時は π/2 まで）
     var passes = 4
     var shell = true, shellSolid = false, shellBare = false
     var solidWire = 0.6         // 立体の殻の時の網目（ワイヤー）の濃さ。ウェブ版は 0.35
@@ -89,6 +93,8 @@ struct Settings {
     var lens = 0                // 0 ふつう・1 魚眼・2 360°
     var circ = false            // 管：経線（x・y・z と w の大円）と赤道の輪（ウェブ版の既定は OFF。重い）
     var room = false            // 120 胞体の部屋の辺
+    var world = false           // 地面と物体のある世界（テスト）：S³ の中に地面（大球面）と、地面に乗った玉・塔・木を置く
+    var worldHit = true         // 　地面と物体にぶつかる（地面より下へ行かない・物体を通りぬけない）
     var roomLines = true        // 部屋の辺を光る線で描く（軽い）。切ると前の管（画素ごとに光の道をたどる。いちばん重い）
     var lineCrisp = false       // 線の見え方：やわらか（標準。殻の上で決まった角度の太さで、近い線ほど太く遠近感が出る）／くっきり（網目の線と玉のふちを画面で lineW 画素）
     var lineW = 1.8             // くっきりの時の網目の線の太さ（画素）
@@ -348,7 +354,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         do { library = try device.makeLibrary(source: src, options: opts); libs["00"] = library } catch {
             fputs("シェーダーの組み立てに失敗：\(error)\n", stderr); return nil
         }
-        precondition(MemoryLayout<Uni>.stride == 416, "Uni の並びがシェーダーと合わない")
+        precondition(MemoryLayout<Uni>.stride == 512, "Uni の並びがシェーダーと合わない")   // 地面と物体の世界の値（float4 × 5 ＋ int × 4）で 416 → 512
         super.init()
         game.onButton = { [weak self] k in DispatchQueue.main.async { self?.onPad?(k) } }
     }
@@ -465,7 +471,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let GM = gridM()                                           // 網目の枠 → 世界。シェーダーへは逆（転置）＝世界 → 網目の枠を行ごとに
         u.G0 = SIMD4<Float>(Float(GM[0][0]), Float(GM[1][0]), Float(GM[2][0]), 0); u.G1 = SIMD4<Float>(Float(GM[0][1]), Float(GM[1][1]), Float(GM[2][1]), 0); u.G2 = SIMD4<Float>(Float(GM[0][2]), Float(GM[1][2]), Float(GM[2][2]), 0)
         u.res = SIMD2(Float(width), Float(height))
-        u.tanF = Float(tan(min(150, set.fov) * d2r / 2)); u.maxD = Float(set.maxD)
+        u.tanF = Float(tan(min(150, set.fov) * d2r / 2)); u.maxD = Float(set.maxDEff); u.xpad2 = set.horizon ? Float(Double.pi / 2) : 0   // xpad2：地平球のふち（そこへ向けて薄く消す）
         // もや・透けは決まった距離でかかる（宇宙の大きさ R 倍）
         u.fog = Float(set.fog * (set.grand ? 1.6 : 1) * set.uniR); u.fade = Float(set.fade * set.uniR); u.uni = Float(set.uniR); u.depth = Float(set.depth)
         u.shellOp = Float(set.shellOp); u.shellBack = Float(set.shellBack); u.shellRange = Float(set.shellRange)
@@ -475,6 +481,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let gK = set.wireFloor * max(0, min(1, log10(max(set.uniR, 1))))
         u.shCut = Float(min(set.shellRange, gK > 0 ? max(fogCut, 2 * Double.pi) : fogCut))
         if Renderer.noCut { u.shCut = Float(set.shellRange) }     // 計測用（打ち切りなしと比べる。S3_NOCUT=1）
+        u.shCut = min(u.shCut, u.maxD)                             // 地平球の時は、その先の殻を調べない
         u.shMin = Float(shellMinTheta)                              // いちばん内側の殻（極の玉より外に。ウェブ版の shellMinTheta）
         u.shellLum = Float(set.shellLum); u.gridSt = Float(set.grand ? Double.pi / 36 : Double.pi / 12)
         u.shellN = Int32(max(2, min(61, set.shellNEff))); u.shell = set.shell ? 1 : 0
@@ -493,6 +500,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         if set.cine { u.edr = max(u.edr, 1.2) }                    // 映画のような光：線の芯は白より少し明るく（色の締めで丸め、あふれる光にもなる）
         u.circ = set.circ ? 1 : 0; u.room = set.room && !set.roomLines ? 1 : 0; u.lineW = set.lineCrisp ? Float(set.lineW) : 0; u.solidWire = Float(set.solidWire)
         u.pixAng = Float((set.lens == 2 ? Double.pi : fov * d2r) / Double(max(1, height)))
+        if set.world {                                                   // 地面と物体の世界（テスト）：はじめて出す時、今いる所の足もとに地面を置く
+            if world == nil { buildWorld() }
+            if let w = world { u.world = 1; u.wn = Int32(w.balls.count); u.wh = Int32(w.holes.count); u.WN = SIMD4<Float>(w.N); u.WS = SIMD4<Float>(w.S); u.WE0 = SIMD4<Float>(w.E[0]); u.WE1 = SIMD4<Float>(w.E[1]); u.WE2 = SIMD4<Float>(w.E[2]) }
+        } else if world != nil { world = nil }
         return u
     }
     /// 殻の表：i 番目の殻の w の値（±cos θ）と色（ウェブ版のシェーダーの shellW・shellCol と同じ式を、1 コマに 1 回だけ）
@@ -656,6 +667,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setFragmentBytes(Renderer.roomPlanes, length: MemoryLayout<SIMD4<Float>>.stride * 12, index: 3)
         enc.setFragmentBytes(Renderer.nebBlobs, length: MemoryLayout<SIMD4<Float>>.stride * Renderer.nebBlobs.count, index: 4)
         enc.setFragmentTexture(noise3D, index: 1)
+        var wo = world?.gpu ?? []; if wo.isEmpty { wo = [.zero, .zero] }
+        enc.setFragmentBytes(wo, length: MemoryLayout<SIMD4<Float>>.stride * wo.count, index: 5)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if set.room && set.roomLines, let rb = roomSegBuf {             // 120 胞体の部屋の辺：光る線（近回りと遠回りの 2 つの像）。星と同じ写し方
             var ru = StarU(P: u.P, R: u.R, U: u.U, F: u.F, res: u.res, tanF: u.tanF, fovY: u.fovY, lens: u.lens, fog: Float(set.fog),
@@ -805,6 +818,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         shapeAvg += (raw - shapeAvg) * (1 - exp(-dt / 45))
         let m0 = coastM; coastM = raw / max(0.3, shapeAvg); coastA = (coastM - m0) / dt
     }
+    var world: S3World? = nil                                     // 地面と物体の世界（テスト。RendererWorld.swift）
     /// ドリル（超球の窓）：0 掘り始め・1 中心（特異点）を抜けて反対側の点へ・3 鏡の世界で抜ける・2 着いた。掘っている間は S³ の上を歩かない（世界の大きさだけ変わる）
     var drillHold = false
     func drillEvent(_ e: Int) {
@@ -1033,6 +1047,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 lastBand = band
             }
         }
+        worldCollide(dt)                                                 // 地面と物体の世界：ぶつかる・穴を落ちる
     }
     /// 巻き戻し：通ってきた軌跡の点を、新しい方から順に ds だけ逆にたどる（体の向きはそのまま＝後ろ向きに戻る）。S² の仲間も同じ割合で
     func rewindStep(_ ds: Double) {
@@ -1098,7 +1113,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for (k, m) in FIXED.enumerated() {
             let c = max(-1, min(1, dot4(p, m.c))), t = acos(c)
             let dv = m.c - p * c, l = simd_length(dv)
-            guard l > 1e-6, t <= set.maxD, let sp = screenPos(dot4(dv, F.R) / l, dot4(dv, F.U) / l, dot4(dv, F.L) / l, aspect: aspect),
+            guard l > 1e-6, t <= set.maxDEff, let sp = screenPos(dot4(dv, F.R) / l, dot4(dv, F.U) / l, dot4(dv, F.L) / l, aspect: aspect),
                   abs(sp.0) <= 1.02, abs(sp.1) <= 1.02 else { continue }
             out.append(PoleLab(x: sp.0, y: sp.1, name: MapRenderer.poleName(m) + " " + String(format: "%.2f", t), col: poleCol(k), d: t, isN: m.label == "N"))
         }

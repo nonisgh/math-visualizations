@@ -55,6 +55,16 @@ extension HyperLabRenderer {
     func tickAutoCam(_ dt0: Double) {
         let dt = min(0.1, max(0, dt0))                                     // コマがつかえた時も、カメラが飛ばない
         tickPadCam(dt)
+        // フリーカメラを入れた瞬間：今のオートの角度と寄りを、手で回した分と距離へ移す（見え方はそのまま。そこから自由に動かす）
+        if st.freeArm {
+            st.freeArm = false
+            st.diveYawOff += st.autoYaw * st.thirdK; st.divePitchOff = max(-1.4, min(1.4, st.divePitchOff + st.autoPitch * st.thirdK))
+            st.chaseDistS *= 1 + (st.showDist - 1) * st.thirdK; st.showDist = 1; sdV = 0
+            st.freeDist = st.chaseDist > 1e-6 ? st.chaseDistS / st.chaseDist : 1
+            camQ = simd_quatd(angle: st.showRoll, axis: SIMD3(0, 0, 1)); camW = .zero
+            st.autoYaw = 0; st.autoPitch = 0
+        }
+        st.surgeMix += ((st.autoCam && !st.camHeld ? 1 : 0) - st.surgeMix) * (1 - exp(-dt * 2))
         var ty = 0.0, tp = 0.0
         if st.autoCam && st.diveLive > 0.3 && !st.camHeld {
             st.autoT += dt
@@ -276,7 +286,39 @@ extension HyperLabRenderer {
     func diveSetup() {
         tickOvShot(); tickNavi()
         let m0 = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1))))
-        effM = m0; effCamW = st.camW; effClamp = 0.6
+        effM = m0; effCamW = st.camW; effClamp = 0.6; effTr = .zero; groundNow = false
+        // 4D の地上（ダイブしていない間）：4D の目を自分のいる所の上（半径の groundH 倍）に置き、進む向きを横に見る。
+        //   回したあとの座標：x′ 右・y′ 上（惑星の外向き）・z′ もう 1 つの横（さんぽの上）・w′ 見る向きの逆。目が (0, 0, 0, groundCam) に来るよう、回したあとに足す
+        //   ダイブ中も地上のまま（groundHold で dvT を 0 にしている）。入る・出る時は全体の眺めから約 1 秒でなめらかに下りる・上がる
+        if side == .right && !overview {
+            let now = nowT, dt = groundKT < 0 ? 1.0 : min(0.1, max(0, now - groundKT)); groundKT = now
+            if !st.groundOn && st.diveT > 0 { groundK = 0 }                              // ダイブ中に切った時は、すぐダイブのカメラへ
+            let to = st.groundOn ? 1.0 : 0.0
+            groundK += (to - groundK) * (1 - exp(-dt * 4))
+            if abs(to - groundK) < 2e-3 { groundK = to }
+        }
+        if groundHold && groundK > 0, let w = (wsrc)?(), simd_length(w.vL) > 0.5 {
+            let s = w.pos
+            // 首振り：進む向き vL を、右 vR の方へ yaw、上（惑星の外向き s）の方へ pitch だけ回した向きを見る。もう 1 つの横 vU はそのまま
+            let cy = cos(st.groundYaw), sy = sin(st.groundYaw), cp = cos(st.groundPitch), sp = sin(st.groundPitch)
+            let h = w.vL * cy + w.vR * sy, f = h * cp + s * sp
+            let rt = w.vR * cy - w.vL * sy, up = s * cp - h * sp
+            var rows = [rt, up, w.vU, -f]
+            if simd_double4x4(rows: rows).determinant < 0 { rows[2] = -rows[2] }
+            let mg = simd_double4x4(rows: rows), k = groundK, ke = k * k * (3 - 2 * k)
+            // 回したあと、目（自分のいる所の groundH 倍の所）が (0, 0, 0, groundCam) に来るように足す
+            let tg = SIMD4<Double>(0, 0, 0, Self.groundCam) - mg * (s * (Self.groundH * Self.R))
+            if ke >= 1 { effM = mg } else {
+                let m = m0 + (mg - m0) * ke
+                var c = [m.columns.0, m.columns.1, m.columns.2, m.columns.3]   // 正規直交に直す（グラム・シュミット。列ごと）
+                for i in 0..<4 { for j in 0..<i { c[i] -= c[j] * simd_dot(c[i], c[j]) }; let l = simd_length(c[i]); if l > 1e-9 { c[i] /= l } }
+                effM = simd_double4x4(columns: (c[0], c[1], c[2], c[3]))
+            }
+            effCamW = st.camW + (Self.groundCam - st.camW) * ke; effClamp = 0.6 + (0.1 - 0.6) * ke
+            effTr = tg * ke
+            groundNow = true; gF = f; hzPos = s
+            return
+        }
         guard side == .right, dvT > 0, let w = (wsrc)?(), simd_length(w.vL) > 0.5 else { return }
         let (e1, e2) = Self.diveEase(dvT)
         // 景色と同じ向き：自分のいる所 → 4D の手前（w）、見ている向き → 画面の奥（−z）、上 → 上（y）、右 → 鏡にした x（画面の右）

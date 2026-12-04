@@ -655,6 +655,12 @@ struct PanelContent: View {
                 Toggle("経線・赤道の輪（管）", isOn: model.b(\.circ))
                 Toggle("120 胞体の部屋の辺", isOn: model.b(\.room))
                 Toggle("　光る線で描く（軽い。切ると前の管・とても重い）", isOn: model.b(\.roomLines)).disabled(!model.r.set.room)
+                Toggle("地面と物体のある世界（テスト）", isOn: model.b(\.world))
+                if r.set.world {
+                    Toggle("　ぶつかる（地面より下へ行かない・物体を通りぬけない）", isOn: model.b(\.worldHit))
+                    Button("　地面と物体を、今いる所に置き直す") { r.world = nil; model.changed() }
+                    note("S³ の中の「平らな地面」は大球面。まっすぐな光の道はどれも地面と交わるので、上を見ても遠くの地面が見える。ちょうど地面の反対側（π）の金色の玉は、どの向きを見ても大きく見える。地面は S³ をちょうど半分ずつに分け、下の半分は裏の世界（夕暮れの砂漠・紫の湖）。光る輪の穴の上に来ると落ちて、上下が入れかわって裏の世界に立つ（目の前 0.3 に 1 つ）")
+                }
                 Picker("レンズ", selection: Binding(get: { r.set.lens }, set: { v in
                     r.set.lens = v
                     if v == 1 && r.set.fov < 150 { r.set.fov = 180 }       // ウェブ版と同じ：魚眼にしたら 180°、ふつうに戻したら 110° まで
@@ -662,6 +668,8 @@ struct PanelContent: View {
                     model.changed() })) { Text("ふつう").tag(0); Text("魚眼").tag(1); Text("360°").tag(2) }.pickerStyle(.segmented)
                 if r.set.lens != 2 { row("視野角", \.fov, 30, r.set.lens == 1 ? 360 : 150, "%.0f°") }
                 row("光の距離", \.maxD, 1, 6.4)
+                Toggle("地平球：90° より先を隠す（近い半分だけを映す）", isOn: model.b(\.horizon))
+                if r.set.horizon { note("自分から 90°（π/2）より遠い所を隠す表示。遠くの物は地平球を越えた所で小さく薄く現れ、近づくほど大きくなる。本当の S³ では光が裏まで回り込むので、裏まで見えるのが正しい見え方（これは見やすさのための表示）。超球の窓のダイブにも効く") }
                 row("宇宙の大きさ（log₁₀ R）", \.uniL, 0, 3)
                 Toggle("速さを宇宙に合わせる（×17 より大きくしても 1 周の時間はそのまま。景色の細かさだけ広く）", isOn: model.b(\.uniSpeed))
                 Toggle("殻を宇宙に合わせる（実験：×17 より大きい分だけ球層を増やす。層数 × R ÷ 17、最大 61。超球の窓も 61 まで、地図は 21 まで）", isOn: model.b(\.shellUni))

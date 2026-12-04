@@ -102,7 +102,7 @@ extension HyperLabView {
         .controlSize(.small)
         .onAppear {
             HyperLabState.walkShut = st.shutWalk; HyperLabState.shutAuto = st.shutAuto; HyperLabState.opModeNow = st.opMode
-            // 超球の窓のショートカットキー：4 球層の色を 4 方向レインボー ⇄ レインボー、D ダイブ（自動で寄る）⇄ 戻る、スペース パネルを隠す ⇄ 出す、O 操作モード、K ナイフモード、B ドリル
+            // 超球の窓のショートカットキー：4 球層の色を 4 方向レインボー ⇄ レインボー、D ダイブ（自動で寄る）⇄ 戻る、スペース パネルを隠す ⇄ 出す、O 操作モード、K ナイフモード、0 左右の見る向きを正面へ、9 右の超球を左の球の角度へ、B ドリル
             let hs = st
             HyperLabState.worldRFromWalk = { [weak hs] v in if let st = hs, abs(st.worldR - v) > 1e-9 { st.worldR = v } }
             HyperLabState.padAction = { [weak hs] a in
@@ -123,6 +123,8 @@ extension HyperLabView {
                 case " ": st.panelHidden.toggle(); return true
                 case "o", "O": st.opMode.toggle(); return true
                 case "b", "B": st.startDrill(); return true
+                case "0": st.resetViews(); st.bump(); return true          // 左右の見る向き（カメラ）だけを正面へ（4D の角度は変えない）
+                case "9": st.alignRightToLeft(); st.bump(); return true    // 右の超球の見る角度を、左の球の角度へそろえる
                 case "k", "K": st.knifeOn.toggle(); if !st.knifeOn { st.knifeLon = nil; st.knifeDown = false }; st.bump(); return true
                 default: return false
                 }
@@ -256,9 +258,55 @@ extension HyperLabView {
             }
             HStack(spacing: 10) {
                 Text("Z-W を左の球で").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: Binding(get: { st.lzw }, set: { st.lzw = $0; st.bump() })) { Text("断面").tag(0); Text("影（投影）").tag(1); Text("両方").tag(2) }
-                    .pickerStyle(.segmented).frame(width: 210).labelsHidden()
-                    .help("断面：z′＝0 で切った円（断面と交わらなくなると消える）。影：z の向きから見た影。輪は消えず、各層が平たい楕円体（パンケーキ）に。両方：断面の輪＋影を薄く")
+                Picker("", selection: Binding(get: { st.lzw }, set: { if st.roundView { if st.lzw == 8 && $0 != 8 { st.roundEnd() } else if st.lzw != 8 && $0 == 8 { st.roundBegin() } }; st.lzw = $0; if $0 != 4 { st.zwMorph = 0 }; if $0 != 5 { st.d5CamOn = false; st.extraR = matrix_identity_double4x4 }; st.zwEyeOn = false; if $0 == 3 || $0 == 8 { st.p3Capture() }; st.bump() })) { Text("断面").tag(0); Text("影（投影）").tag(1); Text("両方").tag(2); Text("投影（新）").tag(3); Text("投影（回転）").tag(4); Text("4D 変身").tag(5); Text("両方（新）").tag(6); Text("軸入れかえ").tag(7); Text("輪郭").tag(8) }
+                    .pickerStyle(.segmented).frame(width: 720).labelsHidden()
+                    .help("断面：z′＝0 で切った円（断面と交わらなくなると消える）。影：z の向きから見た影。輪は消えず、各層が平たい楕円体（パンケーキ）に。両方：断面の輪＋影を薄く。4D 変身：ふだんは 3D の球（x・y・w、輪は球殻の輪郭）。⇧ を押している間は、右の超球と同じ角度・同じ見え方（x・y・z、w は遠近）へ変身し、⇧＋横ドラッグで Z-W を回す。離すと 3D の球へ戻る（見る角度は右と同じ角度のまま、矢印は体の軸の今の向きで）。軸入れかえ：⇧ を押すたびに見える軸が x・y・w → y・z・w → z・x・w と入れかわる（いつも w と、ほかの 2 本。切る面が 0.35 秒で回る）。ドラッグは見えている 2 本と w の回転（X-W・Y-W・Z-W の 3 つ全部がドラッグで回せる）。絵は断面（前の組で回した角度は残るので、組を入れかえると輪が消えたりずれたりする）。輪郭：投影（新）と同じで、輪を影（パンケーキ）の外側の線で描く。Z-W で 0° はだ円、90° は正円の同心円（右の超球に近い見え方）になり、また回るとパンケーキに戻る。投影（新）：座標軸を出している時、左の球の x・y・z の札をクリックすると、その軸を捨てて、つぶれをそこへ移せる（⇧＋横ドラッグはつぶれている軸と w の回転に）。まっすぐの影（輪は本当の大きさで、上下が同じだけつぶれ、180° で裏返る）。見えない z の分は、右の超球の z が向いている向きそのものへ少しずらし（右の見る向きにいつもついていく）、手前ほど明るく。真ん中の大円は動かない。投影（回転）：⇧ で Z-W を回す間は「z を見る目」（y の所に z を出す。y の矢印が z に）で、輪は元の大きさのまま束ごと傾く。⇧ を離すと、元の x・y・w の目へなめらかに戻る（点線は輪の束の軸）。4 軸（斜め）：左の球も 4D で回して、1 本の軸を斜めに描く平行な影で写す（どの回転も右と対応）。座標軸を出している時は、左の球の x・y の札をクリックすると、その軸が z に化ける（y なら上下ドラッグ、x なら左右ドラッグが Z-W に。もう一度クリックで元へ）。Z-W だけなら右と対応、ほかの傾きも足すと少しずれる。各層の輪が、右の同じ色の球殻の奥行き（w′）と同じ高さに動く（右で手前に来て大きく見える層ほど、z(w) の矢印の向きへ）")
+            }
+            HStack(spacing: 10) {
+                Text("投影（回転）で手を離すと").font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: Binding(get: { st.zwBack }, set: { st.zwBack = $0; st.bump() })) { Text("つぶす").tag(1); Text("断面").tag(0); Text("超球の輪郭（試作）").tag(2) }
+                    .pickerStyle(.segmented).frame(width: 300).labelsHidden().disabled(st.lzw != 4)
+                    .help("z を見る目（⇧ で回す間・軸を化けさせた間）から戻る時の形。つぶす：輪は本当の大きさのまま、傾きを戻しながら真ん中の軸へ寄って、つぶれた形（影の赤道）に。断面：z＝0 の切り口に（大きく回したままだと外側の輪が消える）。超球の輪郭（試作）：つぶすを本物の影に。各層の影は厚み r·|sinθ| の平たいだ円体で、輪はその見えている外側の線（見る向きで形が変わる）。輪の束の外側は、いつも超球の影（半径 1 の球）にぴったり")
+            }
+            HStack(spacing: 10) {
+                Toggle("輪郭を正円の向きから見る", isOn: Binding(get: { st.roundView }, set: { st.roundView = $0; if $0 { st.roundBegin() } else { st.roundEnd() }; st.bump() })).toggleStyle(.switch).font(.caption).fixedSize().disabled(st.lzw != 8)
+                    .help("輪郭：左の球の見る向きを、輪が正円に見える向きへ自動で向ける。層の影（パンケーキ）はどれも同じ向きの、よこ r・r で厚みだけうすい形なので、厚みの向きから見ると全部の輪がゆがみのない正円（大きさ r）になる。ずらしは投影（新）と同じ。オンにした時と ⇧＋ドラッグ（形が変わる回転）の間は、すーっと正円の向きへついていく（矢印も一緒に回る）。ふつうのドラッグで回すと追いかけるのをやめる（かたまりの回転は、正円の向きから見ると打ち消されて見えないので）。もう一度正円にしたい時は ⇧＋ドラッグか、スイッチを入れ直す。スイッチを切る・ほかのモードへ移ると、入れる前の見る向きへ戻る。0° ではメントスの山を真上から見る形になり、高さの差は見えにくい")
+            }
+            HStack(spacing: 10) {
+                Text("両方（新）の内側の輪").font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: Binding(get: { st.zwSink }, set: { st.zwSink = $0; st.bump() })) { Text("暗く").tag(0); Text("遠近").tag(1); Text("両方").tag(2) }
+                    .pickerStyle(.segmented).frame(width: 170).labelsHidden().disabled(st.lzw != 6)
+                    .help("両方（新）：太い輪は影の赤道（高さ w·cosθ＝右の球殻の奥行き、大きさはそのまま）で、Z-W で回すと球の内側へ入りこみ、180° でまた表へ。細い輪は断面（z′＝0 の切り口、表面のわく）。同じ層は細い線でつながる。⇧ を押している間は Z-W の世界線（y の所に z が入った x・z・w の世界）。⇧＋横ドラッグで Z-W を回すと、輪の束がかたまりのまま傾き、中心が大円をえがく。回したあとは離してもそのまま（輪の束も w の向きも傾いたまま）、⇧ をポンと押すと元の世界（つぶれた形）へ戻る。暗く：入りこんだ深さで暗く。遠近：カメラから見て奥の側ほど暗く")
+                Toggle("右の見方で面も", isOn: Binding(get: { st.zwFace }, set: { st.zwFace = $0; st.bump() })).toggleStyle(.switch).font(.caption).fixedSize().disabled(st.lzw != 6)
+                    .help("⇧ で「右の見方」にした時、球殻をうすいガラスの面でも描く（右の超球とそっくりに）。左の見方へ戻ると面が消えて輪郭の輪だけになる")
+            }
+            HStack(spacing: 10) {
+                Text("4 軸で斜めにする軸").font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: Binding(get: { st.proj4 }, set: { st.proj4 = $0; st.bump() })) { Text("まっすぐ").tag(1); Text("斜め").tag(0) }
+                    .pickerStyle(.segmented).frame(width: 130).labelsHidden().disabled(st.lzw != 5)
+                    .help("写し方。まっすぐ：見えない向きを直角に写す（右の超球と同じ考え方。全体の輪郭はいつも正円の球、回すと中の輪がだ円にゆがむ）。斜め：見取り図のような斜めの影（中の輪は円のまま、全体の輪郭が卵形に）")
+                Picker("", selection: Binding(get: { st.obl4 }, set: { st.obl4 = $0; st.bump() })) { Text("x").tag(0); Text("y").tag(1); Text("z").tag(2); Text("w").tag(3) }
+                    .pickerStyle(.segmented).frame(width: 160).labelsHidden().disabled(st.lzw != 5)
+                    .help("4 軸（斜め）：左の球も右と同じ 4D の回転を全部かけて、選んだ軸を斜めに短く描く平行な影で 3D に写す（見取り図の奥行きと同じ）。球殻ごとに xy・xz・yz の 3 つの円。左の球の札をクリックしても選べる")
+            }
+            if st.lzw == 5 {                                                // 4 軸（斜め）：4 次元らしい回転は w を使う 3 つ。3D の回転（x-y・x-z・y-z）は右の超球のドラッグで
+                HStack(spacing: 10) {
+                    Text("4D の回転（w を使う 3 つ）").font(.caption).foregroundStyle(.secondary)
+                    slider("前後 Y-W", Binding(get: { st.pitch * 180 / .pi }, set: { st.pitch = $0 * .pi / 180; st.bump() }), -180, 180).frame(width: 190)
+                        .help("y と w の面で回す（左の球の上下ドラッグと同じ）")
+                    slider("左右 X-W", Binding(get: { -st.roll * 180 / .pi }, set: { st.roll = -$0 * .pi / 180; st.bump() }), -180, 180).frame(width: 190)
+                        .help("x と w の面で回す（左の球の左右ドラッグと同じ）")
+                    slider("Z-W", Binding(get: { st.zw * 180 / .pi }, set: { st.zw = $0 * .pi / 180; st.bump() }), -180, 180).frame(width: 170)
+                        .help("z と w の面で回す（⇧＋横ドラッグと同じ）")
+                    Text("3D の回転は右の超球をドラッグ").font(.caption2).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    Text("4 軸の見やすさ").font(.caption).foregroundStyle(.secondary)
+                    slider("斜めの長さ", Binding(get: { st.oblLen }, set: { st.oblLen = $0; st.bump() }), 0.15, 1.2, fmt: "%.2f").frame(width: 200)
+                        .help("斜めに描く軸の長さ。短いほど右の超球の写し方に近く、回した時のゆがみ（ぐらつき）が小さい。長いほど 4 本目がよく見える")
+                    slider("遠近", Binding(get: { st.persp4 }, set: { st.persp4 = $0; st.bump() }), 0, 1, fmt: "%.2f").frame(width: 170)
+                        .help("見えない向き（写すと消える 4D の向き）の手前に来た球殻ほど大きく明るく、奥ほど小さく暗く（右の超球の遠近と同じ考え方）。0 でなし")
+                }
             }
         }
     }
@@ -406,6 +454,12 @@ extension HyperLabView {
                         .help("ズーム（三人称）の時、よく見える角度へ自動で：ゆっくり周りを漂い、曲がる時は外側へ回り込む。きついカーブや垂直に近い動きの時は、水平の目線から真上近くへ大きく展開して、曲がる道すじ全体を見せる（ダイナミック）。ドラッグで回すとその間は止まる")
                     Toggle("ショーカメラ", isOn: $st.camShow).toggleStyle(.switch).font(.caption).fixedSize().disabled(!st.diveThird || !st.autoCam)
                         .help("オートカメラの仲間：カーブが近づくと彗星の真後ろの低い所へ回り込んで、ターンを後ろから見せる。まっすぐな所では 7 秒ごとにランダムに、大きく引いた全体も交えて、斜め右上（傾ける）・右の真横・真上の近く・斜め左上（傾ける）・左の真横・高く引いた全体・低い斜め後ろ、と角度を切りかえる。下から見上げて、彗星を画面の左上・右上に置く構図も（極めぐりのショーと相性がいい）")
+                    Toggle("地平球", isOn: Binding(get: { HyperLabState.walkRendererGet?()?.set.horizon ?? false }, set: { HyperLabState.walkRendererGet?()?.set.horizon = $0; st.bump() })).toggleStyle(.switch).font(.caption).fixedSize().disabled(HyperLabState.walkRendererGet?() == nil)
+                        .help("中から見た S³ で、自分から 90°（π/2）より先を隠す（近い半分だけを映す表示）。遠くの殻・極・跡は、地平球を越えた所で小さく薄く現れて、近づくほど大きくなる。ダイブ（一人称・三人称）とさんぽの景色の両方に効く（さんぽの設定と同じスイッチ）。本当の S³ では光が裏まで回り込むので、裏まで見えるのが正しい見え方")
+                    Toggle("4D の地上", isOn: Binding(get: { st.groundOn }, set: { st.groundOn = $0; if $0 { st.viewYaw = 0.35; st.viewPitch = 0.15; st.groundYaw = 0; st.groundPitch = 0 }; st.bump() })).toggleStyle(.switch).font(.caption).fixedSize()
+                        .help("S³ を 4 次元の惑星の地面とみなして、4 次元人が自分のいる所の少し上（半径の 15%）から、進む向きを横に見た景色を右の画面に出す（ダイブ中も地上のまま）。光は 4 次元をまっすぐ進み、惑星の中身にさえぎられるので、地平線（約 30° 先）の向こうは見えない。球殻・極・跡は地面の上の物で、進むと地平線から地面にそって現れる。右の画面は 4 次元人の目に映る 3 次元の景色（下が地面・上が空）。ドラッグで首を振る（目はそのまま、見る向きだけ。入れ直すと正面へ）。⌥＋ドラッグで、目に映った景色をまわりから眺める")
+                    Toggle("フリーカメラ", isOn: Binding(get: { st.freeCam }, set: { st.freeCam = $0; if $0 { st.setFreeDist(st.chaseDistS / max(1e-6, st.chaseDist)); st.freeArm = true }; st.bump() })).toggleStyle(.switch).font(.caption).fixedSize().disabled(!st.diveThird)
+                        .help("ズーム（三人称）のカメラを自由に：ドラッグ（コントローラーのカメラのスティックでも）で彗星のまわりを回すと、離してもそこに止まる。スクロール・ピンチで寄る・引く。入れた時の見え方から始まり、その間はオート・ショーカメラと先回りの動きはお休み。切ると、オートカメラ（切っていれば 後ろ・見下ろす・斜め の角度）へゆっくり戻る。スライダーの値は変えない")
                     Picker("", selection: $st.showMode) { Text("A").tag(0); Text("B").tag(1) }
                         .pickerStyle(.segmented).frame(width: 70).labelsHidden().disabled(!st.diveThird || !st.autoCam || !st.camShow)
                         .help("ショーカメラの演出。A：いろいろな構図を順に回して、カーブでは真後ろの斜めに構える。B：ジェットコースターのように、先の落ち込み・昇り・急カーブを読んで先回りする（落ち込みでは前の高い所へ舞い上がり、向かってくる彗星を見下ろす）。どちらもゆっくり落ち着いて動く")

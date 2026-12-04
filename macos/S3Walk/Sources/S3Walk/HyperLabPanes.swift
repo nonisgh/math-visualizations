@@ -101,11 +101,26 @@ struct SeePane: UIViewRepresentable {
 }
 #endif
 #if os(macOS)
+/// 超球の窓の画面：スクロールを受ける（フリーカメラの寄る・引く）
+final class HLPaneView: MTKView {
+    var onScroll: ((Double) -> Bool)?
+    override func scrollWheel(with e: NSEvent) {
+        let k = e.hasPreciseScrollingDeltas ? 0.004 : 0.08
+        if onScroll?(Double(e.scrollingDeltaY) * k) == true { return }
+        super.scrollWheel(with: e)
+    }
+}
 struct HyperPane: NSViewRepresentable {
     let side: HyperLabRenderer.Side; let st: HyperLabState; var overview = false; var motion = false; var wipe = false; var wipeMain = false; var wipeFirst = false
     final class Holder { var r: HyperLabRenderer? }
     func makeCoordinator() -> Holder { Holder() }
-    func makeNSView(context: Context) -> MTKView { let v = MTKView(); context.coordinator.r = HyperLabRenderer(side: side, state: st, view: v); context.coordinator.r?.overview = overview; context.coordinator.r?.ovMotion = motion; context.coordinator.r?.diveWipe = wipe; context.coordinator.r?.wipeMain = wipeMain; context.coordinator.r?.wipeFirst = wipeFirst; v.delegate = context.coordinator.r; return v }
+    func makeNSView(context: Context) -> MTKView {
+        let v = HLPaneView(), st = st, overview = overview, motion = motion, wipe = wipe, wipeFirst = wipeFirst
+        v.onScroll = { dy in                                              // フリーカメラ：スクロールで寄る・引く（ほかの時は今まで通り）
+            guard st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) else { return false }
+            st.setFreeDist(st.freeDist * exp(-dy)); st.bump(); return true
+        }
+        context.coordinator.r = HyperLabRenderer(side: side, state: st, view: v); context.coordinator.r?.overview = overview; context.coordinator.r?.ovMotion = motion; context.coordinator.r?.diveWipe = wipe; context.coordinator.r?.wipeMain = wipeMain; context.coordinator.r?.wipeFirst = wipeFirst; v.delegate = context.coordinator.r; return v }
     func updateNSView(_ v: MTKView, context: Context) {}
 }
 #else

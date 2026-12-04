@@ -189,16 +189,63 @@ struct HyperLabView: View {
             HyperPane(side: side, st: st, overview: overview, motion: motion, wipe: wipe, wipeMain: wipeMain, wipeFirst: wipeFirst)
                 .gesture(DragGesture(minimumDistance: 1).onChanged { g in
                     let d = CGSize(width: g.translation.width - last.width, height: g.translation.height - last.height); last = g.translation
+                    #if os(macOS)
+                    let opt = NSEvent.modifierFlags.contains(.option)
+                    #else
+                    let opt = false
+                    #endif
+                    #if os(macOS)
+                    if side == .left && !overview { st.roundFollow = NSEvent.modifierFlags.contains(.shift) && !opt }   // 輪郭の正円の向き：⇧＋ドラッグの時だけ追いかける
+                    #else
+                    if side == .left && !overview { st.roundFollow = false }
+                    #endif
+                    if opt && side == .left && !overview {             // 左の ⌥＋ドラッグ：見る向き（カメラ）だけを回し、右も同じ角度にそろえる（4D の回転は変えない）。右の超球の ⌥ はふつうのドラッグのまま
+                        st.lViewYaw = HyperLabState.norm(st.lViewYaw - Double(d.width) * 0.008); st.lViewPitch = max(-1.5, min(1.5, st.lViewPitch + Double(d.height) * 0.008))
+                        st.viewYaw = st.lViewYaw; st.viewPitch = st.lViewPitch
+                        st.alignT0 = -9; st.bump(); return
+                    }
                     if side == .left {
                         #if os(macOS)
                         let shift = NSEvent.modifierFlags.contains(.shift)
                         #else
                         let shift = false
                         #endif
-                        if shift { st.zw = HyperLabState.norm(st.zw + Double(d.width) * 0.012) }
+                        if st.lzw == 5 {                                // 4D 変身：今見えている軸で回す（積み重ねた回転に足す。右の超球にもかかる）
+                            let len = (d.width * d.width + d.height * d.height).squareRoot()
+                            if shift { st.extraRot(2, 3, Double(d.width) * 0.012) }          // ⇧＋横：今の見え方の z と w の間で回す
+                            else if len > 0 {                                              // w を使う 3 つだけ：上下 Y-W・左右 X-W（今の見え方の軸で。X-Y はまぜない）
+                                st.extraRot(1, 3, Double(d.height) * 0.012)
+                                st.extraRot(0, 3, -Double(d.width) * 0.012)
+                            }
+                        } else if st.p3 {                         // 投影（新）：ふつうのドラッグは見えている 2 本と w、⇧＋横はつぶれている軸と w
+                            let dw = Double(d.width) * 0.012, dh = Double(d.height) * 0.012
+                            switch st.hide3 {
+                            case 1: if shift { st.pitch = HyperLabState.norm(st.pitch + dw) } else { st.roll = HyperLabState.norm(st.roll + dw); st.zw = HyperLabState.norm(st.zw + dh) }      // y を捨てる：⇧ Y-W、左右 X-W、上下 Z-W
+                            case 0: if shift { st.roll = HyperLabState.norm(st.roll + dw) } else { st.zw = HyperLabState.norm(st.zw + dw); st.pitch = HyperLabState.norm(st.pitch + dh) }    // x を捨てる：⇧ X-W、左右 Z-W、上下 Y-W
+                            default: if shift { st.zw = HyperLabState.norm(st.zw + dw) } else { st.pitch = HyperLabState.norm(st.pitch + dh); st.roll = HyperLabState.norm(st.roll + dw) } // z を捨てる：いつもと同じ
+                            }
+                        } else if st.lzw == 7 {                         // 軸入れかえ：見えている 2 本と w の回転（左右＝左の x の所、上下＝左の y の所）
+                            let dw = Double(d.width) * 0.012, dh = Double(d.height) * 0.012
+                            switch st.axViewIdx() {
+                            case 1: st.pitch = HyperLabState.norm(st.pitch + dw); st.zw = HyperLabState.norm(st.zw + dh)     // y・z・w：左右 Y-W、上下 Z-W
+                            case 2: st.zw = HyperLabState.norm(st.zw + dw); st.roll = HyperLabState.norm(st.roll + dh)       // z・x・w：左右 Z-W、上下 X-W
+                            default: st.pitch = HyperLabState.norm(st.pitch + dh); st.roll = HyperLabState.norm(st.roll + dw) // x・y・w：いつもと同じ
+                            }
+                        } else if shift { st.zw = HyperLabState.norm(st.zw + Double(d.width) * 0.012); if st.lzw == 4 { if st.zwMorph == 0 { if st.zwEyeNow() < 0.02 { st.zwCapturePhi() }; st.zwAxis = 1 }; st.zwEyeOn = true } }   // 投影（回転）：回し始めに右の z の向きをおぼえる
+                        else if st.lzw == 4 && st.zwMorph == 1 {        // y が z に化けている：上下ドラッグ ＝ Z-W（前後の傾きと同じ向きに回る）
+                            st.zw = HyperLabState.norm(st.zw + Double(d.height) * 0.012); st.roll = HyperLabState.norm(st.roll + Double(d.width) * 0.012)
+                        } else if st.lzw == 4 && st.zwMorph == 2 {      // x が z に化けている：左右ドラッグ ＝ Z-W（左右の傾きと同じ向きに回る）
+                            st.pitch = HyperLabState.norm(st.pitch + Double(d.height) * 0.012); st.zw = HyperLabState.norm(st.zw - Double(d.width) * 0.012)
+                        }
                         else { st.pitch = HyperLabState.norm(st.pitch + Double(d.height) * 0.012); st.roll = HyperLabState.norm(st.roll + Double(d.width) * 0.012) }
                     } else if motion {                                 // 下の地図：手で回す（離すと元へ戻る）
                         st.ovDragging = true; st.ovDragYaw -= Double(d.width) * 0.008; st.ovDragPitch += Double(d.height) * 0.008
+                    } else if st.groundOn && !overview && opt {          // 4D の地上の ⌥＋ドラッグ：目に映った 3 次元の景色を、まわりから眺める
+                        st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch + Double(d.height) * 0.008))
+                    } else if st.groundOn && !overview {
+                        // 4D の地上：目は動かさずに首を振る（左右 ＝ 進む向きから右・左へ、上下 ＝ 空・足もとへ）。ダイブ中も同じ
+                        st.groundYaw = HyperLabState.norm(st.groundYaw - Double(d.width) * 0.006)
+                        st.groundPitch = max(-1.2, min(1.2, st.groundPitch + Double(d.height) * 0.006))
                     } else if (st.diveT > 0.05 || wipe) && !overview {
                         // ズーム中：自分のまわりを回す（鏡に合わせて左右の向きをそろえる）。離すと所定の角度へゆっくり戻る
                         st.diveDragging = true
@@ -210,11 +257,38 @@ struct HyperLabView: View {
                     }
                     st.bump()
                 }.onEnded { _ in last = .zero; st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
+                .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                    guard side == .left && !overview && (st.p3 || st.lzw == 4 || st.lzw == 5) && st.axes else { return }   // 投影（回転）：x・y の札をクリックすると、その軸が z に化ける
+                    let sz = HyperLabState.leftViewSize; guard sz.width > 1 && sz.height > 1 else { return }
+                    var best = -1, bd: CGFloat = 46
+                    for (k, p) in HyperLabState.leftAxisHit { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
+                    guard best >= 0 else { return }
+                    if st.lzw == 5 { return }                          // 4D 変身：札のクリックは使わない
+                    if st.p3 { if best <= 2 { st.setHide3(best); st.bump() }; return }   // 投影（新）：クリックした軸へつぶれを移す   // 4 軸（斜め）：クリックした軸を斜めに
+                    let m = best == 1 ? 1 : 2
+                    st.zwMorph = st.zwMorph == m ? 0 : m; st.bump()
+                })
                 .onContinuousHover { ph in                            // ナイフモード：押さずに指している所に刃の線を出す
+                    if side == .left && !overview {                    // 投影（新）：つぶれを移せる札を指すと、指のカーソルと【 】の札
+                        var h = -1
+                        if case .active(let p) = ph, st.p3, st.axes {
+                            let sz = HyperLabState.leftViewSize; var bd: CGFloat = 46
+                            for (k, q) in HyperLabState.leftAxisHit where k <= 2 && k != st.hide3 { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
+                        }
+                        if st.hoverAxis != h { st.hoverAxis = h; st.bump() }
+                        #if os(macOS)
+                        if h >= 0 { NSCursor.pointingHand.set() } else if st.p3 { NSCursor.arrow.set() }
+                        #endif
+                        return
+                    }
                     guard side == .right && !overview && !wipe && !motion else { return }
                     if case .active(let p) = ph, st.knifeOn { st.knifeHover = p; st.bump() } else if st.knifeHover != nil { st.knifeHover = nil; st.bump() }
                 }
                 .simultaneousGesture(MagnificationGesture().onChanged { k in
+                    if st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) {   // フリーカメラ：ピンチで寄る・引く
+                        if pinch0 == nil { pinch0 = st.freeDist }
+                        st.setFreeDist(pinch0! / Double(k)); st.bump(); return
+                    }
                     guard !wipe else { return }
                     if pinch0 == nil { pinch0 = side == .left ? st.leftDist : st.viewDist }
                     let d = max(2.2, min(30, pinch0! / Double(k)))

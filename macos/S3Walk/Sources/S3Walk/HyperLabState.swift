@@ -32,7 +32,93 @@ final class HyperLabState: ObservableObject {
     @Published var mode = 0                                          // 0 ハイブリッド・1 ワイヤー・2 半透明
     @Published var camW = 3.8                                         // 4D の遠近（視点は +w 側の camW の所）
     @Published var hemi = 0                                           // 0 全球・1 北・2 南
-    @Published var lzw = 0                                            // Z-W 傾きを左の球でどう見せる：0 断面（z′＝0 で切る）・1 影（投影）・2 両方
+    /// 投影（回転）：⇧ で Z-W を回している間は「z を見る目」（左の球を y＝0 で切る。x・z・w が見える）。⇧ を離すと 0.6 秒で元の目（z＝0 で切る。x・y・w）へ
+    ///   軸の矢印をクリックして、x か y を z に化けさせても同じ目になる（zwMorph。もう一度クリックで元へ）
+    var zwEyeOn = false { didSet { eyeRetarget(oldValue || zwMorph != 0) } }
+    @Published var zwMorph = 0 {                                     // クリックで z に化けた軸：0 なし・1 y・2 x
+        didSet {
+            if zwMorph != 0 && oldValue != 0 && zwMorph != oldValue { zwAxis = zwMorph; zwEyeFrom = 0; zwEyeT0 = ProcessInfo.processInfo.systemUptime; return }   // 別の軸へ：元の目から化け直す
+            if zwMorph != 0 { zwAxis = zwMorph; zwPhi = .pi / 2 }        // 札で選んだ時は、その軸の所に z を出す（右に合わせた向きは使わない）
+            eyeRetarget(zwEyeOn || oldValue != 0)
+        }
+    }
+    var roundSaved: (Double, Double)?                                  // 正円の向きを入れる前の左のカメラ（切ったら、そこへなめらかに戻す）
+    func roundBegin() { roundSaved = (lViewYaw, lViewPitch); roundFollow = true }
+    func roundEnd() { let s = roundSaved ?? (0, 0); roundSaved = nil; alignViews(right: (viewYaw, viewPitch), left: s) }   // おぼえていない時（開き直した時など）は正面へ
+    var roundFollow = true                                             // 正円の向きを追いかけるか：⇧＋ドラッグ（形が変わる回転）で追いかけ、ふつうのドラッグ・⌥ ドラッグでやめる（かたまりの回転が見えるように）
+    @Published var roundView = false                                  // 輪郭：左のカメラを、輪が正円に見える向き（パンケーキの厚みの向き）へ自動で向ける
+    @Published var zwFace = false                                     // 両方（新）の右の見方で、球殻をうすいガラスの面でも描く（右の超球とそっくりに。左の見方へ戻ると面が消えて輪郭だけ）
+    @Published var zwSub = 0                                         // 両方（新）（lzw 6）：影の描き方 0 細い輪（影の赤道）・1 ガラスのパンケーキ（つぶれた球）・2 両方
+    /// 投影（新）：捨てる軸（つぶれを移す軸。0 x・1 y・2 z）。札のクリックで切りかえ、0.35 秒でくるっと回す
+    @Published var hide3 = 2
+    /// 投影（新）の仲間（3 投影（新）・8 輪郭）：捨てる軸・つぶれの移植・⇧ の z の矢印などを共有する
+    var p3: Bool { lzw == 3 || lzw == 8 }
+    /// 4D 変身：一度 ⇧ で変身したら、見る角度は右の超球と同じ角度のまま（離しても戻さない）。0.35 秒でそちらへ
+    var d5CamOn = false { didSet { if d5CamOn != oldValue { d5CamFrom = d5CamK(); d5CamT0 = ProcessInfo.processInfo.systemUptime } } }
+    var d5CamFrom = 0.0, d5CamT0 = -9.0
+    func d5CamK() -> Double { let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - d5CamT0) / 0.35)), e = u * u * (3 - 2 * u); return d5CamFrom + ((d5CamOn ? 1 : 0) - d5CamFrom) * e }
+    var h3From = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), h3T0 = -9.0
+    var hoverAxis = -1                                               // 左の球で指している札の軸（−1 なし）
+    /// 捨てる軸 i の見方：(x,y,z) を（左の x の所・y の所・捨てる向き）へ写す回転（行列式 ＋1 になるよう、捨てる向きの符号をそろえる）
+    static func h3Frame(_ i: Int) -> simd_quatd {
+        switch i {
+        case 1: return simd_quatd(simd_double3x3(columns: (SIMD3<Double>(1, 0, 0), SIMD3<Double>(0, 0, 1), SIMD3<Double>(0, -1, 0))))   // y を捨てる：x・z・w
+        case 0: return simd_quatd(simd_double3x3(columns: (SIMD3<Double>(0, 0, 1), SIMD3<Double>(0, 1, 0), SIMD3<Double>(-1, 0, 0))))   // x を捨てる：z・y・w
+        default: return simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                                                                               // z を捨てる：x・y・w
+        }
+    }
+    func h3Prog() -> Double { min(1, max(0, (ProcessInfo.processInfo.systemUptime - h3T0) / 0.35)) }
+    func h3Q() -> simd_quatd { let u = h3Prog(), e = u * u * (3 - 2 * u); return simd_slerp(h3From, Self.h3Frame(hide3), e) }
+    func setHide3(_ i: Int) { guard i != hide3 else { return }; h3From = h3Q(); h3T0 = ProcessInfo.processInfo.systemUptime; hide3 = i }
+    @Published var zwSink = 0                                        // 沈む輪（lzw 6）：沈んだ輪の見せ方 0 暗く（沈んだ深さで）・1 遠近（カメラから遠いほど暗く）・2 両方
+    /// 軸入れかえ（lzw 7）：見える軸の組（0 x・y・w、1 y・z・w、2 z・x・w）。⇧ を押すたびに 1 つ進む（切る面を 0.35 秒で回す）
+    var axView = 0.0, axViewFrom = 0.0, axViewT0 = -9.0
+    func axViewNow() -> Double {
+        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - axViewT0) / 0.35)), e = u * u * (3 - 2 * u)
+        return axViewFrom + (axView - axViewFrom) * e
+    }
+    func axViewIdx() -> Int { ((Int(axView.rounded()) % 3) + 3) % 3 }
+    func axViewStep() { axViewFrom = axViewNow(); axViewT0 = ProcessInfo.processInfo.systemUptime; axView += 1 }
+    @Published var oblLen = 0.7                                      // 4 軸：斜めの軸の長さ（短いほど右の超球の写し方に近く、ゆがみが小さい）
+    @Published var persp4 = 0.5                                      // 4 軸：見えない向きの遠近の強さ（0 なし。手前の球殻ほど大きく明るく）
+    @Published var proj4 = 1                                         // 4 軸の写し方：1 まっすぐ（直角に写す。輪郭はいつも正円、中の輪がゆがむ）・0 斜め（斜めの影。中の輪は円、輪郭が卵形）
+    @Published var obl4 = 3                                          // 4 軸（斜め）：斜めに短く描く軸（0 x・1 y・2 z・3 w）。ほかの 3 本は左の x・y・z(w) の所へ。ふだんは w（z が手前＝右の超球の z と同じ向き）
+    @Published var zwBack = 1                                        // 投影（回転）で z の目から戻る先：1 つぶす（影の赤道と同じ所へ、輪は本当の大きさのまま）・0 断面（z＝0 の切り口）
+    var zwDir = SIMD3<Double>(0, -1, 0)                              // 両方（新）：z を出す向き（傾ける前の左の 3D。⇧ を押した時の、右の超球の z の向きそのもの）
+    var zwU = -Double.pi / 2                                         // 両方（新）：z を出す向き（傾ける前の x・y の面の中の角度）。⇧ を押した時、右の超球の z と画面で同じ向きに
+    var zwSign = -1.0                                                // 両方（新）：z を出す向き（その軸の ＋ か −）。⇧ を押した時、右の超球の z に画面でいちばん近い向きを選ぶ
+    var zwAxis = 1                                                   // 目が z に置きかえる軸（1 y・2 x）。元へ戻る途中もこの軸のまま
+    /// 投影（回転）：z を出す向き（傾ける前の左の x・y の面の中の角度。π/2 ＝ y の所）。⇧＋横ドラッグを始めた瞬間に、
+    ///   右の超球で z が見えている向き（左の画面で同じ向き）を、左の球の傾け（前後・左右・面内）を戻した向きでおぼえる。
+    ///   そのあとは左の球と一緒に回る（右を回してもついていかない。投影（新）と同じ）。右の z が左の z(w) とほぼ同じ向きの時は y の所
+    var zwPhi = Double.pi / 2
+    var zwPhiOn: Bool { lzw == 4 && zwMorph == 0 && zwAxis == 1 }
+    /// y の所から、z を出す向きまでの角度（z(w) のまわり。ふだんは 0）
+    var zwPsi: Double { zwPhiOn ? zwPhi - .pi / 2 : 0 }
+    func zwCapturePhi() {
+        let zc = Self.camAxes(viewYaw, viewPitch) * SIMD3<Double>(0, 0, 1)          // 右の z：右のカメラから見た 右・上・手前
+        let wv = Self.camAxes(lViewYaw, lViewPitch).transpose * zc                  // 左の画面で同じ向き（左の世界で）
+        func rx(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[1, 0, 0], [0, cos(a), -sin(a)], [0, sin(a), cos(a)]]) }
+        func ry(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[cos(a), 0, sin(a)], [0, 1, 0], [-sin(a), 0, cos(a)]]) }
+        func rz(_ a: Double) -> simd_double3x3 { simd_double3x3(rows: [[cos(a), -sin(a), 0], [sin(a), cos(a), 0], [0, 0, 1]]) }
+        let c = (ry(roll) * rx(pitch) * rz(yaw)).transpose * wv                     // 左の球の傾け（leftRot と同じ）を戻す
+        zwPhi = (c.x * c.x + c.y * c.y).squareRoot() > 0.2 ? atan2(c.y, c.x) : .pi / 2
+    }
+    var zwEyeFrom = 0.0, zwEyeT0 = -9.0, zwEyeDur = 0.6               // 今の切りかえにかける秒（両方（新）：右の見方へ 0.35 秒・戻りは 0.6 秒）
+    private func eyeValue(_ on: Bool) -> Double {
+        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - zwEyeT0) / zwEyeDur)), e = u * u * (3 - 2 * u)
+        return zwEyeFrom + ((on ? 1 : 0) - zwEyeFrom) * e
+    }
+    private func eyeRetarget(_ was: Bool) {
+        let now = zwEyeOn || zwMorph != 0
+        if now != was { zwEyeFrom = eyeValue(was); zwEyeT0 = ProcessInfo.processInfo.systemUptime; zwEyeDur = lzw == 6 || lzw == 3 || lzw == 8 || lzw == 5 ? (now ? 0.35 : 0.6) : 0.6 }
+    }
+    /// 今の目：1 ＝ z を見る目（z に化けた軸＝0 で切る）、0 ＝ 元の目（z＝0 で切る）。間は切る面を、その軸と z の間で回す
+    func zwEyeNow() -> Double { eyeValue(zwEyeOn || zwMorph != 0) }
+    /// 左の球の x・y の札の画面の位置（0〜1、左上が 0）と、左の画面の大きさ（クリックで軸を化けさせる）
+    static var leftAxisHit: [Int: CGPoint] = [:]
+    static var leftViewSize = CGSize.zero
+    @Published var lzw = 0                                            // Z-W 傾きを左の球でどう見せる：0 断面（z′＝0 で切る）・1 影（投影）・2 両方・4 投影（回転）（輪の束ごと傾ける）・3 投影（新）（まっすぐの影＋見えない z を等角の斜めへ少しずらす）
     // 断面カット（くさび形に切り欠いて中をのぞく。ウェブ版の「断面カット」）：基準 0 画面に固定・1 物体に固定（超球の経度）・2 ポリゴンカット
     //   （押した時に画面の手前を向いている 90° ぶんの網目を作らない。次に押すまで超球に固定）
     @Published var cutOn = false
@@ -245,7 +331,20 @@ final class HyperLabState: ObservableObject {
     /// ズーム中に回した分（ドラッグで足す。手を離すと所定の角度へゆっくり戻る）
     var diveYawOff = 0.0, divePitchOff = 0.0, diveDragging = false
     var padHolding = false                                            // コントローラーのスティックでダイブのカメラを回している間
-    var camHeld: Bool { diveDragging }                                // マウスで回している間（オートカメラは休む）。コントローラーはオートカメラの上に足す（止めない）
+    var camHeld: Bool { diveDragging || (freeCam && diveThird) }                                // マウスで回している間（オートカメラは休む）。コントローラーはオートカメラの上に足す（止めない）
+    // フリーカメラ（三人称のダイブ）：ドラッグ・スティックで回した角度はそこに止まる（戻らない）。スクロール・ピンチで寄る・引く。
+    //   オート・ショーと先回り（おくれて追う・行き先へずらす・迫る）はその間お休み。切ると、オートかスライダーの角度へゆっくり戻る（スライダーの値は変えない）
+    @Published var freeCam = false
+    // 4D の地上（地平線を見る）：S³ を 4 次元の惑星の地面とみなし、4 次元人が自分のいる所の少し上（半径の 15%）から、進む向きを横に見た景色。
+    //   光は 4 次元をまっすぐ進み、惑星の中身にさえぎられるので、地平線の向こうは見えない。球殻・極・跡は地面の上の物。右の画面（ダイブ中も地上のまま）
+    @Published var groundOn = false
+    // 4D の地上の首振り（目の位置はそのまま、4D の見る向きだけを回す）：yaw は進む向き → 右、pitch は進む向き → 上（惑星の外向き）。ダイブ中も地上のまま
+    var groundYaw = 0.0, groundPitch = 0.0
+    var freeDist = 1.0                                                // フリーカメラの距離の倍率（後ろのスライダーにかける）
+    var freeArm = false                                               // 入れた瞬間：今の見え方（オートの角度・寄り）を引き継ぐ（受け持ちの画面が 1 度だけ）
+    var surgeMix = 1.0                                                // 彗星が迫る動きの強さ（オートの入り切りでなめらかに）
+    /// フリーカメラの距離の倍率を、後ろの長さが 0.06〜4 に収まるように
+    func setFreeDist(_ x: Double) { let c = max(1e-6, chaseDist); freeDist = max(0.06 / c, min(4 / c, x)) }
     @Published var padCam = false                                     // ダイブのカメラをコントローラーのスティックで回す
     @Published var padCamStick = 1                                    // そのスティック：0 左・1 右・2 両方
     /// オートカメラの角度（ラジアン、なめらかに追う）と時刻
@@ -326,7 +425,7 @@ final class HyperLabState: ObservableObject {
             divePitchVel += (-w * w * divePitchOff - 2 * w * divePitchVel) * h; divePitchOff += divePitchVel * h
             if abs(diveYawOff) < 2e-4 && abs(divePitchOff) < 2e-4 && abs(diveYawVel) < 2e-4 && abs(divePitchVel) < 2e-4 { diveYawOff = 0; divePitchOff = 0; diveYawVel = 0; divePitchVel = 0 }
         }
-        ease(&thirdK, diveThird ? 1 : 0, 1e-3); ease(&chaseDistS, chaseDist, 1e-4); ease(&chasePitchS, chasePitch, 0.01); ease(&chaseYawS, chaseYaw, 0.01)
+        ease(&thirdK, diveThird ? 1 : 0, 1e-3); ease(&chaseDistS, chaseDist * (freeCam && diveThird ? freeDist : 1), 1e-4); ease(&chasePitchS, chasePitch, 0.01); ease(&chaseYawS, chaseYaw, 0.01)
         // 溶け込み：ズームの 0.86〜0.98 で少しずつ（段なしに）。表示の更新は変わった時だけ
         let x = max(0, min(1, (diveT - 0.86) / 0.12)), f = diveBlend ? x * x * (3 - 2 * x) * (1 - thirdK) : 0
         if abs(f - diveFade) > 0.01 || (f == 0 && diveFade != 0) || (f == 1 && diveFade != 1) { diveFade = f; live.fade = f }
@@ -340,7 +439,91 @@ final class HyperLabState: ObservableObject {
             let c = cos(ang), s = sin(ang), t = v[i] * c - v[j] * s
             v[j] = v[i] * s + v[j] * c; v[i] = t
         }
-        return v
+        return a == nil ? extraR * v : v                                // 4D 変身で積み重ねた回転（見えている軸のまま回す）を最後に
+    }
+    /// 4D 変身のドラッグで積み重ねた回転（回したあとの座標で、4 つの角度のあとにかける）。右の超球にもかかる。モードを変える・初期位置で元へ
+    var extraR = matrix_identity_double4x4
+    /// 4D 変身の見る角度：右の超球のカメラの向きへ d5CamK だけ回した向き
+    var d5Yaw = 0.0, d5Pitch = 0.0                                   // 4D 変身：⇧ を押した瞬間の右の超球の見る角度（そのあとは固定。右を動かしても左は動かない）
+    func d5CamQ() -> simd_quatd {
+        let f = SIMD3<Double>(sin(d5Yaw) * cos(d5Pitch), sin(d5Pitch), cos(d5Yaw) * cos(d5Pitch))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        return simd_slerp(simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), simd_quatd(simd_double3x3(rows: [Rr, Ur, f])), d5CamK())
+    }
+    /// 左の球の見る角度（右の viewYaw・viewPitch と同じ決め方）。ふだんは正面（0・0）。⌥＋ドラッグで回し、右と同じ角度にそろう
+    var lViewYaw = 0.0, lViewPitch = 0.0
+    /// 見る向き（カメラ）だけを、0.5 秒でなめらかに動かす（4D の角度は変えない）。alignT0 < 0 は動いていない
+    ///   キー 9：右の超球の見る角度を、左の球の角度へ。キー 0：左右とも正面（0・0）へ
+    var alignT0 = -9.0
+    var alignFrom = SIMD4<Double>(0, 0, 0, 0), alignTo = SIMD4<Double>(0, 0, 0, 0)   // 右の yaw・pitch、左の yaw・pitch
+    func alignViews(right: (Double, Double), left: (Double, Double)) {
+        alignFrom = SIMD4(viewYaw, viewPitch, lViewYaw, lViewPitch)
+        alignTo = SIMD4(right.0, right.1, left.0, left.1)
+        alignT0 = ProcessInfo.processInfo.systemUptime
+    }
+    func alignRightToLeft() { alignViews(right: (lViewYaw, lViewPitch), left: (lViewYaw, lViewPitch)) }
+    func resetViews() { alignViews(right: (0, 0), left: (0, 0)) }
+    func alignStep() {
+        guard alignT0 >= 0 else { return }
+        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - alignT0) / 0.5)), e = u * u * (3 - 2 * u)
+        viewYaw = Self.norm(alignFrom[0] + Self.norm(alignTo[0] - alignFrom[0]) * e); viewPitch = alignFrom[1] + (alignTo[1] - alignFrom[1]) * e
+        lViewYaw = Self.norm(alignFrom[2] + Self.norm(alignTo[2] - alignFrom[2]) * e); lViewPitch = alignFrom[3] + (alignTo[3] - alignFrom[3]) * e
+        if u >= 1 { alignT0 = -9 }
+        version &+= 1
+    }
+    /// 投影（新）・輪郭：輪のずれと z の矢印に使う、右の超球の見る角度。⇧ を押した瞬間・モードを選んだ時だけ右から読む（右を回しても左は動かない）
+    var p3Yaw = 0.0, p3Pitch = 0.0
+    var p3FromYaw = 0.0, p3FromPitch = 0.0, p3T0 = -9.0
+    /// 今の角度（おぼえ直した時は 0.35 秒でなめらかに移る）
+    func p3Cam() -> (Double, Double) {
+        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
+        return (p3FromYaw + Self.norm(p3Yaw - p3FromYaw) * e, p3FromPitch + (p3Pitch - p3FromPitch) * e)
+    }
+    /// 右の今の見る角度をおぼえ直す。z を捨てる時は、ずれの向きを「回す前の左の座標（x・y・w）」でもおぼえる（そのあとは球といっしょに回る）
+    func p3Capture() {
+        let base = p3BaseNow()
+        let (y, p) = p3Cam(); p3FromYaw = y; p3FromPitch = p
+        p3Yaw = viewYaw; p3Pitch = viewPitch
+        p3BaseFrom = base; p3BaseTo = p3Disp().transpose * p3HintFor(viewYaw, viewPitch); p3BaseSet = true
+        p3T0 = ProcessInfo.processInfo.systemUptime
+    }
+    /// カメラの角度（yaw・pitch）から、行が 右・上・目の向き の行列（右の超球・左の球で同じ決め方）
+    static func camAxes(_ yaw: Double, _ pit: Double) -> simd_double3x3 {
+        let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
+        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        return simd_double3x3(rows: [Rr, Ur, f])
+    }
+    /// 捨てた軸が、右の超球（見る角度 yaw・pitch）で向いている向きを、左の世界の向きで
+    func p3HintFor(_ yaw: Double, _ pit: Double) -> SIMD3<Double> {
+        let h = h3Q().act(SIMD3<Double>(0, 0, 1))
+        return Self.camAxes(lViewYaw, lViewPitch).transpose * (Self.camAxes(yaw, pit) * h)
+    }
+    /// z を捨てる時の左の見え方の回転（x・y・w の 3 次元で）：Z-W 以外の 3 つの角度（面内・前後・左右）だけで回した x・y・w の軸
+    func p3Disp() -> simd_double3x3 {
+        let a = SIMD4<Double>(0, yaw, pitch, roll)
+        func col(_ e: SIMD4<Double>) -> SIMD3<Double> { let v = rot4(e, a); return SIMD3(v.x, v.y, v.w) }
+        return simd_double3x3(columns: (col(SIMD4(1, 0, 0, 0)), col(SIMD4(0, 1, 0, 0)), col(SIMD4(0, 0, 0, 1))))
+    }
+    /// ずれの向き（回す前の座標）：おぼえ直した時は 0.35 秒でなめらかに移る。まだおぼえていなければ、今の右の角度からおぼえる
+    var p3BaseFrom = SIMD3<Double>(0, 0, 1), p3BaseTo = SIMD3<Double>(0, 0, 1), p3BaseSet = false
+    func p3BaseNow() -> SIMD3<Double> {
+        if !p3BaseSet { p3BaseTo = p3Disp().transpose * p3HintFor(p3Yaw, p3Pitch); p3BaseFrom = p3BaseTo; p3BaseSet = true }
+        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
+        let v = p3BaseFrom + (p3BaseTo - p3BaseFrom) * e
+        return simd_length(v) > 1e-6 ? simd_normalize(v) : p3BaseTo
+    }
+    /// 4D 変身：回したあとの座標の 4D の面（i・j）で角度 a だけ回すのを、積み重ねた回転に足す。3 つの添字 idx の空間で軸 ax のまわりに回す時は rot3
+    func extraRot(_ i: Int, _ j: Int, _ a: Double) {
+        var m = matrix_identity_double4x4; let c = cos(a), s = sin(a)
+        m[i][i] = c; m[j][j] = c; m[i][j] = s; m[j][i] = -s                // 列 i が i から j へ a だけ回る
+        extraR = m * extraR
+    }
+    func extraRot3(_ idx: [Int], _ ax: SIMD3<Double>, _ a: Double) {
+        guard simd_length(ax) > 1e-9, a != 0 else { return }
+        let r3 = simd_double3x3(simd_quatd(angle: a, axis: simd_normalize(ax)))
+        var m = matrix_identity_double4x4
+        for (ci, c) in idx.enumerated() { for (ri, r) in idx.enumerated() { m[c][r] = r3[ci][ri] } }
+        extraR = m * extraR
     }
     /// 自分を追う（左の画面が毎コマ呼ぶ）：遊びの外に出た分と、向きのずれを小さくするよう、傾きの 4 つを少しずつ動かす（数値で坂を下る）
     ///   walk：追う相手（書き出しで、裏で歩くさんぽを追う時）。nil なら今のさんぽ
@@ -471,9 +654,9 @@ final class HyperLabState: ObservableObject {
     /// 覚える設定の一覧（保存のキーと値）。保存も読み込みもこの表から作るので、設定を足すのはここ 1 か所（並びは読み込む順。後の didSet が前の値を直すことがある）
     enum Saved { case d(String, ReferenceWritableKeyPath<HyperLabState, Double>), i(String, ReferenceWritableKeyPath<HyperLabState, Int>), b(String, ReferenceWritableKeyPath<HyperLabState, Bool>) }
     static let savedKeys: [Saved] = [
-        .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist),
+        .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
         .i("planeDir", \.planeDir), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
@@ -492,7 +675,7 @@ final class HyperLabState: ObservableObject {
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),
         .i("showMode", \.showMode), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),
         .d("splitY", \.splitY), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),
-        .b("autoCam", \.autoCam), .b("camShow", \.camShow), .b("padCam", \.padCam), .i("padCamStick", \.padCamStick), .b("diveOverview", \.diveOverview),
+        .b("autoCam", \.autoCam), .b("freeCam", \.freeCam), .b("groundOn", \.groundOn), .d("groundYaw", \.groundYaw), .d("groundPitch", \.groundPitch), .b("camShow", \.camShow), .b("padCam", \.padCam), .i("padCamStick", \.padCamStick), .b("diveOverview", \.diveOverview),
         .i("ovCursor", \.ovCursor), .i("depth4", \.depth4), .d("depth4K", \.depth4K), .b("depth4On", \.depth4On), .b("symGlow", \.symGlow), .d("trailW", \.trailW),
         .i("trailCol", \.trailCol), .b("poleEN", \.poleEN), .b("coordOn", \.coordOn), .b("panelHidden", \.panelHidden), .b("padOn", \.padOn),
         .b("clearAhead", \.clearAhead), .b("show3D", \.show3D), .b("lapClear", \.lapClear), .b("soundOn", \.soundOn), .d("soundVol", \.soundVol),
@@ -543,7 +726,7 @@ final class HyperLabState: ObservableObject {
         else if !sendLater { sendLater = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in self?.sendLater = false; self?.lastSend = CACurrentMediaTime(); self?.objectWillChange.send() } }
     }
     private var lastSend = 0.0, sendLater = false
-    func reset() { pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; viewDist = 7.5; leftDist = 5.5; bump() }
+    func reset() { extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; bump() }
     static func norm(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }
     // ---- 自動の動き（超球デモ・超球を詰める・視点切りかえ）の設定。動かす中身は HyperLabMotion.swift ----
     @Published var demoOn = false

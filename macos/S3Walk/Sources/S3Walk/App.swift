@@ -832,7 +832,7 @@ final class WalkView: MTKView {
             //   さんぽの窓を止めている時・操作モードの時は、キーはさんぽの操作が先（W・A・S・D で歩く、O で向き、N で背景など）。4 とスペースだけ超球の窓のもの
             if e.type == .keyDown, !e.isARepeat, NSApp.keyWindow != nil, NSApp.keyWindow === HyperLabWindow.window, !(NSApp.keyWindow?.firstResponder is NSText),
                !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control), let c = e.charactersIgnoringModifiers,
-               !(HyperLabState.walkShut || HyperLabState.opModeNow) || c == "4" || c == " ", HyperLabState.hyperKey?(c) == true { return nil }
+               !(HyperLabState.walkShut || HyperLabState.opModeNow) || c == "4" || c == " " || c == "0" || c == "9", HyperLabState.hyperKey?(c) == true { return nil }   // 0・9：見る向きのキー（さんぽでは使っていない）
             // 歩くキー：さんぽの窓が前の時。「さんぽの窓は止める」の間は、超球の窓が前でも（文字や数字を打っている時は除く）
             let viaHyper = (HyperLabState.walkShut || HyperLabState.opModeNow) && NSApp.keyWindow != nil && NSApp.keyWindow === HyperLabWindow.window && !(NSApp.keyWindow?.firstResponder is NSText)
             guard let self, self.window?.isKeyWindow == true || viaHyper else { return e }
@@ -949,7 +949,7 @@ final class WalkView: MTKView {
 
     // ---- キー ----
     func key(_ e: NSEvent) {
-        renderer.shiftFast = e.modifierFlags.contains(.shift)
+        renderer.shiftFast = e.modifierFlags.contains(.shift) && window?.isKeyWindow == true   // 超球の窓が前の時の ⇧ は超球の操作（Z-W など）なので、歩く速さには使わない
         if e.isARepeat { return }
         renderer.keys.insert(e.keyCode)
         let r = renderer
@@ -1006,7 +1006,7 @@ final class WalkView: MTKView {
         model?.changed()
     }
     func flags(_ e: NSEvent) {
-        renderer.shiftFast = e.modifierFlags.contains(.shift)
+        renderer.shiftFast = e.modifierFlags.contains(.shift) && window?.isKeyWindow == true
         if e.modifierFlags.contains(.command) { renderer.keys.removeAll() }   // ⌘ を押している間は keyUp が来ないことがある
     }
 

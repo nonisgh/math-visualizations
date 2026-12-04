@@ -62,14 +62,115 @@ extension HyperLabRenderer {
         return out
     }
     /// 左：x・y・z の 3 本（球と一緒に傾く）。z は右の w に当たるので紫
+    /// 投影（回転）の z を見る目で、z に置きかえている左の軸（0 x・1 y）。目が半分より元の時は −1
+    /// 投影（回転）の左の矢印の向き（k：0 x・1 y・2 z(w)）。z の目で、z に化けた軸と z(w) を、輪の束と同じだけ傾ける
+    func leftAxisDir(_ k: Int) -> SIMD3<Double> {
+        var d = SIMD3<Double>(0, 0, 0); d[k] = 1
+        let t = k == 2 ? zwWArrowT : zwArrowT                            // z(w) は輪の束の軸と同じ傾き（90° をこえた時に、戻って反対を向かないように）
+        guard (st.lzw == 4 || st.lzw == 6) && abs(t) > 1e-6 else { return d }
+        let c = cos(t), s = sin(t)
+        if st.zwAxis == 2 { return SIMD3(c * d.x + s * d.z, d.y, -s * d.x + c * d.z) }   // y 軸のまわり（x の所の z と z(w)）
+        if st.zwPhiOn {                                                  // 右に合わせた向きに z を出す時：x・y は Z-W で動かないのでそのまま、z(w) だけ傾ける（z は zHintTip で）
+            guard k == 2 else { return d }
+            let ps = st.zwPsi; return SIMD3(s * sin(ps), -s * cos(ps), c)
+        }
+        return SIMD3(d.x, c * d.y - s * d.z, s * d.y + c * d.z)                          // x 軸のまわり（y の所の z と z(w)）
+    }
+    /// 両方（新）の斜めの z の矢印の先（⇧ で回している間だけ、目に合わせてのびる。左の球と一緒に回る）。出さない時は nil
+    func zHintTip() -> SIMD3<Double>? {
+        if side == .left && st.zwPhiOn {                                 // 投影（回転）：⇧ で回している間、右の z に合わせた向きの z の矢印（輪の束と同じだけ傾く）
+            let k = st.zwEyeNow(); guard k > 0.02 else { return nil }
+            let t = zwArrowT, ps = st.zwPsi, v = SIMD3<Double>(-cos(t) * sin(ps), cos(t) * cos(ps), sin(t))   // y の所の z を傾けて、z(w) のまわりに回した向き
+            return leftRot() * v * (Self.AXL * k)
+        }
+        guard side == .left && st.p3 else { return nil }           // 投影（新）：⇧ を押している間だけ、輪がずれる等角の斜めの向きに z の矢印（演出）
+        let k = st.zwEyeNow(); guard k > 0.02 else { return nil }
+        return simd_normalize(hint3Dir()) * (Self.AXL * 0.8 * k)   // 捨てた軸が、右の超球で向いている向き（⇧ を押した瞬間におぼえた角度で）
+    }
+    /// 両方（新）を ⇧ で回している間：3 本目の軸は右の超球と同じく z（ずれる向き）。w は輪の大きさ（遠近）で
+    func thirdIsZ() -> Bool { false }
+    /// 両方（新）：体の軸 b（0 x・1 y・2 z・3 w）の左の矢印の向き。左の見方（x・y・z(w)＝w、z はなし）から、右の見方（右の超球と同じ 4D 回転で w′ を落とす）へ目に合わせて
+    func sinkAxisDir(_ b: Int) -> SIMD3<Double> {                      // 体の軸を Z-W で回し、輪と同じ写し方（p6）で、左の傾きをかける
+        var e4 = SIMD4<Double>(0, 0, 0, 0); e4[b] = 1
+        return leftRot() * p6(zwOnly(e4))
+    }
+    /// 両方（新）で右の見方へ動いている間（目が 0 でない）
+    func sinkRightView() -> Bool { false }                              // いまは使わない（両方（新）は Z-W の世界線：投影（回転）と同じ矢印）
+    /// 軸入れかえ：今の組で見えている体の軸（0 x・1 y・2 z・3 w）
+    func axVisible() -> [Int] { [[0, 1, 3], [1, 2, 3], [2, 0, 3]][st.axViewIdx()] }
+    /// 両方（新）の矢印の向き（体の軸 b：0 x・1 y・2 z・3 w）。z の世界線（目 k）では、z は u の向き、x・y は u⊥ に写る分、束は u⊥ のまわりに θ·k 回る
+    func sinkDir6(_ b: Int) -> SIMD3<Double> {
+        let k = st.zwEyeNow(), t = st.zw * k, L = leftRot()
+        let (uu, _, vv) = sinkFrame6(k), ew = SIMD3<Double>(0, 0, 1)
+        switch b {
+        case 0: let ex = SIMD3<Double>(1, 0, 0); return L * (ex * (1 - k) + vv * (simd_dot(ex, vv) * k))
+        case 1: let ey = SIMD3<Double>(0, 1, 0); return L * (ey * (1 - k) + vv * (simd_dot(ey, vv) * k))
+        case 2: return L * (uu * cos(t) + ew * sin(t))
+        default: return L * (ew * cos(t) - uu * sin(t))
+        }
+    }
+    func morphedAxis() -> Int { (st.lzw == 4 || st.lzw == 6) && !st.zwPhiOn && st.zwEyeNow() > 0.5 ? (st.zwAxis == 2 ? 0 : 1) : -1 }
     func drawAxes3(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.axes else { return }
         let lr = leftRot(), (eye, _, _, _) = camBasis()
         var tri: [HLVert] = []
+        if sinkRightView() {                                             // 両方（新）の右の見方：x・y・z・w の 4 本（右の超球と同じ向きへ）
+            for k in 0..<4 {
+                if k == 2 && st.zwEyeNow() < 0.05 { continue }            // z は ⇧ を押している間だけ
+                let b = sinkAxisDir(k) * Self.AXL; guard simd_length(b) > 1e-3 else { continue }
+                let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            }
+            drawAxisTris(e, u0, tri, depthTest: true); return
+        }
+        if side == .left && st.p3 {                                // 投影（新）：体の軸を 4D で回して捨てる向きから写した向き（捨てた軸は短くなる）。⇧ の間は捨てた軸の矢印も
+            for k in 0..<4 where k != st.hide3 {                           // つぶれを移した軸は消す
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
+                let b = toL3(st.rot4(e4)) * Self.AXL; guard simd_length(b) > Self.AXL * 0.08 else { continue }
+                let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            }
+            if let zb = zHintTip() {
+                let za = st.axPlus ? SIMD3<Double>(0, 0, 0) : -zb
+                tri += st.axThin ? Self.flatArrow(za, zb, Self.axisCol[st.hide3], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(za, zb, Self.axisCol[st.hide3], plus: st.axPlus)
+            }
+            drawAxisTris(e, u0, tri, depthTest: true); return
+        }
+        if side == .left && st.lzw == 6 {                                // 両方（新）：x・y・w（⇧ の間は z も）。z の世界線では束と一緒に回る
+            for k in 0..<4 {
+                if k == 2 && st.zwEyeNow() < 0.05 { continue }
+                let b = sinkDir6(k) * Self.AXL; guard simd_length(b) > 1e-3 else { continue }
+                let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            }
+            drawAxisTris(e, u0, tri, depthTest: true); return
+        }
+        if side == .left && st.lzw == 7 {                                // 軸入れかえ：今の組の 3 本（体の軸を回して切り口へ写した向き）
+            for k in axVisible() {
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
+                let b = axToL(st.rot4(e4)) * Self.AXL; guard simd_length(b) > 1e-3 else { continue }
+                let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            }
+            drawAxisTris(e, u0, tri, depthTest: true); return
+        }
+        if st.lzw == 5 {                                                 // 4 軸（斜め）：x・y・z・w の 4 本（4D で回して斜めに写した体の軸）
+            for k in 0..<4 {
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
+                let b = d5(st.rot4(e4)) * Self.AXL, a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
+                guard simd_length(b) > Self.AXL * 0.06 else { continue }
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            }
+            drawAxisTris(e, u0, tri, depthTest: true); return
+        }
         for k in 0..<3 {
-            var d = SIMD3<Double>(0, 0, 0); d[k] = Self.AXL
-            let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : lr * -d, b = lr * d, c = Self.axisCol[k == 2 ? 3 : k]
+            let d = leftAxisDir(k) * (Self.AXL * (st.lzw == 6 && k == morphedAxis() ? st.zwSign : 1))   // 両方（新）の z は y の反対向き（下）
+            let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : lr * -d, b = lr * d, c = Self.axisCol[k == 2 ? (thirdIsZ() ? 2 : 3) : (k == morphedAxis() ? 2 : k)]   // z に化けた軸は右の z の色
             tri += st.axThin ? Self.flatArrow(a, b, c, eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, c, plus: st.axPlus)
+        }
+        if let zb = zHintTip() {                                         // 両方（新）：⇧ で回している間だけ、斜めの z の矢印（輪がずれる向き）
+            let za = st.axPlus ? SIMD3<Double>(0, 0, 0) : -zb
+            tri += st.axThin ? Self.flatArrow(za, zb, Self.axisCol[2], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(za, zb, Self.axisCol[2], plus: st.axPlus)
         }
         drawAxisTris(e, u0, tri, depthTest: true)
     }
@@ -283,7 +384,7 @@ extension HyperLabRenderer {
         // 8 つの極（さんぽの地図と同じ色・名前）：通った極は塗りつぶしと ✓、まだの極（いつも出す時）は輪
         let wt = MapRenderer.worldTag(st.worldR), rTag = wt.isEmpty ? "" : " " + wt   // R の世界の極：その S³ の上に描き、札に R0.2 などを添える（アナ極 +w R0.2）
         for k in poles {
-            let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float(0.5 + 0.5 * f), hit = wk.poles.contains(k)
+            let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float((0.5 + 0.5 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
             let fl = flashOf(pole: k)
             flash(c, col, fl, 0.3)                                         // 当たった瞬間：ピカッ
             if ovMotion && st.ovView == 3 && k < 2 {                       // W 消失地図の真ん中：光は足さず、紫の点の上に赤の点を、そのままの場所に（2 つは同じ点に重なる）
@@ -298,10 +399,10 @@ extension HyperLabRenderer {
             else if hit { disc(c, 0, 0.11, SIMD4(col, 0.25 * vis)); disc(c, 0, 0.06, SIMD4(col, vis)); disc(c, 0.06, 0.072, SIMD4(1, 1, 1, 0.9 * vis)) }
             else { disc(c, 0, 0.06, SIMD4(col, 0.14 * vis)); disc(c, 0.045, 0.062, SIMD4(col, 0.9 * vis)) }
             let pn = (st.poleEN ? MapRenderer.poleNameEN(FIXED[k]) : MapRenderer.poleName(FIXED[k])) + " " + MapRenderer.poleAxis(FIXED[k]) + rTag
-            tags.append((hit ? "✓" + pn : pn, col, c + Uv * 0.15, st.poleEN, true))   // 名前は極の色、✓ だけ蛍光（labelTexture）
+            if hzVis(FIXED[k].c) > 0.5 { tags.append((hit ? "✓" + pn : pn, col, c + Uv * 0.15, st.poleEN, true)) }   // 名前は極の色、✓ だけ蛍光（labelTexture）。地平球の先は札も出さない
         }
         for (i, m) in wk.marks.enumerated() where st.marksOn {
-            let (c, f) = wPlace(m), col = Journey.markColor(i), vis = Float(0.5 + 0.5 * f)
+            let (c, f) = wPlace(m), col = Journey.markColor(i), vis = Float((0.5 + 0.5 * f) * hzVis(m))
             let hit = i < wk.hit.count && wk.hit[i]
             let fl = flashOf(mark: m)
             flash(c, SIMD3(1, 1, 1), fl, 0.27)                                // 目印は白く光る
@@ -314,7 +415,7 @@ extension HyperLabRenderer {
                 disc(c, 0, 0.07, SIMD4(col, 0.16 * vis))                       // うすい中
                 disc(c, 0.055, 0.075, SIMD4(col, 0.95 * vis))                  // 輪
             }
-            tags.append((hit ? "✓\(i + 1)" : "\(i + 1)", col, c + Uv * 0.15, false, false))   // 番号は目印の色、✓ だけ蛍光
+            if hzVis(m) > 0.5 { tags.append((hit ? "✓\(i + 1)" : "\(i + 1)", col, c + Uv * 0.15, false, false)) }   // 番号は目印の色、✓ だけ蛍光
         }
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero
         if !tri.isEmpty {
@@ -339,15 +440,57 @@ extension HyperLabRenderer {
         guard st.axes else { return }
         let (eye, Rv, Uv, _) = camBasis(), lr = leftRot()
         var items: [(String, SIMD3<Float>, SIMD3<Double>)] = []
-        if side == .left { for k in 0..<3 { var d = SIMD3<Double>(0, 0, 0); d[k] = Self.AXL + 0.2; items.append((k == 2 ? "z(w)" : Self.axisName[k], Self.axisCol[k == 2 ? 3 : k], lr * d)) } }
+        var itemAxis: [Int] = []                                         // 投影（新）：札ごとの軸（クリック用）
+        var glowIdx = Set<Int>()                                         // 光らせる札（マウスを乗せた札）
+        if sinkRightView() {                                             // 両方（新）の右の見方：4 本の札（w は目が半分までは z(w)、z は半分から）
+            let kk = st.zwEyeNow()
+            for k in 0..<4 {
+                if k == 2 && kk < 0.3 { continue }
+                let b = sinkAxisDir(k); guard simd_length(b) > 0.05 else { continue }
+                items.append((k == 3 && kk < 0.3 ? "z(w)" : Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
+            }
+        } else if side == .left && st.p3 {                        // 投影（新）の札（クリックで、その軸へつぶれを移す。指している札は【 】で）
+            for k in 0..<4 where k != st.hide3 {                           // つぶれを移した軸の札は消す
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
+                let b = toL3(st.rot4(e4)); guard simd_length(b) > 0.1 else { continue }
+                let nm = k == 3 ? (st.hide3 == 2 ? "z(w)" : "w") : Self.axisName[k]
+                if k == st.hoverAxis { glowIdx.insert(items.count) }          // 指している札は光らせる
+                items.append((nm, Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2)); itemAxis.append(k)
+            }
+            if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append((Self.axisName[st.hide3], Self.axisCol[st.hide3], zb + simd_normalize(zb) * 0.2)); itemAxis.append(-1) }
+        } else if side == .left && st.lzw == 6 {                        // 両方（新）の札
+            let kk = st.zwEyeNow()
+            for k in 0..<4 {
+                if k == 2 && kk < 0.3 { continue }
+                let b = sinkDir6(k); guard simd_length(b) > 0.08 else { continue }
+                items.append((k == 3 && kk < 0.3 ? "z(w)" : Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
+            }
+        } else if side == .left && st.lzw == 7 {                        // 軸入れかえ：今の組の 3 本の札
+            for k in axVisible() {
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
+                let b = axToL(st.rot4(e4)); guard simd_length(b) > 0.05 else { continue }
+                items.append((Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
+            }
+        } else if side == .left && st.lzw == 5 {                        // 4 軸（斜め）：4 本の札（クリックで、その軸を斜めに）
+            for k in 0..<4 {                                             // 体の軸の今の向きで組み直す（回したあとの縦の軸は z になる、など）
+                var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1; let b = d5(st.rot4(e4)); guard simd_length(b) > 0.1 else { continue }
+                items.append((Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
+            }
+        } else if side == .left {
+            let zk = morphedAxis()                                       // 投影（回転）の z を見る目：この軸の所に z を出している（−1 なし）
+            if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append(("z", Self.axisCol[2], zb + simd_normalize(zb) * 0.2)) }   // 斜めの z の札
+            for k in 0..<3 { let d = leftAxisDir(k) * ((Self.AXL + 0.2) * (st.lzw == 6 && k == zk ? st.zwSign : 1)); items.append((k == 2 ? (thirdIsZ() ? "z" : "z(w)") : (k == zk ? "z" : Self.axisName[k]), Self.axisCol[k == 2 ? (thirdIsZ() ? 2 : 3) : (k == zk ? 2 : k)], lr * d)) }
+        }
         else { for k in 0..<4 { let tip = axis4(k, 1), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
         var u = u0; u.model = matrix_identity_float4x4
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        for (s, col, c0) in items {
+        if side == .left && !overview { HyperLabState.leftAxisHit = [:] }
+        for (ii, (s, col0, c0)) in items.enumerated() {
+            let glow = glowIdx.contains(ii), col = glow ? simd_mix(col0, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: 0.55)) : col0   // 光らせる札は白っぽく明るく
             guard let tex = labelTexture(s, col) else { continue }
             var c = c0
-            let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * (overview ? 0.72 : 1), wid = hgt * Double(tex.width) / Double(tex.height)   // 画面の上でだいたい同じ大きさに（地図は小さめ）
+            let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * (overview ? 0.72 : 1) * (glow ? 1.45 : 1), wid = hgt * Double(tex.width) / Double(tex.height)   // 画面の上でだいたい同じ大きさに（地図は小さめ）
             let rx = Rv * (wid / 2 * mirrorX), uy = Uv * (hgt / 2)
             // 文字が画面の外へ切れないよう、内側へ寄せる（地図の左上の見出しにも重ねない）
             if overview || dvT <= 0 {
@@ -359,6 +502,11 @@ extension HyperLabRenderer {
                     if abs(sx) > 1e-9 { c += rx * ((nx - n0.x) / sx) }
                     if abs(sy) > 1e-9 { c += uy * ((ny - n0.y) / sy) }
                 }
+            }
+            let hitKey = st.p3 ? (ii < itemAxis.count ? itemAxis[ii] : -1) : ii
+            if side == .left && !overview && hitKey >= 0 && (ii < 2 || st.lzw == 5 || st.p3) {   // 札の画面の位置（クリックで軸を化けさせる・斜めにする・つぶれを移す）
+                let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(c), 1)
+                if q.w > 1e-4 { HyperLabState.leftAxisHit[hitKey] = CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) }
             }
             func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
             var q = [lv(c - rx - uy, [0, 1]), lv(c + rx - uy, [1, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx - uy, [0, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx + uy, [0, 0])]

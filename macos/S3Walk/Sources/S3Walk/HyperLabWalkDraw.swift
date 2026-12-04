@@ -69,7 +69,7 @@ extension HyperLabRenderer {
                 let a = P[max(0, i - 1)].0, b = P[min(P.count - 1, i + 1)].0, p = P[i].0
                 if i > 0 && simd_length(P[i].0 - P[i - 1].0) > 0.6 { prev = nil; continue }   // 飛んだ所（初めに戻した時など）はつながない
                 var sd = simd_cross(b - a, eye - p); let l = simd_length(sd); sd = l < 1e-12 ? .zero : sd / l * width * near(p) * depthK(p)
-                let t = Float(i) / Float(max(1, P.count - 1)), vis = Float(0.45 + 0.55 * P[i].1)
+                let t = Float(i) / Float(max(1, P.count - 1)), vis = Float((0.45 + 0.55 * P[i].1) * hzVis(pts[i]))   // 地平球の先は消す
                 let c: SIMD3<Float>
                 switch st.trailCol {
                 case 1: c = simd_mix(SIMD3<Float>(0.62, 0.74, 0.95), SIMD3<Float>(1.0, 1.0, 1.0), SIMD3(repeating: t * t)) * bright * 1.1   // 白い光（古い所はうすい青白）
@@ -124,7 +124,7 @@ extension HyperLabRenderer {
             let idx = railTail ? Array(railI..<cnt) + Array(0..<end) : railI < end ? Array(railI..<end) : []
             let R0 = idx.map { place(wk.rail[$0]) }
             // 新しい線：道のはじめから先へ、やわらかい先端で伸びていく
-            let reveal: [Float] = idx.indices.map { i in i < tailN ? 1 : Float(max(0, min(1, (grow * (Double(end) + 60) - Double(idx[i])) / 60))) }
+            let reveal: [Float] = idx.indices.map { i in (i < tailN ? 1 : Float(max(0, min(1, (grow * (Double(end) + 60) - Double(idx[i])) / 60)))) * Float(hzVis(wk.rail[idx[i]])) }
             func rail(_ R: [(SIMD3<Double>, Double)], _ vis: [Float]?, _ width: Double, _ alpha: Float, _ c: SIMD3<Float>) {
                 var prev: (SIMD3<Double>, SIMD3<Double>, SIMD4<Float>)?
                 for i in 0..<R.count {
@@ -144,7 +144,8 @@ extension HyperLabRenderer {
             let gk = Float(1 - smoothstep(0, 1.6, now - railT0))
             if gk > 0.01 && railGhost.count >= 2 {
                 let G = railGhost.map { place($0) }
-                rail(G, nil, 0.05 * st.trailW, 0.22 * gk, SIMD3(0.12, 0.85, 0.82)); rail(G, nil, 0.016 * st.trailW, gk, SIMD3(0.42, 0.93, 0.90)); rail(G, nil, 0.005 * st.trailW, 0.9 * gk, SIMD3(0.88, 1.0, 0.98))
+                let gv = railGhost.map { Float(hzVis($0)) }
+                rail(G, gv, 0.05 * st.trailW, 0.22 * gk, SIMD3(0.12, 0.85, 0.82)); rail(G, gv, 0.016 * st.trailW, gk, SIMD3(0.42, 0.93, 0.90)); rail(G, gv, 0.005 * st.trailW, 0.9 * gk, SIMD3(0.88, 1.0, 0.98))
             } else if gk <= 0.01 && !railGhost.isEmpty { railGhost = [] }
         }
         ribbon(0.05 * st.trailW, 0.22, 1.0)                             // にじみ（太さは「跡の太さ」で）
@@ -505,6 +506,7 @@ extension HyperLabRenderer {
                     // 急カーブ（曲率半径が小さい所）：矢印を朱色寄りに、二重の「≫」にして、遠くても小さくはっきり（消えにくく）
                     let tight = smoothstep(0.03, 0.09, bk)
                     if tight > 0 { al = max(al, Float(0.55 * tight * mk.fade * (0.4 + 0.6 * face))) }
+                    al *= Float(hzVis(q4))                                    // 地平球の先の矢印は消す
                     var colW = curv * wave > 0.3 ? simd_mix(col, SIMD4<Float>(1, 0.95, 0.8, 1), SIMD4(repeating: Float(min(1, curv * wave)))) : col   // 光った矢印は白っぽく
                     if tight > 0 { colW = simd_mix(colW, SIMD4<Float>(1, 0.42, 0.22, 1), SIMD4(repeating: Float(0.65 * tight * (1 - 0.6 * wave)))) }
                     // ほんのり軸の色：粒のある所（4D の x・y・z・w のどの向きに近いか）に合わせて、軸の色を少し混ぜる（進むと色合いがゆっくり移る）
