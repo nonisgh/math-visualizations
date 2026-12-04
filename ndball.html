@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10次元の玉と立方体</title>
+<style>
+:root {
+  --bg: #0b1020; --card: #121a30; --line: #24304f; --text: #e6ebf5; --dim: #8a96b3;
+  --gold: #ffc94a; --cube: #5aa0ff; --ball: #ffc94a; --miss: #6b7a9c; --accent: #2dd4bf;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; line-height: 1.6; }
+header { padding: 18px 20px 6px; max-width: 1280px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.lead { color: var(--dim); margin: 0; font-size: 14px; }
+.bar { position: sticky; top: 0; z-index: 5; background: rgba(11,16,32,.92); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); }
+.bar .in { max-width: 1280px; margin: 0 auto; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+.big { font-size: 26px; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; }
+label { font-size: 14px; color: var(--dim); display: inline-flex; align-items: center; gap: 8px; }
+input[type=range] { width: 160px; accent-color: var(--gold); }
+button { background: #1b2646; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
+button:hover { border-color: var(--gold); }
+button.on { background: var(--gold); color: #1a1300; border-color: var(--gold); }
+main { max-width: 1280px; margin: 0 auto; padding: 14px 20px 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.card h2 { font-size: 16px; margin: 0 0 4px; }
+.card p.note { font-size: 13px; color: var(--dim); margin: 6px 0 0; }
+.card canvas { width: 100%; display: block; border-radius: 10px; background: #070b17; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 6px 0; font-size: 14px; }
+.num { font-variant-numeric: tabular-nums; }
+.gold { color: var(--gold); } .blue { color: var(--cube); } .dim { color: var(--dim); }
+.wide { grid-column: 1 / -1; }
+.batches { font-size: 12px; color: var(--dim); min-height: 1.4em; word-break: break-all; }
+@media (max-width: 440px) { main { grid-template-columns: 1fr; padding: 12px 12px 30px; } header, .bar .in { padding-left: 12px; padding-right: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>10 次元の立方体に入れた玉は、たった 0.25%</h1>
+  <p class="lead">1 辺 2 の n 次元立方体に、半径 1 の n 次元の玉をぴったり内接させる。玉はどの面のまん中にも接しているのに、立方体の中のほとんどは玉の外。</p>
+</header>
+<div class="bar"><div class="in">
+  <label>次元 n <input id="dim" type="range" min="2" max="10" value="10"> <b id="dimv" class="num">10</b></label>
+  <div>玉の割合（式）<span class="big num" id="exact"></span></div>
+  <div class="dim num" id="exactSub"></div>
+</div></div>
+
+<main>
+  <section class="card">
+    <h2>① 点を投げて数える</h2>
+    <div class="row">
+      <button id="play" class="on">投げる</button>
+      <label>速さ <input id="speed" type="range" min="0" max="6" value="1"> <span id="speedv" class="num"></span></label>
+      <button id="reset">数えなおす</button>
+    </div>
+    <div class="row num">投げた <b id="nTot">0</b> 個 ／ 玉の中 <b class="gold" id="nIn">0</b> 個 ／ <b class="gold" id="nPct">—</b></div>
+    <canvas id="grid" height="250"></canvas>
+    <p class="note">1 マス＝1 個の点。1000 個ずつ並べて、玉の中に入った点だけ金色に光る。</p>
+    <div class="batches" id="batches"></div>
+  </section>
+
+  <section class="card">
+    <h2>② 地図で見る</h2>
+    <div class="row">
+      <button id="mShadow">影（ふつうの写し方）</button>
+      <button id="mTrue" class="on">本当の距離</button>
+    </div>
+    <canvas id="proj" height="420"></canvas>
+    <p class="note" id="projNote"></p>
+  </section>
+
+  <section class="card">
+    <h2>③ まん中からの距離</h2>
+    <canvas id="hist" height="260"></canvas>
+    <p class="note" id="histNote"></p>
+  </section>
+
+  <section class="card">
+    <h2>④ まん中を通る切り口</h2>
+    <div class="row"><label>切る向き <input id="tilt" type="range" min="0" max="90" value="0"> <span id="tiltv" class="num">0°</span></label></div>
+    <canvas id="slice" height="340"></canvas>
+    <p class="note" id="sliceNote"></p>
+  </section>
+
+  <section class="card wide">
+    <h2>⑤ 次元ごとの玉の割合</h2>
+    <canvas id="bars" height="230"></canvas>
+    <p class="note">棒をクリックすると、その次元に切りかわる。次元が 1 つ上がるたびに、割合はだいたい半分以下になる。</p>
+  </section>
+</main>
+
+<script>
+'use strict';
+// ---- 数式 ----
+function lgamma(z) {   // Lanczos（z > 0）
+  const g = 7, c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - lgamma(1 - z);
+  z -= 1; let x = c[0]; for (let i = 1; i < g + 2; i++) x += c[i] / (z + i);
+  const t = z + g + 0.5; return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
+const ballVol = n => Math.exp((n / 2) * Math.log(Math.PI) - lgamma(n / 2 + 1));   // 半径 1 の n 次元の玉の体積
+const ratio = n => ballVol(n) / Math.pow(2, n);
+const pct = r => (r * 100 >= 1 ? (r * 100).toFixed(1) : (r * 100).toPrecision(3)) + '%';
+const volText = n => ({ 2: 'π', 3: '4π/3', 4: 'π²/2', 5: '8π²/15', 6: 'π³/6', 7: '16π³/105', 8: 'π⁴/24', 9: '32π⁴/945', 10: 'π⁵/120' })[n] || '';
+
+// ---- 状態 ----
+let N = 10, playing = true, speedIdx = 1, mode = 'true', tilt = 0;
+const SPEEDS = [1, 3, 10, 40, 150, 600, 2500];   // 1 コマに投げる数
+let tot = 0, hit = 0, batch = [], batchHist = [];
+let hist = new Float64Array(80);
+const RECENT = 1800; let recent = [], hits = [];   // 地図に出す点（座標そのまま）
+
+function resetCount() { tot = 0; hit = 0; batch = []; batchHist = []; hist = new Float64Array(80); recent = []; hits = []; }
+
+// ---- 地図の写し方：n 次元の 2 本の向き a・b をゆっくり回す ----
+let A, B, rotPlanes;
+function resetFrame() {
+  A = new Float64Array(N); B = new Float64Array(N); A[0] = 1; B[1] = 1;
+  rotPlanes = []; for (let k = 0; k < N; k++) rotPlanes.push([k, (k + 2) % N, 0.0023 * (1 + 0.37 * k)], [k, (k + 3) % N, -0.0017 * (1 + 0.21 * k)]);
+}
+function stepFrame() {
+  for (const [i, j, t] of rotPlanes) {
+    const c = Math.cos(t), s = Math.sin(t);
+    for (const v of [A, B]) { const x = v[i], y = v[j]; v[i] = c * x - s * y; v[j] = s * x + c * y; }
+  }
+  // 直交に保つ（グラム・シュミット）
+  let la = Math.hypot(...A); for (let i = 0; i < N; i++) A[i] /= la;
+  let d = 0; for (let i = 0; i < N; i++) d += A[i] * B[i];
+  for (let i = 0; i < N; i++) B[i] -= d * A[i];
+  let lb = Math.hypot(...B); for (let i = 0; i < N; i++) B[i] /= lb;
+}
+
+// ---- 点を投げる ----
+function throwPoints(m) {
+  const sq = Math.sqrt(N), nb = hist.length;
+  for (let k = 0; k < m; k++) {
+    const p = new Float32Array(N); let r2 = 0;
+    for (let i = 0; i < N; i++) { const x = Math.random() * 2 - 1; p[i] = x; r2 += x * x; }
+    const inside = r2 <= 1, r = Math.sqrt(r2);
+    tot++; if (inside) hit++;
+    hist[Math.min(nb - 1, Math.floor(r / sq * nb))]++;
+    batch.push(inside);
+    if (batch.length >= 1000) { batchHist.push(batch.filter(Boolean).length); batch = []; if (batchHist.length > 60) batchHist.shift(); }
+    if (inside) { hits.push(p); if (hits.length > 400) hits.shift(); }
+    else if (m < 200 || Math.random() < 200 / m) { recent.push(p); if (recent.length > RECENT) recent.shift(); }
+  }
+}
+
+// ---- キャンバス ----
+function fit(cv) {
+  if (!cv.dataset.h) cv.dataset.h = cv.getAttribute('height');   // 見かけの高さ（height 属性は画素数で上書きされるので、最初に控える）
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = +cv.dataset.h;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.height = h + 'px'; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); return [g, w, h];
+}
+const $ = id => document.getElementById(id);
+
+// ① 1000 マスの格子
+function drawGrid() {
+  const [g, w, h] = fit($('grid'));
+  g.clearRect(0, 0, w, h);
+  const cols = 50, rows = 20, cw = w / cols, ch = h / rows, s = Math.min(cw, ch) * 0.7;
+  for (let k = 0; k < 1000; k++) {
+    const x = (k % cols + 0.5) * cw, y = (Math.floor(k / cols) + 0.5) * ch;
+    if (k < batch.length) {
+      if (batch[k]) {
+        g.fillStyle = '#ffc94a'; g.shadowColor = '#ffc94a'; g.shadowBlur = 12;
+        g.beginPath(); g.arc(x, y, s * 0.75, 0, 7); g.fill(); g.shadowBlur = 0;
+      } else { g.fillStyle = '#3a4a70'; g.fillRect(x - s / 2, y - s / 2, s, s); }
+    } else { g.fillStyle = '#151d36'; g.fillRect(x - s / 2, y - s / 2, s, s); }
+  }
+  $('batches').textContent = batchHist.length ? '1000 個ごとの当たり：' + batchHist.slice(-30).join('・') : '';
+}
+
+// ② 地図
+function drawProj() {
+  const [g, w, h] = fit($('proj'));
+  g.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2, sq = Math.sqrt(N), S = Math.min(w, h) / 2 / (sq * 1.08);
+  const X = p => { let a = 0; for (let i = 0; i < N; i++) a += p[i] * A[i]; return a; };
+  const Y = p => { let b = 0; for (let i = 0; i < N; i++) b += p[i] * B[i]; return b; };
+  if (mode === 'shadow') {
+    // 立方体の影：頂点 2^n 個と辺
+    const nv = 1 << N, px = new Float32Array(nv), py = new Float32Array(nv);
+    for (let v = 0; v < nv; v++) { let a = 0, b = 0; for (let i = 0; i < N; i++) { const s = (v >> i) & 1 ? 1 : -1; a += s * A[i]; b += s * B[i]; } px[v] = cx + a * S; py[v] = cy - b * S; }
+    g.strokeStyle = 'rgba(90,160,255,' + (N >= 9 ? 0.07 : N >= 7 ? 0.12 : 0.3) + ')'; g.lineWidth = 1; g.beginPath();
+    for (let v = 0; v < nv; v++) for (let i = 0; i < N; i++) if (!((v >> i) & 1)) { const u = v | (1 << i); g.moveTo(px[v], py[v]); g.lineTo(px[u], py[u]); }
+    g.stroke();
+    // 点：外れ（灰）→当たり（金）
+    g.fillStyle = 'rgba(150,165,200,.55)';
+    for (const p of recent) g.fillRect(cx + X(p) * S - 1, cy - Y(p) * S - 1, 2, 2);
+    // 玉の影（半径 1 の円）
+    g.strokeStyle = '#ffc94a'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, S, 0, 7); g.stroke();
+    dots(g, hits, p => [cx + X(p) * S, cy - Y(p) * S]);
+    $('projNote').innerHTML = `10 次元の向きをゆっくり回しながら、平面に影を落とした絵。玉の影（金の円）はいつも半径 1。<br>灰色の点も多くが円の中に落ちるけど、本当に玉の中にあるのは<b class="gold">金の点だけ</b>。影では「中か外か」が分からない。`;
+  } else {
+    // 本当の距離：点を「n 次元での本当の距離」の所に置く（向きだけ影から取る）
+    for (const [r, c, t] of [[sq, 'rgba(90,160,255,.55)', `角 √${N} = ${sq.toFixed(2)}`], [Math.sqrt(N / 3), 'rgba(45,212,191,.5)', `点の多い所 ≈ ${Math.sqrt(N / 3).toFixed(2)}`]]) {
+      g.strokeStyle = c; g.setLineDash([5, 5]); g.lineWidth = 1.2; g.beginPath(); g.arc(cx, cy, r * S, 0, 7); g.stroke(); g.setLineDash([]);
+      g.fillStyle = c; g.font = '12px sans-serif'; g.fillText(t, cx + r * S * 0.71 + 4, cy - r * S * 0.71 - 4);
+    }
+    g.fillStyle = 'rgba(150,165,200,.55)';
+    for (const p of recent) { const a = X(p), b = Y(p), l = Math.hypot(a, b) || 1; let r = 0; for (let i = 0; i < N; i++) r += p[i] * p[i]; r = Math.sqrt(r); g.fillRect(cx + a / l * r * S - 1, cy - b / l * r * S - 1, 2, 2); }
+    // 玉（半径 1）と、接している 2n 個の点（面のまん中）
+    g.fillStyle = 'rgba(255,201,74,.10)'; g.beginPath(); g.arc(cx, cy, S, 0, 7); g.fill();
+    g.strokeStyle = '#ffc94a'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, S, 0, 7); g.stroke();
+    for (let i = 0; i < N; i++) for (const s of [1, -1]) { const a = s * A[i], b = s * B[i], l = Math.hypot(a, b) || 1; g.fillStyle = '#5aa0ff'; g.beginPath(); g.arc(cx + a / l * S, cy - b / l * S, 3, 0, 7); g.fill(); }
+    dots(g, hits, p => { const a = X(p), b = Y(p), l = Math.hypot(a, b) || 1; let r = 0; for (let i = 0; i < N; i++) r += p[i] * p[i]; r = Math.sqrt(r); return [cx + a / l * r * S, cy - b / l * r * S]; });
+    g.fillStyle = '#ffc94a'; g.font = 'bold 13px sans-serif'; g.fillText('玉（半径 1）', cx - 38, cy + 4);
+    $('projNote').innerHTML = `点を、${N} 次元での<b>本当の距離</b>の所に置いた地図（向きは影から）。金の円が玉、青い点は玉が接している ${2 * N} 枚の面のまん中。<br>立方体の点はほとんど、玉の外の <span style="color:#2dd4bf">√(n/3) ≈ ${Math.sqrt(N / 3).toFixed(2)}</span> あたりに集まる。いちばん遠い角は <span class="blue">√${N} ≈ ${sq.toFixed(2)}</span>。`;
+  }
+}
+function dots(g, list, f) {
+  g.fillStyle = '#ffc94a'; g.shadowColor = '#ffc94a'; g.shadowBlur = 10;
+  for (const p of list) { const [x, y] = f(p); g.beginPath(); g.arc(x, y, 3.2, 0, 7); g.fill(); }
+  g.shadowBlur = 0;
+}
+
+// ③ 距離のヒストグラム
+function drawHist() {
+  const [g, w, h] = fit($('hist'));
+  g.clearRect(0, 0, w, h);
+  const sq = Math.sqrt(N), nb = hist.length, L = 34, R = 10, T = 14, Bm = 30, pw = w - L - R, ph = h - T - Bm;
+  let mx = 1; for (const v of hist) mx = Math.max(mx, v);
+  const bw = pw / nb;
+  for (let k = 0; k < nb; k++) {
+    const r0 = k / nb * sq, bh = hist[k] / mx * ph;
+    g.fillStyle = r0 + sq / nb <= 1.0001 ? '#ffc94a' : r0 < 1 ? '#c99a2e' : '#3e5180';
+    g.fillRect(L + k * bw + 0.5, T + ph - bh, bw - 1, bh);
+  }
+  const xOf = r => L + r / sq * pw;
+  g.strokeStyle = '#ffc94a'; g.lineWidth = 2; g.beginPath(); g.moveTo(xOf(1), T); g.lineTo(xOf(1), T + ph); g.stroke();
+  g.fillStyle = '#ffc94a'; g.font = '12px sans-serif'; g.fillText('玉のふち r = 1', xOf(1) + 4, T + 12);
+  g.fillStyle = '#8a96b3'; g.strokeStyle = '#24304f'; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(L, T + ph); g.lineTo(L + pw, T + ph); g.stroke();
+  for (let r = 0; r <= sq + 1e-9; r += 0.5) { g.fillText(r.toFixed(1), xOf(r) - 8, T + ph + 16); }
+  g.fillText('まん中からの距離 →', L + pw - 110, T + ph + 28);
+  // 玉の中の数（棒が低すぎて見えないので、数で）
+  if (tot) { g.fillStyle = '#ffc94a'; g.font = 'bold 13px sans-serif'; g.fillText(`← 玉の中 ${hit.toLocaleString()} 個（${(hit / tot * 100).toFixed(3)}%）`, xOf(1) + 4, T + 32); }
+  $('histNote').innerHTML = tot ? `投げた点の、まん中からの${N} 次元の距離。金色（r ≤ 1）が玉の中。<br>点の多くは r ≈ ${Math.sqrt(N / 3).toFixed(2)} のあたり。玉の中は左の端の、ほんの少しだけ。` : '点を投げると、ここに距離の分かれ方が出る。';
+}
+
+// ④ 切り口：まん中を通る 2D の平面で切る。0°＝軸の平面（正方形と円）、90°＝角へ向かう斜めの平面
+function drawSlice() {
+  const [g, w, h] = fit($('slice'));
+  const sq = Math.sqrt(N), t = tilt * Math.PI / 180;
+  // 平面の 2 本の向き u・v（正規直交）
+  const e1 = new Float64Array(N), e2 = new Float64Array(N), d = new Float64Array(N), q = new Float64Array(N);
+  e1[0] = 1; e2[1] = 1;
+  for (let i = 0; i < N; i++) d[i] = 1 / sq;                           // 角へ向かう向き
+  const m = N % 2 ? N - 1 : N; for (let i = 0; i < m; i++) q[i] = (i % 2 ? -1 : 1) / Math.sqrt(m);   // d に直交する、もう 1 本の角の向き
+  const u = new Float64Array(N), v = new Float64Array(N);
+  for (let i = 0; i < N; i++) { u[i] = Math.cos(t) * e1[i] + Math.sin(t) * d[i]; v[i] = Math.cos(t) * e2[i] + Math.sin(t) * q[i]; }
+  let lu = Math.hypot(...u); for (let i = 0; i < N; i++) u[i] /= lu;
+  let du = 0; for (let i = 0; i < N; i++) du += u[i] * v[i]; for (let i = 0; i < N; i++) v[i] -= du * u[i];
+  let lv = Math.hypot(...v); for (let i = 0; i < N; i++) v[i] /= lv;
+  // 画素ごとに：立方体の中か（どの座標も |x_i| ≤ 1）、玉の中か（s²+t² ≤ 1）
+  const dpr = window.devicePixelRatio || 1, W = Math.round(w * dpr), H = Math.round(h * dpr);
+  const img = g.createImageData(W, H), D = img.data, S = Math.min(W, H) / 2 / (sq * 1.06);
+  let nCube = 0, nBall = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const s = (x - W / 2) / S, tt = -(y - H / 2) / S; let mxv = 0;
+    for (let i = 0; i < N; i++) { const c = Math.abs(s * u[i] + tt * v[i]); if (c > mxv) mxv = c; }
+    const o = 4 * (y * W + x); let r = 7, gg = 11, b = 23;
+    if (mxv <= 1) { nCube++; r = 30; gg = 60; b = 120; if (s * s + tt * tt <= 1) { nBall++; r = 255; gg = 201; b = 74; } }
+    D[o] = r; D[o + 1] = gg; D[o + 2] = b; D[o + 3] = 255;
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0); g.putImageData(img, 0, 0); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cx = w / 2, cy = h / 2, Sc = S / dpr;
+  g.strokeStyle = 'rgba(90,160,255,.6)'; g.setLineDash([4, 4]); g.beginPath(); g.arc(cx, cy, sq * Sc, 0, 7); g.stroke(); g.setLineDash([]);
+  g.fillStyle = '#8a96b3'; g.font = '12px sans-serif'; g.textAlign = 'right'; g.fillText(`点線：半径 √${N}（角までの距離）`, w - 8, 18); g.textAlign = 'left';
+  $('tiltv').textContent = tilt + '°';
+  $('sliceNote').innerHTML = `金＝玉の切り口（いつも半径 1 の円）、青＝立方体の切り口。この切り口の中での玉の割合は <b class="gold">${pct(nBall / Math.max(1, nCube))}</b>。<br>` +
+    (tilt < 10 ? 'まっすぐ（軸の平面で）切ると、どの次元でも「正方形に円」＝ 78.5% に見える。切り口だけ見ても高い次元のすかすかは分からない。つまみを動かして、角のほうへ傾けてみて。'
+               : `角のほうへ傾けると、立方体の切り口だけが √${N} ≈ ${sq.toFixed(2)} まで伸びる。玉の円は変わらない。こういう「伸びた向き」が ${N} 次元にはたくさんある。`);
+}
+
+// ⑤ 次元ごとの棒グラフ
+let barRects = [];
+function drawBars() {
+  const [g, w, h] = fit($('bars'));
+  g.clearRect(0, 0, w, h); barRects = [];
+  const L = 20, R = 10, T = 22, Bm = 28, pw = w - L - R, ph = h - T - Bm, n0 = 1, n1 = 10, bw = pw / (n1 - n0 + 1);
+  for (let n = n0; n <= n1; n++) {
+    const r = ratio(n), bh = Math.max(2, r * ph), x = L + (n - n0) * bw;
+    g.fillStyle = n === N ? '#ffc94a' : '#3e5180'; g.fillRect(x + bw * 0.15, T + ph - bh, bw * 0.7, bh);
+    g.fillStyle = n === N ? '#ffc94a' : '#c9d2e8'; g.font = (n === N ? 'bold ' : '') + '12px sans-serif'; g.textAlign = 'center';
+    g.fillText(pct(r), x + bw / 2, T + ph - bh - 6);
+    g.fillStyle = '#8a96b3'; g.fillText(n + ' 次元', x + bw / 2, T + ph + 18);
+    barRects.push([x, x + bw, n]);
+  }
+  g.textAlign = 'left';
+}
+
+// ---- 表示の更新 ----
+function updateHead() {
+  $('dimv').textContent = N;
+  $('exact').textContent = pct(ratio(N));
+  $('exactSub').textContent = `= ${volText(N)} ÷ 2^${N} = ${ballVol(N).toFixed(4)} ÷ ${Math.pow(2, N)}　（${Math.round(1 / ratio(N)).toLocaleString()} 個に 1 個）`;
+  $('speedv').textContent = SPEEDS[speedIdx] * 60 + ' 個/秒';
+}
+function updateCount() {
+  $('nTot').textContent = tot.toLocaleString(); $('nIn').textContent = hit.toLocaleString();
+  $('nPct').textContent = tot ? (hit / tot * 100).toFixed(3) + '%' : '—';
+}
+function setDim(n) { N = n; $('dim').value = n; resetCount(); resetFrame(); updateHead(); drawSlice(); drawBars(); }
+
+$('dim').oninput = e => setDim(+e.target.value);
+$('speed').oninput = e => { speedIdx = +e.target.value; updateHead(); };
+$('play').onclick = () => { playing = !playing; $('play').classList.toggle('on', playing); $('play').textContent = playing ? '投げる' : '止まっている'; };
+$('reset').onclick = () => resetCount();
+$('mShadow').onclick = () => { mode = 'shadow'; $('mShadow').classList.add('on'); $('mTrue').classList.remove('on'); };
+$('mTrue').onclick = () => { mode = 'true'; $('mTrue').classList.add('on'); $('mShadow').classList.remove('on'); };
+$('tilt').oninput = e => { tilt = +e.target.value; drawSlice(); };
+$('bars').onclick = e => { const r = e.target.getBoundingClientRect(), x = e.clientX - r.left; for (const [a, b, n] of barRects) if (x >= a && x < b && n >= 2) setDim(n); };
+window.addEventListener('resize', () => { drawSlice(); drawBars(); });
+
+setDim(10);
+function loop() {
+  if (playing) throwPoints(SPEEDS[speedIdx]);
+  stepFrame();
+  drawGrid(); drawProj(); drawHist(); updateCount();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>

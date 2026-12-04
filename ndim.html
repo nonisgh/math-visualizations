@@ -161,6 +161,7 @@
             <button class="btn" type="button" data-s="faces">面</button>
             <button class="btn" type="button" data-s="axes">軸</button>
             <button class="btn" type="button" data-s="labels">軸の名前</button>
+            <button class="btn" type="button" data-s="inball" title="超立方体に、ぴったり内接する n 次元の球（半径 1/√n）を重ねます。金の玉＝その球の影、光る点＝球が立方体の面にふれている 2n か所（各面のまん中）">内接球</button>
             <button class="btn" type="button" data-s="cells" title="面を胞（n−1 次元の面）ごとに、その胞の色で描きます（超立方体・正単体）。胞は少し縮めてすき間をあけます。奥の胞を濃く・入れ子の内側を濃く・高い次元の光が胞ごとに効きます">胞で色分け</button>
         </div>
         <div class="row">遠近<input type="range" id="persp" min="0" max="1" step="0.01"><span class="v" id="perspV"></span></div>
@@ -216,7 +217,7 @@ const STORE = 'ndim.v1';
 const DEF = () => ({
     n: 5, shape: 'cube', ang: {}, spin: { '0-3': true, '1-4': true }, spinOn: true, speed: 1, sel: '0-3',
     pk: 0.45, lw: 1.0, faceOp: 0.16, net: false, fold: 1, seq: false,
-    show: { edges: true, verts: true, faces: true, axes: true, labels: true, cells: false }, cam: null,
+    show: { edges: true, verts: true, faces: true, axes: true, labels: true, cells: false, inball: false }, cam: null,
     axOn: new Array(10).fill(true),              // 軸を 1 本ずつ出す・消す
     sphereModel: 'slices', slices: 9,            // 超球：'slices' 球を重ねた輪切り / 'circles' 大円と点
     v: 3,
@@ -262,6 +263,28 @@ const rimShade = sh => {
     sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>',
         '#include <dithering_fragment>\n float rimK = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));\n gl_FragColor.rgb *= 1.0 - 0.55 * pow(rimK, 1.6);');
 };
+
+// 内接球（超立方体の時だけ）：n 次元の球（半径 1/√n）の影は、どの向きに回しても原点を中心にした 3D の球。
+//   遠近の 1 段ごとに、半径 r の球は目の距離 D から見て r·D/√(D²−r²) の球に写る（接線の円錐）→ 毎回その半径に
+//   ふれている点：±e_k/√n（各面のまん中、2n か所）を立方体と同じ写し方で。色はその軸の色
+const inball = (() => {
+    const geo = new THREE.SphereGeometry(1, 48, 32);
+    const solid = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffc94a, transparent: true, opacity: 0.3, roughness: 0.25, metalness: 0.2, side: THREE.DoubleSide, depthWrite: false }));
+    solid.material.onBeforeCompile = rimShade;
+    const wire = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffd770, wireframe: true, transparent: true, opacity: 0.16, depthWrite: false }));
+    solid.renderOrder = 3.5; wire.renderOrder = 3.6;   // 面・辺の後に描く（たくさんの面の奥に埋もれないように）
+    const touch = [];
+    for (let i = 0; i < NMAX * 2; i++) {
+        const m = new THREE.Mesh(new THREE.SphereGeometry(0.022, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthTest: false, depthWrite: false }));
+        m.renderOrder = 6; m.visible = false; touch.push(m); scene.add(m);
+    }
+    [solid, wire].forEach(o => { o.visible = false; o.frustumCulled = false; scene.add(o); });
+    return { solid, wire, touch, r3: 0 };
+})();
+const inballOn = () => !!S.show.inball && S.shape === 'cube' && !S.net;
+const inballRatio = n => Math.pow(Math.PI, n / 2) / gammaHalf(n + 2) / Math.pow(2, n);   // 内接球の体積 ÷ 立方体の体積
+function gammaHalf(m) { let g = m % 2 ? Math.sqrt(Math.PI) : 1; for (let k = m % 2 ? 1 : 2; k < m; k += 2) g *= k / 2; return g; }   // Γ(m/2)
+const pctTxt = r => (r * 100 >= 1 ? (r * 100).toFixed(1) : (r * 100).toPrecision(3)) + '%';
 
 // 軸の矢じり（10 本ぶん用意して、使う分だけ出す）
 const cones = AX.map(a => {
@@ -459,6 +482,7 @@ function applyShow() {
     if (objs.faces) objs.faces.visible = S.show.faces;
     if (objs.verts) objs.verts.visible = S.shape === 'sphere' ? S.sphereModel === 'circles' : S.show.verts;
     if (objs.axes) objs.axes.visible = S.show.axes;
+    { const on = inballOn(); inball.solid.visible = on; inball.wire.visible = on; if (!on) inball.touch.forEach(m => { m.visible = false; }); }
     originDot.visible = S.show.axes;
     mats.verts.size = S.shape === 'sphere' ? 2 : 3.5;
     mats.edges.linewidth = S.lw;
@@ -495,6 +519,21 @@ function updateGeometry(flash) {
         pa.needsUpdate = true;
         if (o.solid.visible) o.geo.computeVertexNormals();
     });
+    if (inballOn()) {
+        const rho = 1 / Math.sqrt(n);
+        let r = rho; for (let m = n - 1; m >= 3; m--) { const D = PJ.D[m]; r = r * D / Math.sqrt(Math.max(1e-9, D * D - r * r)); }
+        inball.r3 = r; inball.solid.scale.setScalar(r); inball.wire.scale.setScalar(r);
+        const u = new Float64Array(n);
+        inball.touch.forEach((m, i) => {
+            const k = i >> 1;
+            if (k >= n) { m.visible = false; return; }
+            u.fill(0); u[k] = i & 1 ? -rho : rho;
+            proj(u, 0, n, tmp3, 0);
+            m.position.set(tmp3[0], tmp3[1], tmp3[2]); m.visible = true;
+            m.material.color.copy(AXC[k]).lerp(WHITE, 0.25);
+            m.scale.setScalar(Math.max(0.6, Math.min(1.6, Math.sqrt(projK))));
+        });
+    }
     if (faceSet && objs.faces.visible) { if (CELLF) updateCellFaces(); else updateFaces(src); }
     if (objs.verts && objs.verts.visible) { const pa = objs.verts.geometry.attributes.position; pa.array.set(P3); pa.needsUpdate = true; }
     // 軸（−1.5 〜 +1.5、4 本目から先に回るほど暗く・細い矢じり）
@@ -897,7 +936,8 @@ function renderFv() {
     let h = '';
     for (let k = 0; k < n; k++) h += `<tr><td>${k} 次元の部分${k < 4 ? `（${KN[k]}）` : ''}</td><td>${f(k).toLocaleString()}</td></tr>`;
     $('#fv').innerHTML = h;
-    $('#fvNote').innerHTML = sh === 'cube' ? 'k 次元の部分の数 ＝ C(n, k)·2<sup>n−k</sup>（頂点 2<sup>n</sup>、辺 n·2<sup>n−1</sup>）'
+    $('#fvNote').innerHTML = sh === 'cube' ? 'k 次元の部分の数 ＝ C(n, k)·2<sup>n−k</sup>（頂点 2<sup>n</sup>、辺 n·2<sup>n−1</sup>）' +
+            (S.show.inball ? `<br><b style="color:#ffc94a">内接球</b>：半径 1/√${n}（角までの 1/√${n} ＝ ${(1 / Math.sqrt(n)).toFixed(3)} 倍）。${2 * n} 枚の面のまん中にふれている（光る点）。体積は立方体の <b style="color:#ffc94a">${pctTxt(inballRatio(n))}</b>（${Math.round(1 / inballRatio(n)).toLocaleString()} 分の 1）。金の玉はその影で、影では小ささは分からない（くわしくは <a href="ndball.html" style="color:#ffc94a">10 次元の玉と立方体</a>）。` : '')
         : sh === 'simplex' ? 'k 次元の部分の数 ＝ C(n+1, k+1)（どの 2 点も辺でつながる）'
         : 'k 次元の部分の数 ＝ 2<sup>k+1</sup>·C(n, k+1)（超立方体と頂点・面が入れかわった形）';
 }
@@ -905,6 +945,7 @@ function renderShows() {
     document.querySelectorAll('#shapes .btn[data-sh]').forEach(b => b.classList.toggle('on', b.dataset.sh === S.shape));
     document.querySelectorAll('#shows .btn').forEach(b => b.classList.toggle('on', !!S.show[b.dataset.s]));
     { const cb = document.querySelector('#shows [data-s=cells]'); if (cb) cb.style.opacity = S.shape === 'cube' || S.shape === 'simplex' ? '' : '0.4'; }   // 色分けできるのは超立方体・正単体
+    { const ib = document.querySelector('#shows [data-s=inball]'); if (ib) ib.style.opacity = S.shape === 'cube' && !S.net ? '' : '0.4'; }   // 内接球は超立方体（展開図でない時）だけ
     $('#speed').value = S.speed; $('#speedV').textContent = S.speed.toFixed(2);
     $('#persp').value = S.pk; $('#perspV').textContent = S.pk.toFixed(2);
     $('#lw').value = S.lw; $('#lwV').textContent = S.lw.toFixed(1);
@@ -991,18 +1032,18 @@ $('#faceOp').addEventListener('input', e => {
 document.querySelectorAll('#sphereOpts [data-sm]').forEach(b => b.addEventListener('click', () => { S.sphereModel = b.dataset.sm; setShape(G.n, 'sphere'); }));
 $('#slices').addEventListener('change', e => { S.slices = +e.target.value; setShape(G.n, 'sphere'); });
 $('#slices').addEventListener('input', e => { $('#slicesV').textContent = e.target.value + ' 枚'; });
-document.querySelectorAll('#shows .btn').forEach(b => b.addEventListener('click', () => { S.show[b.dataset.s] = !S.show[b.dataset.s]; renderShows(); if (b.dataset.s === 'cells') makeObjects(); else applyShow(); save(); }));
+document.querySelectorAll('#shows .btn').forEach(b => b.addEventListener('click', () => { S.show[b.dataset.s] = !S.show[b.dataset.s]; renderShows(); if (b.dataset.s === 'cells') makeObjects(); else applyShow(); if (b.dataset.s === 'inball') { renderFv(); updateGeometry(0); } save(); }));
 $('#netOn').addEventListener('click', () => {
     S.net = !S.net;
     if (S.net && S.fold > 0.999) { S.fold = 1; foldAnim = { from: 1, to: 0, t0: performance.now(), dur: S.seq ? 900 * G.n : 2200 }; }
     // 展開図は大きく広がるので、カメラを引いて全体が入るように
     const d = camera.position.distanceTo(controls.target), want = S.net ? 9 : 5;
     if ((S.net && d < want) || (!S.net && d > want)) camTween = { from: camera.position.clone(), to: controls.target.clone().add(camera.position.clone().sub(controls.target).setLength(want)), t0: performance.now(), dur: 1200 };
-    makeObjects(); renderNet(); save();
+    makeObjects(); renderNet(); renderShows(); save();
 });
 $('#fold').addEventListener('input', e => { foldAnim = null; S.fold = +e.target.value; syncFold(); requestRender(); saveSoon(); });
 $('#foldPlay').addEventListener('click', () => {
-    if (!S.net) { S.net = true; makeObjects(); renderNet(); }
+    if (!S.net) { S.net = true; makeObjects(); renderNet(); renderShows(); }
     const to = S.fold > 0.5 ? 0 : 1;
     foldAnim = { from: S.fold, to, t0: performance.now(), dur: S.seq ? 900 * G.n : 2200 };
 });
