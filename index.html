@@ -390,7 +390,7 @@
                 <div class="body">
                     <div class="title-row"><h3>n次元ビューア</h3><span class="new">NEW</span></div>
                     <div class="sub">3〜10 次元を、数字ひとつで切り替え</div>
-                    <p>次元の数を変えるだけで、超立方体・正単体・正軸体・超球を n 次元のまま回します。回転面マップで「軸が消える回転」を選び、超立方体の展開図も n 次元のまま折りたたみ。回転やカメラの位置まで自動で保存。</p>
+                    <p>次元の数を変えるだけで、超立方体・正単体・正軸体・超球を n 次元のまま回します。回転面マップで「軸が消える回転」を選び、超立方体の展開図も n 次元のまま折りたたみ。超立方体に内接球を重ねて、面にふれる 2n か所を光らせることも。回転やカメラの位置まで自動で保存。</p>
                     <div class="meta">
                         <div class="dims"><span class="dim d3">3D</span><span class="dim d4">…</span><span class="dim d6">10D</span></div>
                         <span class="file">ndim.html <span class="arrow">→</span></span>
@@ -446,6 +446,19 @@
                     </div>
                 </div>
             </div>
+
+            <a class="card" href="ndball.html" style="--accent: #ffc94a;">
+                <div class="thumb"><svg data-thumb="ndball" viewBox="-50 -50 100 100" aria-hidden="true"></svg></div>
+                <div class="body">
+                    <div class="title-row"><h3>10 次元の玉と立方体</h3><span class="new">NEW</span></div>
+                    <div class="sub">内接する玉は、たった 0.25%</div>
+                    <p>1 辺 2 の立方体に、半径 1 の玉をぴったり内接させると、10 次元では玉が立方体の 0.25%（402 分の 1）しかありません。点を投げて数える・本当の距離の地図・まん中からの距離・角へ傾けた切り口・次元ごとの割合で、どの面にもふれているのに中身はほとんど玉の外、を確かめます。</p>
+                    <div class="meta">
+                        <div class="dims"><span class="dim d2">2D</span><span class="dim d4">…</span><span class="dim d6">10D</span></div>
+                        <span class="file">ndball.html <span class="arrow">→</span></span>
+                    </div>
+                </div>
+            </a>
         </div>
     </section>
 
@@ -543,6 +556,16 @@
             }
             svg.appendChild(el('path', { ...stroke, d, 'stroke-width': width, opacity: 0.85 }));
             pts.forEach(p => svg.appendChild(el('circle', { cx: (p[0] * sc).toFixed(2), cy: (p[1] * sc).toFixed(2), r: 1.4, fill: 'var(--accent)' })));
+            return { sc, dirs };
+        }
+
+        // 内接球：n 次元立方体の線画（うすい青）に、内接する玉の影（金の円、半径 √(n/2)）と、玉が面にふれる 2n 点
+        function drawInball(svg, n) {
+            const g = el('g', { style: '--accent: #5aa0ff', opacity: 0.55 }); svg.appendChild(g);
+            const { sc, dirs } = drawCube(g, n, 45, 0.22);
+            const R = sc * Math.sqrt(n / 2);
+            svg.appendChild(el('circle', { cx: 0, cy: 0, r: R.toFixed(2), fill: 'rgba(255,201,74,.18)', stroke: '#ffc94a', 'stroke-width': 1.8 }));
+            dirs.forEach(([x, y]) => [1, -1].forEach(s => svg.appendChild(el('circle', { cx: (s * x * sc).toFixed(2), cy: (s * y * sc).toFixed(2), r: 1.8, fill: '#ffc94a' }))));
         }
 
         function drawStar(svg, n, m, r) {
@@ -679,6 +702,7 @@
                 case 'cube5':   drawCube(svg, 5, 44, 0.7); break;
                 case 'cube6':   drawCube(svg, 6, 45, 0.45); break;
                 case 'cube7':   drawCube(svg, 7, 45, 0.3); break;
+                case 'ndball':  drawInball(svg, 8); break;
                 case 'sphere4':
                     drawSphere(svg, 40, [[40, 12, 0, 0.7], [12, 40, 0, 0.7], [40, 26, 0, 0.35], [26, 40, 0, 0.35]]);
                     break;
