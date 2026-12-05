@@ -1066,7 +1066,7 @@ final class VideoExport: ObservableObject {
             }
         }                                                 // 予定の道は 1 コマに 1 回だけ作り直す決まり（コマを数えないと、最初の道のままになる）
         let w = sim.hyperWalk(), t = Double(frames.count) * dt
-        if let p0 = genCs { let d = simd_length(w.pos - p0); genSpd += (min(1, ((d > 0.5 ? 0 : d / dt) / 1.4).squareRoot() * (st2?.feelK ?? 1)) - genSpd) * (1 - exp(-dt * 3)) }   // 彗星の速さ（超球の窓と同じ決め方）
+        if let p0 = genCs { let d: Double = simd_length(w.pos - p0), v0: Double = d > 0.5 ? 0 : d / dt, fk: Double = st2?.feelK ?? 1; let tgt: Double = min(1, (v0 / 1.4).squareRoot() * fk), k: Double = 1 - exp(-dt * 3); genSpd += (tgt - genSpd) * k }   // 彗星の速さ（超球の窓と同じ決め方）
         genCs = w.pos
         for h in hits { genHits.append((h.p, t, h.pole)) }
         if let gs = genSt {                                                 // 超球の向き：超球の窓と同じく、自動で回す・自分（裏のさんぽ）を追う
@@ -1173,7 +1173,7 @@ final class VideoExport: ObservableObject {
             let t = Double(i) / 30
             if t >= 3 && t - 1.0 / 30 < 3 { base = SIMD4(1, 0, 0, 0); trail = []; a = 0 }   // 遠くへ飛ぶ（リセット）
             if !(t >= 2 && t < 3) { a += 0.3 / 30 }
-            let p = simd_normalize(base * cos(a) + SIMD4(0, 0, 1, 0) * sin(a)), f = simd_normalize(SIMD4(0, 0, 1, 0) * cos(a) - base * sin(a))
+            let ez4 = SIMD4<Double>(0, 0, 1, 0); let p = simd_normalize(cosSin(base, ez4, a)), f = simd_normalize(cosSin(ez4, -base, a))
             if !(t >= 2 && t < 3) { trail.append(p) }
             w = HyperLabState.Walk(trail: trail, pos: p, head: f, fwd: f, vR: SIMD4(0, 1, 0, 0), vU: SIMD4(0, 0, 0, 1), vL: f,
                                    plan: (0..<60).map { k in let b = a + Double(k) * 0.02; return simd_normalize(base * cos(b) + SIMD4(0, 0, 1, 0) * sin(b)) }, dist: a)

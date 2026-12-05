@@ -91,7 +91,7 @@ final class HyperSound {
         let rel = b.c - pos * simd_dot(pos, b.c), l = simd_length(rel), dir = l > 1e-6 ? rel / l : head
         let closing = max(-1, min(1, simd_dot(head, dir)))
         let kata = b.c.w < -0.9, wPole = abs(b.c.w) > 0.9
-        let ratio = max(0.6, min(1.7, 1 / (1 - 0.45 * closing * min(1, feel))))
+        let den: Double = 1 - 0.45 * closing * min(1, feel), ratio: Double = max(0.6, min(1.7, 1 / den))
         let t = max(0, min(1, (b.d - 0.1) / 0.65)), q = 1 - t * t * (3 - 2 * t)
         let amp = q * q * min(1, feel * 1.6) * (wPole ? 1 : 0.55)
         let r = 0.4 + 1.1 * min(1, b.d / 0.5)
@@ -229,7 +229,7 @@ final class HyperSound {
                 let f3 = min(0.95, 2 * sin(Float.pi * min(rate * 0.4, fcm * 2.2) / rate))   // 乱れも低めに
                 hl += f3 * hb; let hh = wn - hl - 0.6 * hb; hb += f3 * hh
                 // 圧：前の空気を押す重いうなり（雑音を 2 段で低く。60〜140 Hz あたり）
-                let fr = min(0.5, 2 * sin(Float.pi * (60 + 80 * min(1, pr * 2)) / rate))
+                let frHz: Float = 60 + 80 * min(1, pr * 2); let fr: Float = min(0.5, 2 * sin(Float.pi * frHz / rate))
                 rl1 += (wn - rl1) * fr; rl2 += (rl1 - rl2) * fr
                 let flow = (band2 * 0.9 + band * 0.25) * g * (1 + 1.2 * sw) * 0.6 * gw * (q / 0.9) * (q / 0.9) * (1 + 0.25 * at) * (0.55 + 0.75 * wv)   // 帯を鋭くした分の響き（2 段なので q の 2 乗）は打ち消す
                 let hiss = hb * g * (1 + 2.5 * sw) * 0.14 * gw * (0.8 + 0.6 * flut) * (1 + 0.5 * at) * (0.4 + 0.9 * wv)   // 高いシューは控えめに、波に合わせて
@@ -258,7 +258,8 @@ final class HyperSound {
                 bf1 += (wn - bf1) * fbf; bf2 += (bf1 - bf2) * fbf
                 seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
                 let wn2 = Float(Int32(bitPattern: seed)) / Float(Int32.max)
-                btm += (wn2 * 9 - btm) * (1 - exp(-dt * (40 + 50 * spd))); btm2 += (wn2 * 4 - btm2) * (1 - exp(-dt * 6))
+                let aBt: Float = -dt * (40 + 50 * spd), kBt: Float = 1 - exp(aBt), kBt2: Float = 1 - exp(-dt * 6)
+                btm += (wn2 * 9 - btm) * kBt; btm2 += (wn2 * 4 - btm2) * kBt2
                 let flap = min(1.6, max(0, 0.55 + 0.7 * btm + 0.35 * btm2))   // ばたつき（大きくなりすぎない）
                 let buffet = bf2 * pr * bh * flap * (0.55 + 0.7 * at) * (0.6 + 0.4 * gw)
                 // ガラララッ：低めの雑音（180〜440 Hz）を、1 秒に 24〜44 回の不ぞろいな連打で叩く
@@ -331,7 +332,7 @@ final class HyperSound {
                 var pass: Float = 0
                 if lyT < 0.15 {
                     lyT += dt
-                    let fl = min(0.95, 2 * sin(Float.pi * (2600 - 1400 * lyT / 0.15) / rate))
+                    let flHz: Float = 2600 - 1400 * lyT / 0.15; let fl: Float = min(0.95, 2 * sin(Float.pi * flHz / rate))
                     lyL += fl * lyB; let lh = wn - lyL - 0.5 * lyB; lyB += fl * lh
                     pass = lyB * exp(-lyT * 26) * min(1, lyT / 0.01) * 0.3 * vol
                 }
@@ -350,12 +351,12 @@ final class HyperSound {
                 if iceT < 0.7 {
                     iceT += dt
                     let env = iceT < 0.04 ? iceT / 0.04 : exp(-(iceT - 0.04) * 16)
-                    let fi = min(0.95, 2 * sin(Float.pi * (2500 + 5500 * exp(-iceT * 9)) / rate))
+                    let fiHz: Float = 2500 + 5500 * exp(-iceT * 9); let fi: Float = min(0.95, 2 * sin(Float.pi * fiHz / rate))
                     iceL += fi * iceB; let ih = wn - iceL - 0.35 * iceB; iceB += fi * ih
                     ice = iceB * env * 0.55
                     if iceT > 0.045 {
                         let te = iceT - 0.045
-                        for v in iceF.indices { iceP[v] += 2 * Float.pi * iceF[v] * dt; ice += sin(iceP[v]) * exp(-te * (10 + 3 * Float(v))) * 0.07 }
+                        for v in iceF.indices { let dP: Float = 2 * Float.pi * iceF[v] * dt; iceP[v] += dP; let kd: Float = 10 + 3 * Float(v), ev: Float = exp(-te * kd); ice += sin(iceP[v]) * ev * 0.07 }
                     }
                 }
                 bell += ice * 2.2
@@ -535,8 +536,10 @@ final class AirSim {
                 if S[k] { U[k] = 0; V[k] = 0; continue }
                 let gx = abs(W[k + 1]) - abs(W[k - 1]), gy = abs(W[k + nx]) - abs(W[k - nx]), l = (gx * gx + gy * gy).squareRoot() + 1e-5
                 let e = 0.35 * W[k]
-                U[k] = A[k] + nu * (A[k + 1] + A[k - 1] + A[k + nx] + A[k - nx] - 4 * A[k]) + gy / l * e
-                V[k] = B[k] + nu * (B[k + 1] + B[k - 1] + B[k + nx] + B[k - nx] - 4 * B[k]) - gx / l * e
+                let lapA: Float = A[k + 1] + A[k - 1] + A[k + nx] + A[k - nx] - 4 * A[k]
+                U[k] = A[k] + nu * lapA + gy / l * e
+                let lapB: Float = B[k + 1] + B[k - 1] + B[k + nx] + B[k - nx] - 4 * B[k]
+                V[k] = B[k] + nu * lapB - gx / l * e
             } }
             // 圧力で「縮まない」にする（ヤコビ法。前のコマの圧力から始める）
             for j in 1..<(ny - 1) { for i in 1..<(nx - 1) { let k = j * nx + i; D[k] = (U[k + 1] - U[k - 1] + V[k + nx] - V[k - nx]) * 0.5 } }
@@ -556,8 +559,10 @@ final class AirSim {
             for j in 1..<(ny - 1) { for i in 1..<(nx - 1) {
                 let k = j * nx + i
                 if S[k] { continue }
-                U[k] -= ((S[k + 1] ? P[k] : P[k + 1]) - (S[k - 1] ? P[k] : P[k - 1])) * 0.5
-                V[k] -= ((S[k + nx] ? P[k] : P[k + nx]) - (S[k - nx] ? P[k] : P[k - nx])) * 0.5
+                let pR: Float = S[k + 1] ? P[k] : P[k + 1], pL: Float = S[k - 1] ? P[k] : P[k - 1]
+                U[k] -= (pR - pL) * 0.5
+                let pU: Float = S[k + nx] ? P[k] : P[k + nx], pD: Float = S[k - nx] ? P[k] : P[k - nx]
+                V[k] -= (pU - pD) * 0.5
             } }
             // 彗星のまわりの圧力で力を測る。後ろの乱れは渦の強さの平均
             var fx: Float = 0, fy: Float = 0, ens: Float = 0, n: Float = 0

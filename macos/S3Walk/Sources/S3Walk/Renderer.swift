@@ -465,7 +465,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let F = cam.viewFrame()
         var u = Uni()
         u.P = SIMD4<Float>(cam.w.p); u.R = SIMD4<Float>(F.R); u.U = SIMD4<Float>(F.U); u.F = SIMD4<Float>(F.L)
-        u.L0 = SIMD4<Float>(nrm(F.R * -0.45 + F.U * 0.75 - F.L * 0.5))
+        let l0: V4 = F.R * -0.45 + F.U * 0.75 - F.L * 0.5; u.L0 = SIMD4<Float>(nrm(l0))
         let B = cam.lookFrame(); u.BR = SIMD4<Float>(B.R); u.BU = SIMD4<Float>(B.U); u.BF = SIMD4<Float>(B.L)
         if let d = demo { u.DR = SIMD4<Float>(d.R); u.DU = SIMD4<Float>(d.U); u.DF = SIMD4<Float>(d.F) }
         let GM = gridM()                                           // 網目の枠 → 世界。シェーダーへは逆（転置）＝世界 → 網目の枠を行ごとに

@@ -12,6 +12,13 @@ struct HLRight { var m4 = matrix_identity_float4x4; var q = SIMD4<Float>(1, 1, 3
 /// 名前の札の頂点（位置・文字の絵の座標）
 struct HLLabelVert { var p: SIMD4<Float>; var uv: SIMD4<Float> }
 struct HLCometVert { var p: SIMD4<Float>; var q: SIMD4<Float>; var c = SIMD4<Float>(1, 1, 1, 1) }
+extension HLCometVert {
+    /// 板の頂点：場所 p、板の上の位置 x・y、q の残り z・w、色。型を書いた関数を通す（SIMD4(...) の中に長い式を書くと、型の推論だけで 1 か所数秒かかる）
+    static func at(_ p: SIMD3<Double>, _ x: Double, _ y: Double, _ z: Float, _ w: Float, _ col: SIMD4<Float>) -> HLCometVert {
+        let pf = SIMD3<Float>(p)
+        return HLCometVert(p: SIMD4<Float>(pf, 1), q: SIMD4<Float>(Float(x), Float(y), z, w), c: col)
+    }
+}
 /// 左の輪 1 本（シェーダーの RI）
 struct HLRing { var a: SIMD4<Float>; var c: SIMD4<Float>; var b = SIMD4<Float>(0, 0, 0, 0); var d = SIMD4<Float>(0, 0, 0, 0) }   // d：だ円の 2 本目の半径の向き・管の太さ（4 軸（斜め））   // b.xyz：傾けたあとに足す中心のずれ（投影（回転）のつぶす戻り）
 struct HLUni {
@@ -122,6 +129,9 @@ inline float arrowK(float4 b, constant HR& h) {
 inline float selfK(float4 b, constant HR& h) { if (h.t.x <= 0.0) return 0.0; float a = acos(clamp(dot(b / h.r.x, h.s), -1.0, 1.0)); return h.t.x * (1.0 - smoothstep(0.15, 0.6, a)); }   // e：4D の遠近（x かすみ・y ぼかし の強さ）    // q：色の倍率・透明度・camW・SCALE、r：R・網目の細かさ M、d.x：遠近の下限（ふだん 0.6、ダイブで近づく時は小さく）
 // 4D の奥行き：見る人の 4 次元の視線（w′）に沿って、手前（＋R）0 〜 奥（−R）1。物体の w 軸ではなく、回したあとの w′（見る向き）で測る
 inline float dep4(float vw, constant HR& h) { return clamp((h.r.x - vw) / (2.0 * h.r.x), 0.0, 1.0); }
+// アナロジーを捨てるモード（h.bc.w：入れかえの進み 0〜1）：遠近のない影では、S³ の裏の半分（w′ が負）が表の半分にぴったり重なる。
+//   不透明な S³ を +w の目から見た時と同じく、裏の半分は表に隠れて見えない（表と裏の色が混ざらない。Z-W を 180° 回して裏返すと、もう半分が見える）。face は見える所の境目からの距離
+inline float backHide(float face, constant HR& h) { return 1.0 - 0.92 * h.bc.w * (1.0 - smoothstep(-0.03, 0.03, face)); }
 // 赤玉・紫玉の間を透かす（h.e.w）：軸（h.d.w。0 x・1 y・2 z・3 w）の両端のまわりだけ残して、間の殻を透明に
 inline float ballK(float4 b, constant HR& h) { if (h.e.w <= 0.0) return 1.0; return mix(1.0, max(0.07, smoothstep(0.80, 0.96, abs(b[int(h.d.w)]) / h.r.x) * (1.0 + 0.9 * h.e.w)), h.e.w); }   // 間の殻も消しきらず、うっすら残す（表と裏が入れかわる所が見える）
 // 赤と紫が重なる所（h.fd.y）：いちばん内側の殻の面は重なって平らな桃色の円盤になるので、面だけ透明に（線の立体は残す。中が見える）
@@ -182,6 +192,7 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     O o; o.pos = u.mvp * float4(P, 1.0); o.wp = P; o.n = n; float hz = h.e.x * pow(dep4(v.w, h), 1.3);                          // 4D のかすみ：奥ほど背景の色へ溶けて淡く
     col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85); col = gAir(b, col, h);
     o.c = float4((col + (gray - col) * (0.4 * bk)) * (1.0 - 0.5 * bk), h.q.y * lc[L].a * (1.0 - 0.55 * hz)); o.ph = float(j) / float(M) * 2.0 * M_PI_F;
+    o.c.a *= backHide(face, h);                                         // アナロジーを捨てるモード：裏の半分の殻を隠す
     // 殻（g.z ＝ 2）：光は頂点ごとに計算して面の上でなめらかにつなぐ（21 枚の半透明の殻を全部の画素で計算すると、とても重い。殻はなめらかな球なので頂点で十分）
     // 4 方向レインボー（h.r.z）：殻が何枚も重なるので、表面をざらっと（てかりがぼんやり広がる。殻ごとの小さなてかりが点々と並んで白い筋にならない）
     if (u.g.z > 1.5) o.c = lightHL(n, P, o.c, h.r.z > 0.0 ? 0.6 : 0.0, u);
@@ -245,6 +256,7 @@ inline void hshade(uint vid, const device float4* base, constant HR& h, const de
     float la = h.r.z > 0.0 ? min(lc[L].a, h.r.z) : lc[L].a;              // 網目の濃さの上限（4 方向レインボー）
     float sk = selfK(b, h), ak = arrowK(b, h); la *= 1.0 + 1.3 * sk + 0.8 * ak; col = col * (1.0 + 0.4 * sk) * max(headK(b, h), 0.7 + 0.3 * ak) + float3(1.0, 0.78, 0.35) * 0.18 * ak;   // 自分の近くの網目：少し強く（離れるほど元に）。遠くはヘッドライトで暗く
     c = float4((col + (gray - col) * (h.d.y * bk)) * (1.0 - h.d.z * bk), h.q.y * la * (1.0 - 0.5 * hz) / (1.0 + 3.5 * bl) * ballK(base[vid], h)); ph = float(j) / float(M) * 2.0 * M_PI_F;   // 網目の裏側：灰色へ寄せる割合 d.y・暗くする割合 d.z
+    c.a *= backHide(face, h);                                           // アナロジーを捨てるモード：裏の半分の網目を隠す
     if (h.v.x > 0.0) { float near = clamp(dot(P, h.ey.xyz) / (h.r.x * h.q.w), -1.0, 1.0); c.rgb *= mix(1.0, 0.8 + 0.3 * near, h.v.x); c.a *= mix(1.0, 0.7 + 0.45 * near, h.v.x); }   // 地図の網目も、手前ほど明るく・濃く
     c.a *= h.ms.x * hzA(b, h);
     if (h.fd.x > 0.0) c.a *= 1.0 - h.fd.x * smoothstep(h.fd.y, h.fd.z, distance(P, h.ey.xyz)) * (1.0 - poleKeep(base[vid], h));   // ダイブ画面の網目は近くだけ残す（遠くの線が重なると奥行きがわからなくなる）
@@ -470,6 +482,7 @@ vertex SO stv(uint vid [[vertex_id]], uint iid [[instance_id]], const device Sta
     if (k.y < 0.5) {
         float4 v = h.m4 * (s.p * R) + h.tr; P = v.xyz * (h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w);
         vis = mix(0.45 + 0.55 * smoothstep(-0.1, 0.05, (v.w - R * R / h.q.z) / R), 1.0, h.bc.y) * hzA(s.p, h);
+        vis *= backHide((v.w - R * R / h.q.z) / R, h);              // アナロジーを捨てるモード：裏の半分の星も隠す
         float dp = dep4(v.w, h), bl = h.e.y * pow(dp, 1.5);
         vis *= (1.0 - 0.6 * h.e.x * pow(dp, 1.3)) / (1.0 + 3.0 * bl); sblur = bl;
     } else if (k.y > 1.5) {                                             // 4D で切る：超平面（法線 h.r.w の軸）＝ h.r.z のすぐそばの星だけ（切り口の 3D の中に、遠近なしで。切った軸の所に w を置く）

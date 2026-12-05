@@ -211,6 +211,35 @@ final class SliderFocus: ObservableObject {
     func clear() { key = nil; nudge = nil; edit = nil }
 }
 
+/// 右の縦のパネル（超球の窓）に、さんぽのパネルを詰めて出す時：説明を隠す・選ぶものは下に開くメニュー・ボタンは折り返す・つまみは名前の下に
+private struct WalkCompactKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues { var walkCompact: Bool { get { self[WalkCompactKey.self] } set { self[WalkCompactKey.self] = newValue } } }
+struct WalkSegMod: ViewModifier {
+    @Environment(\.walkCompact) private var compact
+    func body(content: Content) -> some View {
+        if compact { content.pickerStyle(.menu) } else { content.pickerStyle(.segmented) }
+    }
+}
+struct WalkNoteMod: ViewModifier {
+    @Environment(\.walkCompact) private var compact
+    func body(content: Content) -> some View { if !compact { content } }
+}
+extension View {
+    /// ふだんは横に並ぶ選択（segmented）、詰める時はメニュー
+    func walkSeg() -> some View { modifier(WalkSegMod()) }
+    /// 説明の文：詰める時は隠す
+    func walkNote() -> some View { modifier(WalkNoteMod()) }
+}
+/// ボタンなどの 1 段：ふだんは横に並べ、詰める時は幅で折り返す
+struct WalkLine<C: View>: View {
+    var spacing: CGFloat? = nil
+    @ViewBuilder let content: () -> C
+    @Environment(\.walkCompact) private var compact
+    var body: some View {
+        if compact { HLFlow(spacing: spacing ?? 6, lineSpacing: 5) { content() } } else { HStack(spacing: spacing) { content() } }
+    }
+}
+
 struct ScrubRow: View {
     let name: String
     @Binding var value: Double
@@ -238,41 +267,58 @@ struct ScrubRow: View {
         if let step { x = (x / step).rounded() * step }
         return x
     }
+    @Environment(\.walkCompact) private var compact
     var body: some View {
-        HStack(spacing: 6) {
-            Text(name)
-                .frame(width: 104, alignment: .leading)
-                .foregroundStyle(hover ? Space.sky : Color.white.opacity(0.85))
-                .contentShape(Rectangle())
-                #if os(macOS)
-                .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                #endif
-                .gesture(DragGesture(minimumDistance: 1).onChanged { g in
-                    if start == nil { start = value }
-                    let k = ScrubRow.fineness()
-                    value = clampRound(start! + Double(g.translation.width) * (range.upperBound - range.lowerBound) / 300 * k)
-                }.onEnded { _ in start = nil })
-                .onTapGesture { if ScrubRow.option(), let def { value = def } else { select() } }
-                .help("左右にドラッグで値を変える（⇧ 粗く・⌥ 細かく）。クリックで選ぶと ← → で動かせ、数字を打つと直接入力。⌥クリックで初めの値に")
-            Slider(value: Binding(get: { value }, set: { value = clampRound($0) }), in: range, onEditingChanged: { if $0 { select() } })
-            if editing {
-                TextField("", text: $text)
-                    .textFieldStyle(.roundedBorder).frame(width: 52).focused($focused)
-                    .onSubmit { commit() }
-                    .onChange(of: focused) { _, f in if !f { commit() } }
-                    #if os(macOS)
-                    .onExitCommand { editing = false }
-                    #endif
+        Group {
+            if compact {
+                // 詰める時：名前と数字を 1 段目、つまみ（| の形）を 2 段目に
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) { nameLabel; Spacer(minLength: 4); valueBox }
+                    HLBarSlider(value: Binding(get: { value }, set: { value = clampRound($0) }), lo: range.lowerBound, hi: range.upperBound, onTouch: { select() })
+                }
             } else {
-                Text(String(format: fmt, value)).monospacedDigit().foregroundStyle(Space.sky.opacity(0.9))
-                    .frame(width: 52, alignment: .trailing)
-                    .contentShape(Rectangle())
-                    .onTapGesture { select(); text = String(format: "%g", value); editing = true; DispatchQueue.main.async { focused = true } }
-                    .help("クリックして数字を入力")
+                HStack(spacing: 6) {
+                    nameLabel
+                    Slider(value: Binding(get: { value }, set: { value = clampRound($0) }), in: range, onEditingChanged: { if $0 { select() } })
+                    valueBox
+                }
             }
         }
         .padding(.horizontal, 3).padding(.vertical, 1)
         .background(RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor.opacity(sel.key == key ? 0.9 : 0), lineWidth: 1.5))
+    }
+    @ViewBuilder var nameLabel: some View {
+        Text(name)
+            .frame(width: compact ? nil : 104, alignment: .leading)
+            .foregroundStyle(hover ? Space.sky : Color.white.opacity(0.85))
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            #endif
+            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                    if start == nil { start = value }
+                    let k = ScrubRow.fineness()
+                    value = clampRound(start! + Double(g.translation.width) * (range.upperBound - range.lowerBound) / 300 * k)
+                }.onEnded { _ in start = nil })
+            .onTapGesture { if ScrubRow.option(), let def { value = def } else { select() } }
+            .help("左右にドラッグで値を変える（⇧ 粗く・⌥ 細かく）。クリックで選ぶと ← → で動かせ、数字を打つと直接入力。⌥クリックで初めの値に")
+    }
+    @ViewBuilder var valueBox: some View {
+        if editing {
+            TextField("", text: $text)
+                .textFieldStyle(.roundedBorder).frame(width: 52).focused($focused)
+                .onSubmit { commit() }
+                .onChange(of: focused) { _, f in if !f { commit() } }
+                #if os(macOS)
+                .onExitCommand { editing = false }
+                #endif
+        } else {
+            Text(String(format: fmt, value)).monospacedDigit().foregroundStyle(Space.sky.opacity(0.9))
+                .frame(width: 52, alignment: .trailing)
+                .contentShape(Rectangle())
+                .onTapGesture { select(); text = String(format: "%g", value); editing = true; DispatchQueue.main.async { focused = true } }
+                .help("クリックして数字を入力")
+        }
     }
     /// ⇧ で 10 倍・⌥ で 0.1 倍の刻み（iPad・iPhone は 1 倍のまま）
     static func fineness() -> Double {
@@ -479,7 +525,9 @@ struct PanelContent: View {
         return ScrubRow(name: name, value: Binding(get: { Double(b.wrappedValue) }, set: { b.wrappedValue = Int($0.rounded()) }),
                         range: Double(lo)...Double(hi), fmt: "%.0f", def: Double(Settings()[keyPath: kp]), step: 1)
     }
-    func note(_ s: String) -> some View { Text(s).font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true) }
+    @Environment(\.walkCompact) private var compact
+    /// 説明の文（右の縦のパネルに詰めて出す時は隠す）
+    @ViewBuilder func note(_ s: String) -> some View { if !compact { Text(s).font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true) } }
 
     var body: some View {
         let r = model.r
@@ -491,7 +539,7 @@ struct PanelContent: View {
                 Toggle("上下も 360° 回す（宙返り）", isOn: model.b(\.free360)).help("オフにすると、ウェブ版と同じく上下は ±89° で止まる")
                 row("速さ", \.spd, 0.1, 2)
                 row("曲がり", \.roamK, 0.2, 2)
-                HStack {
+                WalkLine {
                     Button("アナ極へ戻る") { r.resetNorth(); model.changed() }
                     Button("見回しを戻す") { r.cam.hy = 0; r.cam.hp = 0; model.changed() }
                 }
@@ -499,18 +547,18 @@ struct PanelContent: View {
                 Picker("道", selection: Binding(get: { r.tourActive ? 4 : r.pathMode.rawValue }, set: { v in
                     if v == 0 { r.pathMode = .none } else { r.startPath(PathMode(rawValue: v)!) }; model.changed() })) {
                     Text("なし").tag(0); Text("螺旋").tag(1); Text("回る輪").tag(2); Text("半周 180°").tag(3); Text("極めぐり").tag(4)
-                }.pickerStyle(.segmented)
+                }.walkSeg()
                 Picker("辺めぐり", selection: Binding(get: { r.pathMode.rawValue >= 5 ? r.pathMode.rawValue : 0 }, set: { v in
                     if v == 0 { if r.pathMode.rawValue >= 5 { r.pathMode = .none } } else { r.startPath(PathMode(rawValue: v)!) }; model.changed() })) {
                     Text("−").tag(0); Text("超立方体（16 頂点・32 辺）").tag(5); Text("二十四胞体（24 頂点・96 辺）").tag(6)
-                }.pickerStyle(.segmented)
+                }.walkSeg()
                 if r.pathMode == .none || r.pathMode == .half || r.pathMode.isPolytope || r.pathMode == .custom {
-                    Picker("曲がり方", selection: model.b(\.turnSharp)) { Text("スムーズ").tag(false); Text("直角").tag(true) }.pickerStyle(.segmented)
+                    Picker("曲がり方", selection: model.b(\.turnSharp)) { Text("スムーズ").tag(false); Text("直角").tag(true) }.walkSeg()
                     note("超立方体・二十四胞体：4 次元の正多胞体の頂点（S³ の上の点）を、辺（60° の大円の弧）に沿って一筆書きで、全部の辺を 1 回ずつ通る（超立方体 32 本・二十四胞体 96 本）。地図に骨組みがまるごと描かれる。全部を残すには「残す軌跡」を 0 に（地図のパネル）。光の線の跡は古い所ほど暗く消えるので、骨組みを全部見るには光の線をオフに")
                     Picker("極めぐりの回り方", selection: Binding(get: { r.set.tourShow ? 2 : r.set.tourFlow ? 1 : 0 }, set: { v in
                         r.set.tourFlow = v >= 1; r.set.tourShow = v == 2; if r.tourActive { r.startPath(.tour) }; model.changed() })) {   // 極めぐりの途中で切りかえたら、すぐ新しい回り方で歩き直す
                         Text("ふつう").tag(0); Text("極を踏む").tag(1); Text("ショー").tag(2)
-                    }.pickerStyle(.segmented)
+                    }.walkSeg()
                         .help("ふつう：スムーズは極を少しよけて曲がる（双曲線）・直角は極で向きを変える。極を踏む：8 つの極をちょうど通る滑らかな曲線で止まらずに巡回。ショー：極と極の間でくねっと S 字に寄り道しながら、極をぴったり踏んで巡回（予定の道の矢印のカーブが映える）")
                     note("半周 180°：アナ極→カタ極→アナ極と経線を進み、両方の極でターン（すきまの大きい向きへ。地図の軌跡がだんだん球を埋める）。極めぐり：となりの極だけをたどって 8 つの極を回る（アナ→東→北→天→カタ→西→南→地）。スムーズは双曲線で極を少しよけ、直角は極でその場で向きを変える（次の曲がり角から）")
                 }
@@ -520,7 +568,7 @@ struct PanelContent: View {
                     row("歳差（度／周）", \.prec, 0, 45, "%.0f")
                 }
                 if r.pathMode == .none || r.pathMode == .ring {
-                    Picker("輪の軸", selection: model.b(\.ringAxis)) { Text("x").tag(0); Text("y").tag(1); Text("z").tag(2); Text("w").tag(3); Text("全部").tag(4) }.pickerStyle(.segmented)
+                    Picker("輪の軸", selection: model.b(\.ringAxis)) { Text("x").tag(0); Text("y").tag(1); Text("z").tag(2); Text("w").tag(3); Text("全部").tag(4) }.walkSeg()
                     row("1 周で回す角", \.ringStep, 2, 45, "%.0f°")
                 }
                 row("出発の速さ（×）", \.routeStart, 0.2, 16, "%.1f")
@@ -532,7 +580,7 @@ struct PanelContent: View {
                 CustomRoutePanel(model: model)
                 note("キーかスティックで歩くと、決まった道はやめる。コントローラーの十字の上・下を押し続けると、道の速さがだんだん速く・遅く（1 秒で 2 倍・半分、最高は自走の最高速まで）")
             case .marks:
-                Picker("見せ方" + km.hint(.markStyle), selection: model.b(\.mk)) { Text("玉").tag(0); Text("絵").tag(1); Text("色の点").tag(2); Text("なし").tag(3); Text("模型").tag(4) }.pickerStyle(.segmented)
+                Picker("見せ方" + km.hint(.markStyle), selection: model.b(\.mk)) { Text("玉").tag(0); Text("絵").tag(1); Text("色の点").tag(2); Text("なし").tag(3); Text("模型").tag(4) }.walkSeg()
                 if r.set.mk == 4 {
                     Text("次に置く目印の模型（置くたびに選べる）").font(.caption).foregroundStyle(.secondary)
                     MarkModelChooser(model: model)
@@ -543,7 +591,7 @@ struct PanelContent: View {
                         Text("いぬ").tag(4); Text("ねこ").tag(5); Text("たぬき").tag(6); Text("きつね").tag(7); Text("たこ").tag(8); Text("いか").tag(9)
                     }.pickerStyle(.menu)
                     row("模型の大きさ", \.modelSize, 0.4, 3)
-                    HStack(spacing: 10) {
+                    WalkLine(spacing: 10) {
                         Text("模型にする").font(.caption).foregroundStyle(.secondary)
                         Toggle("極", isOn: model.b(\.modelPoles)); Toggle("置いた目印", isOn: model.b(\.modelMarks)); Toggle("自分", isOn: model.b(\.modelSelf))
                     }.toggleStyle(.button).controlSize(.small)
@@ -566,7 +614,7 @@ struct PanelContent: View {
                 }
                 Toggle("自分の玉（2π 先に自分の背中）", isOn: model.b(\.selfBall))
                 Toggle("向きの赤い点" + km.hint(.orient), isOn: model.b(\.orient))
-                HStack {
+                WalkLine {
                     Button("ここに目印を置く") { r.addMark(); model.changed() }
                     Button("真ん中の星に置く") { r.markAtStar(); model.changed() }.help("画面の真ん中にいちばん近く見える明るい星に目印（模型のモードなら模型）を置く。星と同じ点なので、星といっしょに動き、反対側に近づくといっしょに広がって見える")
                     Button("目印を消す") { r.clearMarks(); model.changed() }.disabled(r.journey.marks.isEmpty && !r.set.follower && r.demo == nil)
@@ -589,23 +637,23 @@ struct PanelContent: View {
                     .controlSize(.small).padding(6).background(Space.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 }
                 Text("体験（遠回りの光の像）").font(.caption.bold()).foregroundStyle(Space.lilac).padding(.top, 4)
-                HStack {
+                WalkLine {
                     Button("ついてくる仲間") { r.experience("self"); model.changed() }.help("模型が自分の後ろを追いかけてくる。振り返ると顔、前を見ると、反対側を回ってきた光で仲間の後ろ姿が上下・左右逆に見える。見やすいよう、もやを薄く・球層と極を隠す")
                     Button("上下反転の像") { r.experience("flip"); model.changed() }.help("ここに目印を置いて 1.2 進む。前に、反対側から回ってきた目印の像（上下・左右が逆、向こう側の面）が見える")
                     if r.expSaved != nil { Button("元の見え方に戻す") { r.endExperience(); model.changed() } }
                 }
-                HStack(spacing: 6) {
+                WalkLine(spacing: 6) {
                     Text("背中が迫ってくる").font(.caption).foregroundStyle(.secondary)
                     ForEach([(0, "怪獣"), (1, "竜"), (7, "たこ"), (8, "いか")], id: \.0) { k, n in Button(n) { r.backDemo(k, n); model.changed() } }
                 }.controlSize(.small)
                 note("ここに模型を同じ向きで置いて、前へ歩き続ける。前を見ると、反対側を回ってきた光で背中が上下・左右逆に見える。はじめは小さくなり、π/2 を過ぎると大きく迫ってきて、π で空いっぱいに。振り返ると顔が遠ざかる。止めるのは B、元に戻すのは「元の見え方に戻す」")
             case .shell:
                 Toggle("球層" + km.hint(.shell), isOn: model.b(\.shell))
-                Picker("色", selection: model.b(\.shAxis)) { Text("レインボー").tag(false); Text("軸の色").tag(true) }.pickerStyle(.segmented)
+                Picker("色", selection: model.b(\.shAxis)) { Text("レインボー").tag(false); Text("軸の色").tag(true) }.walkSeg()
                 if !r.set.shAxis { Toggle("4 方向レインボー（x・y・z・w の 4 方向に殻を重ねる・重い）", isOn: model.b(\.rainbow4)) }
                 if !r.set.shAxis && r.set.rainbow4 { irow("重ねる殻の数", \.shCap, 8, 60) }
                 if r.set.shAxis {
-                    HStack(spacing: 10) {
+                    WalkLine(spacing: 10) {
                         Text("囲む軸").font(.caption).foregroundStyle(.secondary)
                         Toggle("x", isOn: model.b(\.shAxX)); Toggle("y", isOn: model.b(\.shAxY)); Toggle("z", isOn: model.b(\.shAxZ)); Toggle("w", isOn: model.b(\.shAxW))
                     }.toggleStyle(.button).controlSize(.small)
@@ -620,7 +668,7 @@ struct PanelContent: View {
                 if !r.set.shellBare {
                     row("網目の傾き", \.gridTilt, 0, 180, "%.0f°", step: 1)
                     row("網目の傾きの向き", \.gridAz, -180, 180, "%.0f°", step: 1)
-                    HStack {
+                    WalkLine {
                         Toggle("網目を自転", isOn: model.b(\.gridSpin))
                         Button("網目の向きを戻す") { r.set.gridTilt = 0; r.set.gridAz = 0; r.gridSpinAng = 0; model.changed() }
                     }
@@ -636,7 +684,7 @@ struct PanelContent: View {
                 row("目印の線", \.wireFloor, 0, 1)
                 note("宇宙を大きくすると出てくる、殻の色の細い線（CG ソフトの補助線のよう）。もやの向こうの殻も形がわかる。×1 では出ず、×10 で全部。0 で出さない")
             case .view:
-                Picker("背景" + km.hint(.space), selection: model.b(\.space)) { Text("深海（もや）").tag(false); Text("宇宙（星）").tag(true) }.pickerStyle(.segmented)
+                Picker("背景" + km.hint(.space), selection: model.b(\.space)) { Text("深海（もや）").tag(false); Text("宇宙（星）").tag(true) }.walkSeg()
                 Toggle("映画のような光（HDR・あふれる光・色の締め）", isOn: model.b(\.cine))
                 if r.set.cine {
                     row("あふれる光", \.bloom, 0, 2)
@@ -665,7 +713,7 @@ struct PanelContent: View {
                     r.set.lens = v
                     if v == 1 && r.set.fov < 150 { r.set.fov = 180 }       // ウェブ版と同じ：魚眼にしたら 180°、ふつうに戻したら 110° まで
                     if v == 0 && r.set.fov > 150 { r.set.fov = 110 }
-                    model.changed() })) { Text("ふつう").tag(0); Text("魚眼").tag(1); Text("360°").tag(2) }.pickerStyle(.segmented)
+                    model.changed() })) { Text("ふつう").tag(0); Text("魚眼").tag(1); Text("360°").tag(2) }.walkSeg()
                 if r.set.lens != 2 { row("視野角", \.fov, 30, r.set.lens == 1 ? 360 : 150, "%.0f°") }
                 row("光の距離", \.maxD, 1, 6.4)
                 Toggle("地平球：90° より先を隠す（近い半分だけを映す）", isOn: model.b(\.horizon))
@@ -680,7 +728,7 @@ struct PanelContent: View {
                 row("透け", \.fade, 0, 1)
                 row("線の遠近感", \.depth, 0, 1)
             case .lines:
-                Picker("線の見え方" + km.hint(.crisp), selection: model.b(\.lineCrisp)) { Text("やわらか（標準）").tag(false); Text("くっきり").tag(true) }.pickerStyle(.segmented)
+                Picker("線の見え方" + km.hint(.crisp), selection: model.b(\.lineCrisp)) { Text("やわらか（標準）").tag(false); Text("くっきり").tag(true) }.walkSeg()
                 note(r.set.lineCrisp ? "網目の線・玉のふちを画面で決まった太さに。すぐそばの殻の線もぼやけない" : "線は殻の上で決まった角度の太さ。近くの線ほど太くやわらかく、遠くの線ほど細く、遠近感がよく分かる")
                 if r.set.lineCrisp { row("線の太さ（画素）", \.lineW, 0.5, 4, "%.1f") }
                 row("にじみ", \.glow, 0, 1)
@@ -693,18 +741,18 @@ struct PanelContent: View {
                     Text("浮かせる").tag(MapMode.floating)
                     #endif
                     Text("すみに").tag(MapMode.corner)
-                }.pickerStyle(.segmented)
+                }.walkSeg()
                 if model.mapMode == .corner {
-                    Picker("すみ", selection: model.b(\.mapCorner)) { Text("左上").tag(0); Text("右上").tag(1); Text("左下").tag(3); Text("右下").tag(2) }.pickerStyle(.segmented)
+                    Picker("すみ", selection: model.b(\.mapCorner)) { Text("左上").tag(0); Text("右上").tag(1); Text("左下").tag(3); Text("右下").tag(2) }.walkSeg()
                     row("すみの地図の大きさ", \.mapMini, 0.18, 0.6)
                 }
                 if model.mapMode == .docked {
-                    Picker("並べる側", selection: model.b(\.mapLeft)) { Text("景色の左").tag(true); Text("景色の右").tag(false) }.pickerStyle(.segmented)
+                    Picker("並べる側", selection: model.b(\.mapLeft)) { Text("景色の左").tag(true); Text("景色の右").tag(false) }.walkSeg()
                 }
                 Toggle("2 枚目の地図", isOn: model.b(\.map2On))
                 Toggle("S² の仲間（同じ操作を、ふつうの球面で）", isOn: model.b(\.s2On))
                 Toggle("自分を真ん中に（体の向きのまま写す）", isOn: model.b(\.mapFollow))
-                Picker("自分の矢印の形", selection: model.b(\.cursorShape)) { Text("三角錐").tag(0); Text("五角錐").tag(1) }.pickerStyle(.segmented)
+                Picker("自分の矢印の形", selection: model.b(\.cursorShape)) { Text("三角錐").tag(0); Text("五角錐").tag(1) }.walkSeg()
                 if r.set.mapFollow { Toggle("自分の矢印は立体（オフで平たい形）", isOn: model.b(\.cursor3D)).padding(.leading, 14) }
                 Group {
                     row("X-W", \.mapXW, -180, 180, "%.0f°", step: 1)
@@ -721,7 +769,7 @@ struct PanelContent: View {
                 Toggle("歩いた跡", isOn: model.b(\.mapTrail))
                 if r.set.mapTrail { Toggle("跡を光の線に（ほうき星の尾・流れる光）", isOn: model.b(\.trailLight)).padding(.leading, 14) }
                 if r.set.mapTrail { row("残す軌跡（×π）", \.trailKeep, 0, 20, "%.2f").padding(.leading, 14); note("歩いた跡を、新しい方から x·π の長さだけ残し、古い所から消えていく（0 で全部残す。小数も可）") }
-                HStack {
+                WalkLine {
                     Button("地図を元の向きに") { model.mapRenderer.home(); model.mapRenderer2.home(); model.s2Renderer.home() }
                     Button("跡を消す（L3）") { r.clearTrail(); model.changed() }
                 }
@@ -748,7 +796,7 @@ struct PanelContent: View {
                     Button("×1 に戻す") { r.set.cruise = 1; if r.walking { r.autoSpeed = 1 }; model.changed() }.controlSize(.small)
                 }
                 row("自走の最高速（倍）", \.autoMax, 1, 50, "%.1f")
-                Picker("ターボ（Z・A・十字の右）", selection: model.b(\.turboHold)) { Text("押すたびに切りかえ").tag(false); Text("押している間だけ").tag(true) }.pickerStyle(.segmented)
+                Picker("ターボ（Z・A・十字の右）", selection: model.b(\.turboHold)) { Text("押すたびに切りかえ").tag(false); Text("押している間だけ").tag(true) }.walkSeg()
                 row("自走の最低速（倍）", \.autoMin, 0, 10, "%.1f")
                 note("ブレーキで落とすのは最低速まで。0 なら止まって、まだ手前へ倒していると巻き戻し（最低速が 0 より大きい時は巻き戻さない）")
                 Toggle("自走で手前へ倒し続けると巻き戻し", isOn: model.b(\.autoRewind))

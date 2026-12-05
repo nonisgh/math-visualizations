@@ -124,7 +124,11 @@ extension HyperLabRenderer {
             let idx = railTail ? Array(railI..<cnt) + Array(0..<end) : railI < end ? Array(railI..<end) : []
             let R0 = idx.map { place(wk.rail[$0]) }
             // 新しい線：道のはじめから先へ、やわらかい先端で伸びていく
-            let reveal: [Float] = idx.indices.map { i in (i < tailN ? 1 : Float(max(0, min(1, (grow * (Double(end) + 60) - Double(idx[i])) / 60)))) * Float(hzVis(wk.rail[idx[i]])) }
+            let reveal: [Float] = idx.indices.map { (i: Int) -> Float in
+                let g: Double = (grow * (Double(end) + 60) - Double(idx[i])) / 60
+                let a: Float = i < tailN ? 1 : Float(max(0, min(1, g)))
+                return a * Float(hzVis(wk.rail[idx[i]]))
+            }
             func rail(_ R: [(SIMD3<Double>, Double)], _ vis: [Float]?, _ width: Double, _ alpha: Float, _ c: SIMD3<Float>) {
                 var prev: (SIMD3<Double>, SIMD3<Double>, SIMD4<Float>)?
                 for i in 0..<R.count {
@@ -168,7 +172,7 @@ extension HyperLabRenderer {
                 print(String(format: "カメラ %.0f 秒 前 %+.2f 右 %+.2f 上 %+.2f 極まで %.2f", nowT, simd_dot(ct, wk.fwd), simd_dot(ct, wk.vR), simd_dot(ct, wk.vU), nearP))
             }
         }
-        let gone = Float(1 - (1 - dvThird) * max(0, min(1, (dvT - 0.8) / 0.12)))   // 一人称はダイブの終わり（背中に追いつく所）で消える
+        let goneK: Double = max(0, min(1, (dvT - 0.8) / 0.12)), gone = Float(1 - (1 - dvThird) * goneK)   // 一人称はダイブの終わり（背中に追いつく所）で消える
         let ax = simd_normalize(simd_cross(up0, fw)), ay = simd_normalize(simd_cross(fw, ax)), vis = Float(fz(f)) * gone
         let sc = near(c) * (side == .right ? 1 + 3.5 * dvThird * Self.diveEase(dvT).1 : 1) * gHead   // 三人称：寄っても彗星が点にならないように（巨大彗星は引きの絵で大きく）
         if comet {
@@ -271,7 +275,7 @@ extension HyperLabRenderer {
                 let hw = side == .right && dvT > 0 ? headWarp : SIMD3(), wv = SIMD2(simd_dot(hw, ax), simd_dot(hw, ay)), wm = min(1, simd_length(wv))
                 let hs = 0.2 * sc * (1 + 0.45 * wm)                              // ゆがんで伸びる分、板を大きく（ふちで切れないように）
                 let wc = SIMD4<Float>(Float(wv.x), Float(wv.y), Float(gk), 1)
-                func hv(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert(p: SIMD4(SIMD3<Float>(c + ax * (x * hs) + ay * (y * hs)), 1), q: SIMD4(Float(x), Float(y), 0, vis), c: wc) }
+                func hv(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert.at(c + ax * (x * hs) + ay * (y * hs), x, y, 0, vis, wc) }
                 ctri += [hv(-1, -1), hv(1, -1), hv(1, 1), hv(-1, -1), hv(1, 1), hv(-1, 1)]
                 if gk > 0.01 {
                     // 巨大彗星の中に、ふつうの大きさの彗星（「ここだよ」の印）：細く明るい尾と、くっきりした頭
@@ -289,7 +293,7 @@ extension HyperLabRenderer {
                         pv = (l0, r0, ql, qr)
                     }
                     let hs0 = 0.26 * sc0, a0 = vis * Float(gk) * 1.6                // 頭は少し大きく明るく（「ここ」がわかるように）
-                    func hv0(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert(p: SIMD4(SIMD3<Float>(c + ax * (x * hs0) + ay * (y * hs0)), 1), q: SIMD4(Float(x), Float(y), 0, a0), c: SIMD4(0, 0, 0, 1)) }
+                    func hv0(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert.at(c + ax * (x * hs0) + ay * (y * hs0), x, y, 0, a0, SIMD4<Float>(0, 0, 0, 1)) }
                     ctri += [hv0(-1, -1), hv0(1, -1), hv0(1, 1), hv0(-1, -1), hv0(1, 1), hv0(-1, 1)]
                 }
             } else {
@@ -468,7 +472,7 @@ extension HyperLabRenderer {
                         var target = (st.spinMode == 1 || st.spinMode >= 3 ? 0 : .pi * (cyc + smoothstep(-0.12, 0.3, xs0))) + ex
                         // 波：傾きがサインカーブの波になって、手前から先へ伝わる（拍 2 つで 1 波。振れ幅・波長はパラメーター）。
                         // らせん：1 枚ごとに少しずつねじれて並び（DNA のように）、鎖全体が拍に合わせて回り続ける
-                        if st.spinMode == 3 { target = st.spinAmp * .pi / 180 * sin(2 * .pi * (domC - mk.u / max(1, st.spinLen))) }
+                        if st.spinMode == 3 { let ph: Double = 2 * Double.pi * (domC - mk.u / max(1, st.spinLen)); target = st.spinAmp * Double.pi / 180 * sin(ph) }
                         if st.spinMode == 4 { target = mk.u * st.spinAmp * .pi / 180 + 2 * .pi * domC * st.spinLen * 0.1 }
                         // 進路：今走っている向きと、その矢印の所の道の向きの角度で寝かせ方を決める（平行なら垂直に立って薄い板に、直角なら水平に寝て面が見える。間はなめらかに）。
                         //   遠くのまっすぐ先の板ほど薄く見え、自分が進んで向きが変わると、矢印が次々に起き上がったり寝たりする。完全に垂直だと厚みゼロで消えるので、少し手前まで
@@ -518,7 +522,7 @@ extension HyperLabRenderer {
                     } else if mark == 0 && st.planShell {
                         // 矢印：その場所の球殻の色の蛍光色で光る（色をいちばん明るく・あざやかにして、白を少し混ぜた強めの光）
                         let t = Self.shellTint(q4 / l, st.shellModeNow), mx = max(t.x, max(t.y, t.z)), v = t / max(0.001, mx)
-                        let gray = (v.x + v.y + v.z) / 3, vivid = simd_clamp(SIMD3(repeating: gray) + (v - SIMD3(repeating: gray)) * 1.6, SIMD3(repeating: 0), SIMD3(repeating: 1))
+                        let gray: Float = (v.x + v.y + v.z) / 3, g3 = SIMD3<Float>(repeating: gray), vivid = simd_clamp(g3 + (v - g3) * 1.6, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
                         colW = SIMD4(simd_mix(vivid, SIMD3(repeating: 1), SIMD3(repeating: 0.1)), 1); al *= 1.25
                     } else if mark == 0 {
                         // 矢印：手前から奥へ、軸の 4 色（x 赤 → y 緑 → z 青 → w 紫）がほんのりグラデーションでつながる
@@ -676,7 +680,7 @@ extension HyperLabRenderer {
                                 func chevron(_ ox: Double, _ a: Float) {
                                     let x0 = -0.4 - 0.2, x1 = 0.58 + 0.2, y1 = 0.6
                                     func cv(_ x: Double, _ y: Double) -> HLCometVert {
-                                        HLCometVert(p: SIMD4(SIMD3<Float>(q + X3 * ((x + ox) * k) + Y3 * (y * k)), 1), q: SIMD4(Float(x), Float(y), 12, a), c: colW)
+                                        HLCometVert.at(q + X3 * ((x + ox) * k) + Y3 * (y * k), x, y, 12, a, colW)
                                     }
                                     ctri += [cv(x0, -y1), cv(x1, -y1), cv(x1, y1), cv(x0, -y1), cv(x1, y1), cv(x0, y1)]
                                 }
@@ -712,7 +716,7 @@ extension HyperLabRenderer {
                                         }
                                         let rollA = (rollRef ?? 0) + bankOnly + spin
                                         Yh = Yh * cos(rollA) + Nh * sin(rollA); Nh = simd_cross(Xf, Yh)
-                                        let toEye = simd_normalize(eye - q), Lt = simd_normalize(Uv3 * 0.7 + toEye * 0.8 + simd_cross(Uv3, toEye) * 0.35)
+                                        let toEye = simd_normalize(eye - q), ltX = simd_cross(Uv3, toEye); let lt0: SIMD3<Double> = Uv3 * 0.7 + toEye * 0.8 + ltX * 0.35; let Lt = simd_normalize(lt0)
                                         // 大きさは 3D の遠近だけ：どの矢印も 3D で同じ大きさ（カメラ距離の 0.07）の物として、カメラから遠いほど自然に小さく（手前から奥へ吸い込まれる）。
                                         //   カメラのすぐ前で大きくなりすぎないように。とても遠い所は点ほどに残す
                                         var ks = min(0.07 * ecd, 0.055 * simd_length(eye - q))
@@ -734,7 +738,7 @@ extension HyperLabRenderer {
                                         // 上の腕（シェーダーの y＞0）が明るい方になるように、横の向きを合わせる
                                         let upIsBright = bUp >= bDn
                                         let cw = SIMD4<Float>(colW.x * cb, colW.y * cb, colW.z * cb, Float(min(bUp, bDn) / bM))
-                                        func cv2(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert(p: SIMD4(SIMD3<Float>(V(x, upIsBright ? y : -y, 0)), 1), q: SIMD4(Float(x), Float(y), 12, al), c: cw) }
+                                        func cv2(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert.at(V(x, upIsBright ? y : -y, 0), x, y, 12, al, cw) }
                                         ctri += [cv2(-0.6, -0.6), cv2(0.78, -0.6), cv2(0.78, 0.6), cv2(-0.6, -0.6), cv2(0.78, 0.6), cv2(-0.6, 0.6)]
                                     }
                                 } else if mark == 0 {
@@ -754,7 +758,7 @@ extension HyperLabRenderer {
                                         let spin = kon ? now * 0.7 + mk.u * 1.3 : 0, ax = xn * cos(spin) + sdn * sin(spin), ay = sdn * cos(spin) - xn * sin(spin)
                                         let kind: Float = kon ? 16 : 15
                                         func bv(_ x: Double, _ y: Double) -> HLCometVert {
-                                            HLCometVert(p: SIMD4(SIMD3<Float>(q + ax * (x * rB * el) + ay * (y * rB)), 1), q: SIMD4(Float(x), Float(y), kind, al), c: colW)
+                                            HLCometVert.at(q + ax * (x * rB * el) + ay * (y * rB), x, y, kind, al, colW)
                                         }
                                         ctri += [bv(-ext, -ext), bv(ext, -ext), bv(ext, ext), bv(-ext, -ext), bv(ext, ext), bv(-ext, ext)]
                                     }

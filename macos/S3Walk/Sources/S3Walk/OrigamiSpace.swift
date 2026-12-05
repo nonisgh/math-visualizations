@@ -110,6 +110,8 @@ fragment float4 ogfl(QO in [[stage_in]], constant SU& u [[buffer(0)]]) {
 
 /// 宇宙の背景を、毎コマ 1 枚の絵に描く（星雲は大きさが変わった時だけ）。次元おりがみの光で描くシェーダー（tlf）がそれを背景に混ぜる
 final class OrigamiSky {
+    /// 星の数の % を 5〜100 に（型を書いた関数。式の中にそのまま書くと型の推論が重い）
+    static func pct5(_ p: Double) -> Double { max(5, min(100, p)) }
     let n: Int
     private let device: MTLDevice
     private let nebPipe, copyPipe, starPipe, flashPipe, dustPipe: MTLRenderPipelineState
@@ -190,7 +192,7 @@ final class OrigamiSky {
     func drawDust(_ e: MTLRenderCommandEncoder, _ st: OrigamiState, _ off: [SIMD3<Double>], eye: SIMD3<Double>, tanF: Double, w: Int, h: Int, now: Double) {
         let sk = Float(st.spaceK), fl = Float(st.spaceFlash)
         guard sk > 0.001 else { return }
-        let cells = OrigamiState.cells(n), use = max(1, Int(Double(dustSeeds.count) * max(5, min(100, st.starsPct)) / 100))
+        let cells = OrigamiState.cells(n), use = max(1, Int(Double(dustSeeds.count) * Self.pct5(st.starsPct) / 100))
         let cols = n == 3 ? OrigamiState.faceCol3 : OrigamiState.cellCol4
         var list: [OGDust] = []; list.reserveCapacity(use)
         for d in dustSeeds.prefix(use) {
@@ -246,7 +248,7 @@ final class OrigamiSky {
         let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = ot; rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
         guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return nil }
         e.setRenderPipelineState(copyPipe); e.setFragmentTexture(nt, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        let use = max(1, Int(Double(count) * max(5, min(100, st.starsPct)) / 100))
+        let use = max(1, Int(Double(count) * Self.pct5(st.starsPct) / 100))
         e.setRenderPipelineState(starPipe); e.setVertexBuffer(stars, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<OGSkyU>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<OGSkyU>.stride, index: 1)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: use)

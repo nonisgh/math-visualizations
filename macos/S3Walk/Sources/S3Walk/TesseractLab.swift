@@ -684,8 +684,8 @@ struct TWFrame {
     }
     /// 向きを変える（右へ yaw・上へ pitch）。長さと直交を整える
     mutating func turn(_ yaw: Double, _ pitch: Double) {
-        (f, r) = (f * cos(yaw) + r * sin(yaw), r * cos(yaw) - f * sin(yaw))
-        (f, u) = (f * cos(pitch) + u * sin(pitch), u * cos(pitch) - f * sin(pitch))
+        (f, r) = (cosSin(f, r, yaw), cosSin(r, -f, yaw))   // 型を書いた関数を通す（長い式は型の推論が重い）
+        (f, u) = (cosSin(f, u, pitch), cosSin(u, -f, pitch))
         f[a] = 0; f = simd_normalize(f); u[a] = 0; u -= f * simd_dot(u, f); u = simd_normalize(u)
         r[a] = 0; r -= f * simd_dot(r, f) + u * simd_dot(r, u); r = simd_normalize(r)
     }

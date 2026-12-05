@@ -34,5 +34,8 @@ lines = ['// 自動で作る（tools/gen_search_index.py）。手で直さない
          'let searchIndex: [(PanelID, String, String)] = [']
 lines += ['    (.%s, %s, %s),' % (p, q(k), q(t)) for p, k, t in out]
 lines += [']', '']
-open(os.path.join(root, 'Sources/S3Walk/SearchIndex.swift'), 'w', encoding='utf-8').write('\n'.join(lines))
+# 中身が同じ時は書かない（書くとファイルが新しくなり、swift build が全部を組み立て直す。本番の組み立てで約 5 分）
+dst = os.path.join(root, 'Sources/S3Walk/SearchIndex.swift'); txt = '\n'.join(lines)
+old = open(dst, encoding='utf-8').read() if os.path.exists(dst) else None
+if old != txt: open(dst, 'w', encoding='utf-8').write(txt)
 print('索引', len(out))

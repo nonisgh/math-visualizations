@@ -61,6 +61,24 @@ final class HyperLabState: ObservableObject {
     func d5CamK() -> Double { let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - d5CamT0) / 0.35)), e = u * u * (3 - 2 * u); return d5CamFrom + ((d5CamOn ? 1 : 0) - d5CamFrom) * e }
     var h3From = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), h3T0 = -9.0
     var hoverAxis = -1                                               // 左の球で指している札の軸（−1 なし）
+    /// アナロジーを捨てるモード（z(w) の札をクリック）：右の超球だけ Z-W を −90° 回して、アナ極（w の＋）を z 軸の先へ。
+    ///   左の 3D 球の形はそのまま、縦の札が z(w) → z になる（左の縦の w が、右の z の所に来るので）。0.6 秒でなめらかに
+    var wHide = false, wHideFrom = 0.0, wHideT0 = -9.0
+    func wHideK() -> Double {
+        let to = wHide ? 1.0 : 0.0, t = (CACurrentMediaTime() - wHideT0) / 0.6
+        if t >= 1 { return to }
+        let e = t * t * (3 - 2 * t); return wHideFrom + (to - wHideFrom) * e
+    }
+    /// 入れかえの進み具合（入れかえのできる見せ方だけ。投影（新）・輪郭は z を捨てている時だけ）
+    func zwSwapK() -> Double {
+        let ok = [0, 1, 2, 4].contains(lzw) || (p3 && hide3 == 2)
+        return ok ? wHideK() : 0
+    }
+    /// 右の超球に（回転を全部かけたあとで）足す Z-W の角度（左の縦 w が右の z の＋ へ）
+    func zwRightAdd() -> Double { -zwSwapK() * .pi / 2 }
+    /// 左の縦の札・矢印を z と呼ぶ（半分より先）
+    func wSwapNow() -> Bool { zwSwapK() > 0.5 }
+    func toggleWHide() { wHideFrom = wHideK(); wHide.toggle(); wHideT0 = CACurrentMediaTime(); bump() }
     /// 捨てる軸 i の見方：(x,y,z) を（左の x の所・y の所・捨てる向き）へ写す回転（行列式 ＋1 になるよう、捨てる向きの符号をそろえる）
     static func h3Frame(_ i: Int) -> simd_quatd {
         switch i {
@@ -262,8 +280,41 @@ final class HyperLabState: ObservableObject {
     let splitA = HLSplitAnim()
     var ovDragYaw = 0.0, ovDragPitch = 0.0, ovDragging = false, ovDragT = 0.0   // 下の地図を手で回した分（離すと、少し待って元へ戻る）
     var splitK = 0.0, splitP = 0.0                                    // 交差で仕切りを下げる量（0〜1）とその進み
-    func splitAt(_ k: Double) -> Double { max(splitY, min(0.8, splitY + 0.13 * k)) }
-    @Published var splitY = 0.5                                       // 画面の仕切り：左の列の上の画面の高さ
+    func splitAt(_ k: Double) -> Double { max(splitYNow, min(0.8, splitYNow + 0.13 * k)) }
+    @Published var splitY = 0.5                                       // 画面の仕切り：左の列の上の画面の高さ（ダイブしていない間）
+    @Published var splitYDive = 0.5                                   // 同じ仕切りの、ダイブしている間の高さ（別々に覚える）
+    var splitYNow: Double { paneDive ? splitYDive : splitY }
+    func setSplitY(_ v: Double) { if paneDive { splitYDive = v } else { splitY = v } }
+    // ダイブしていない間、歩くのを止めたら（少し待って）さんぽの景色を隠し、左の列を 3D の球だけにする。歩き出したらすぐ戻す
+    @Published var hideIdleWalk = true
+    @Published var walkIdleNow = false
+    private var idleLastP = V4(repeating: 9), idleMoveT = -99.0
+    func tickWalkIdle(_ now: Double) {
+        guard let r = HyperLabState.walkRendererGet?() else { if walkIdleNow { walkIdleNow = false }; return }
+        let p = r.cam.w.p
+        if r.walking || r.roaming || r.pathMode != .none || r.tourActive || simd_distance(p, idleLastP) > 1e-6 { idleMoveT = now }
+        idleLastP = p
+        stillFor = now - idleMoveT
+        let idle = hideIdleWalk && stillFor > 1.5
+        if idle != walkIdleNow { walkIdleNow = idle }
+    }
+    /// 自分（さんぽ）が止まってからの秒（歩いている間は 0）。自分を追う・ゆらゆらが見る
+    var stillFor = 99.0
+    // 止まっている間のゆらゆら：3D のカメラ（右と左）だけを、ゆっくり少しゆらす（4D の角度は触らない）。歩き出すと、なめらかに元の向きへ
+    @Published var idleSway = true
+    private var swayK = 0.0, swayT = 0.0, swayDone = SIMD4<Double>(0, 0, 0, 0)
+    func tickSway(_ dt: Double) {
+        let want = idleSway && stillFor > 2.5 && !auto && !spin3D && !rot2On && !shotOn && !diveOn && diveT == 0
+        swayK += ((want ? 1 : 0) - swayK) * (1 - exp(-dt * (want ? 0.5 : 2.5)))
+        guard swayK > 1e-4 || swayDone != .zero else { return }
+        swayT += dt * swayK
+        let o = SIMD4<Double>(0.20 * sin(swayT * 0.21), 0.07 * sin(swayT * 0.29 + 1.3), 0.16 * sin(swayT * 0.17 + 0.6), 0.06 * sin(swayT * 0.33 + 2.1)) * swayK
+        let d = o - swayDone; swayDone = swayK > 1e-4 ? o : .zero
+        viewYaw = Self.norm(viewYaw + d.x); viewPitch += d.y; lViewYaw = Self.norm(lViewYaw + d.z); lViewPitch += d.w
+        version &+= 1
+    }
+    /// 今、さんぽの景色を隠しているか（景色の場所に景色そのものを出している時だけ。ダイブ画面などを出している時はそのまま）
+    var walkHidden: Bool { hideIdleWalk && walkIdleNow && !paneDive && !paneMap2 && !paneWipe && !paneBoth && !paneFirst }
     @Published var axesDive = true                                    // ズーム（ダイブ）の間も座標軸を出す
     @Published var railOn = false                                     // 先に道を描く：決まった道・自分の道の 1 周ぶんを、歩く前から細い線で（ジェットコースターのレール）
     @Published var planOn = true                                      // 予定の道：決まった道・自分の道（巡回）を歩く時、これから先の道を光の点線で
@@ -291,6 +342,14 @@ final class HyperLabState: ObservableObject {
     @Published var glareAuto = false                                  // 地図の強い照り返しをよける（白いかたまりになる向きの間だけ、さっと弱める）。ふだんは切る（強い反射も見せる）。ダイブ画面はいつもよける
     @Published var cursor = 1                                         // 今いる所の印：0 さんぽ（青緑と白の三重の輪）・1 彗星（光で描く。コマと、ぼけた尾）・2 線の彗星（前の形）・3 巨大彗星・4 大彗星（光の玉の中に彗星。巨大はさらに大きく。ダイブで寄るとふつう）
     @Published var panelTab = 0                                       // パネルのタブ
+    @Published var setOn = false                                      // 超球の設定（あまり触らないもの）の浮かぶ窓を出す
+    @Published var setTab = 0                                         // 超球の設定の窓で開いているタブ
+    @Published var sideUI = true                                      // 新しい並び（右に縦のパネル・下に基本操作の帯）。切ると前の並び
+    @Published var sideTab = 0                                        // 右の縦のパネルで開いているタブ
+    @Published var sideSee = true                                     // 新しい並びのパネルと帯を、景色の上に透かして重ねる
+    @Published var sideAlpha = 0.55                                   // そのパネルの濃さ（カードは少し濃く）
+    @Published var barSee = false                                     // 下の帯を景色に重ねて透かす（切：景色の下に並べる）
+    @Published var barAlways = true                                   // 下の帯をいつも出す（右のパネルを隠しても残る）
     @Published var ovFlip = false                                     // 下の地図の w の頭とケツを入れかえる
     @Published var ovFx = 0                                           // W 消失地図の切り方：0 おまかせ（ほかの地図と同じ見せ場）・手で選ぶ時は 1 半分・2 くさび・3 玉ねぎ・4 ポリゴン・5 回る断面
     @Published var ovZoom = false                                     // W 消失地図の真ん中へ寄る
@@ -437,11 +496,21 @@ final class HyperLabState: ObservableObject {
     func rot4(_ v0: SIMD4<Double>, _ a: SIMD4<Double>? = nil) -> SIMD4<Double> {
         let g = a ?? SIMD4(zw, yaw, pitch, roll)
         var v = v0
-        for (i, j, ang) in [(2, 3, g[0]), (0, 1, g[1]), (1, 3, g[2]), (0, 3, -g[3])] where ang != 0 {
+        let steps: [(Int, Int, Double)] = [(2, 3, g[0]), (0, 1, g[1]), (1, 3, g[2]), (0, 3, -g[3])]   // 型を書く（型なしの組の一覧は型の推論が重い）
+        for (i, j, ang) in steps where ang != 0 {
             let c = cos(ang), s = sin(ang), t = v[i] * c - v[j] * s
             v[j] = v[i] * s + v[j] * c; v[i] = t
         }
-        return a == nil ? extraR * v : v                                // 4D 変身で積み重ねた回転（見えている軸のまま回す）を最後に
+        guard a == nil else { return v }
+        return zwOutApply(extraR * v)                                   // 4D 変身で積み重ねた回転（見えている軸のまま回す）を最後に
+    }
+    /// アナロジーを捨てるモードで右を描いている間だけ：回転を全部かけたあと（右に写す直前）に足す Z-W。
+    ///   左の x・y・縦（w）が、いつも右の x・y・z になる（左をどう回しても、右では x・y・z の中の回転だけ＝右の w には触らない）
+    var zwOut = 0.0
+    func zwOutApply(_ v0: SIMD4<Double>) -> SIMD4<Double> {
+        guard zwOut != 0 else { return v0 }
+        var v = v0; let c = cos(zwOut), s = sin(zwOut), t = v.z * c - v.w * s
+        v.w = v.z * s + v.w * c; v.z = t; return v
     }
     /// 4D 変身のドラッグで積み重ねた回転（回したあとの座標で、4 つの角度のあとにかける）。右の超球にもかかる。モードを変える・初期位置で元へ
     var extraR = matrix_identity_double4x4
@@ -531,6 +600,8 @@ final class HyperLabState: ObservableObject {
     ///   walk：追う相手（書き出しで、裏で歩くさんぽを追う時）。nil なら今のさんぽ
     func tickFollow(_ dt: Double, walk: Walk? = nil) {
         guard followOn || followXYZ, let w = walk ?? Self.walkSource?() else { return }
+        // 初期位置を押した後は、自分が動き出すまで追わない（追うと、すぐ自分の所へ回り直して Z-W などが入ってしまう）
+        if walk == nil, let hp = followHoldP { if simd_distance(w.pos, hp) < 1e-4 { return }; followHoldP = nil }
         if followXYZ { tickFollowXYZ(dt, w); return }
         let p = w.pos, f = w.fwd
         let slack = followSlack * .pi / 180, head = followHeading
@@ -669,14 +740,14 @@ final class HyperLabState: ObservableObject {
         .d("feelK", \.feelK), .b("airOn", \.airOn), .b("coaster", \.coaster), .b("dopplerOn", \.dopplerOn), .d("dopK", \.dopK), .d("meriK", \.meriK), .d("topK", \.topK),
         .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
         .d("soundPlace", \.soundPlace), .b("passOn", \.passOn), .b("noteOn", \.noteOn), .b("soundLayer", \.soundLayer), .d("soundBass", \.soundBass),
-        .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .i("ovView", \.ovView),
+        .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),
         .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("glareAuto2", \.glareAuto),
         .b("shutWalk", \.shutWalk), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
         .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),
         .i("showMode", \.showMode), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),
-        .d("splitY", \.splitY), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),
+        .d("splitY", \.splitY), .d("splitYDive", \.splitYDive), .b("hideIdleWalk", \.hideIdleWalk), .b("idleSway", \.idleSway), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),
         .b("autoCam", \.autoCam), .b("freeCam", \.freeCam), .b("groundOn", \.groundOn), .d("groundYaw", \.groundYaw), .d("groundPitch", \.groundPitch), .b("camShow", \.camShow), .b("padCam", \.padCam), .i("padCamStick", \.padCamStick), .b("diveOverview", \.diveOverview),
         .i("ovCursor", \.ovCursor), .i("depth4", \.depth4), .d("depth4K", \.depth4K), .b("depth4On", \.depth4On), .b("symGlow", \.symGlow), .d("trailW", \.trailW),
         .i("trailCol", \.trailCol), .b("poleEN", \.poleEN), .b("coordOn", \.coordOn), .b("panelHidden", \.panelHidden), .b("padOn", \.padOn),
@@ -728,7 +799,9 @@ final class HyperLabState: ObservableObject {
         else if !sendLater { sendLater = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in self?.sendLater = false; self?.lastSend = CACurrentMediaTime(); self?.objectWillChange.send() } }
     }
     private var lastSend = 0.0, sendLater = false
-    func reset() { extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; bump() }
+    func reset() { wHide = false; wHideFrom = 0; wHideT0 = -9; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
+    /// 初期位置を押した時の自分の場所（そこから動くまで「自分を追う」を休む）
+    var followHoldP: V4?
     static func norm(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }
     // ---- 自動の動き（超球デモ・超球を詰める・視点切りかえ）の設定。動かす中身は HyperLabMotion.swift ----
     @Published var demoOn = false

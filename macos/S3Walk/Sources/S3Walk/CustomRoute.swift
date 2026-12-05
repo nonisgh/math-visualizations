@@ -219,6 +219,15 @@ struct CRWalk {
     var flowMarks: [Double] = []           // 素通り：曲線の上で、② ③ … ① を通る所（道のり）
     var flowS = 0.0, flowPassed = -1
     var run: CRTurn? = nil, plan: CRTurn? = nil   // plan：次の点でのターン（道の終わりの手前で 1 回だけ作る）
+    // 飛び回る道：歩きながら、少し先の点をその場で選んで、なめらかな曲線でつないでいく（終わりなし）。
+    //   点は決まった乱数（roamSeed）で選ぶので、予定の道（先をこっそり歩いて調べる）と本当に歩く道が同じになる
+    var roam = false
+    var roamSeed: UInt64 = 0x9E3779B97F4A7C15
+    var roamSeg: TurnTable? = nil, roamS = 0.0              // 今の区間（前の点 → 次の点）と、その中の道のり
+    var roamP = V4(0, 0, 0, 1), roamT = V4(1, 0, 0, 0)      // 今の区間の始まりの点と向き
+    var roamQ = V4(0, 0, 0, 1), roamQT = V4(1, 0, 0, 0)     // 次の点と、そこを通る向き
+    var roamR = V4(0, 0, 0, 1)                               // その次の点（次の点を通る向きを決めるのに使う）
+    var roamN = 0                                            // 選んだ点の数
 }
 /// 点でのターン 1 回
 struct CRTurn {
@@ -290,7 +299,8 @@ extension Renderer {
                 let k2 = order[(i + 1) % order.count], q2 = RouteStore.poles[k2].1
                 let used = [ax(k), ax(k2)], others = (0..<4).filter { !used.contains($0) }
                 let side = others[i % others.count], sgn = i % 2 == 0 ? 1.0 : -1.0, o = 0.5
-                var m = (0..<4).map { (q[$0] + q2[$0]) / 2.0.squareRoot() * cos(o) }
+                let rt2: Double = 2.0.squareRoot(), co: Double = cos(o)
+                var m: [Double] = (0..<4).map { (i: Int) -> Double in (q[i] + q2[i]) / rt2 * co }
                 m[side] += sgn * sin(o)
                 let l = (m.map { $0 * $0 }.reduce(0, +)).squareRoot()
                 pts.append(RoutePoint(p: m.map { $0 / l }, name: Renderer.detourName))
@@ -313,6 +323,7 @@ extension Renderer {
     ///   決まった道（螺旋・回る輪など）はアナ極からの形しかないので、その時だけアナ極から。道がなければ、ただ歩く
     func walkFromHere() {
         roaming = false
+        if roamPicked { startRoam(); return }
         if let rt = routeSetting() {
             var r2 = rt, pts = rt.pts.filter { $0.p.count == 4 }
             if pts.count >= 3 {
@@ -330,6 +341,7 @@ extension Renderer {
     }
     /// 最初から：道の設定に入っている道を、① から走り直す（跡と周回も初めから）
     func restartRoute() {
+        if roamPicked { resetNorth(); startRoam(); return }
         if let rt = routeSetting() {
             resetNorth()
             if let q = rt.pts.first(where: { $0.p.count == 4 }) { let p = nrm(V4(q.p[0], q.p[1], q.p[2], q.p[3])); if dot4(p, cam.w.p) < 1 - 1e-9 { cam.w.p = p; orthoFrame(&cam.w); orthoW2() } }
@@ -381,7 +393,7 @@ extension Renderer {
     /// 球面の上の大円の補間（slerp）：a から b へ割合 t
     private func slerp(_ a: V4, _ b: V4, _ t: Double) -> V4 {
         let w = acos(clamp1(dot4(a, b))); if w < 1e-7 { return a }
-        if Double.pi - w < 1e-6 { return nrm(a * (1 - t) + b * t + tang(a, V4(0.1, 0.2, 0.3, 0.4)) * 1e-3) }
+        if Double.pi - w < 1e-6 { let tg: V4 = tang(a, V4(0.1, 0.2, 0.3, 0.4)); return nrm(lerpV(a, b, t) + tg * 1e-3) }
         return (a * sin((1 - t) * w) + b * sin(t * w)) / sin(w)
     }
     /// 球面の上のなめらかな曲線：P0（向き T0）から P1（向き T1）へ。球面の上のベジェ曲線（制御点を大円で動かし、大円の補間で組み立てる）。点の並び（P0 は入れない）
@@ -392,7 +404,7 @@ extension Renderer {
         let dev0 = c0.map { acos(clamp1(dot4($0, T0))) } ?? 0, dev1 = c1.map { acos(clamp1(dot4($0, T1))) } ?? 0
         // 制御点の離れ h は区間の 4 割まで（越えると制御点が行き先を通り越して、曲線にとがりができる）
         let m = max(th, 0.05) + 0.45 * (dev0 + dev1), h = min(m / 3, 0.4 * th, 1.2)
-        let B0 = P0, B1 = nrm(P0 * cos(h) + T0 * sin(h)), B2 = nrm(P1 * cos(h) - T1 * sin(h)), B3 = P1
+        let B0 = P0, B1 = nrm(cosSin(P0, T0, h)), B2 = nrm(cosSin(P1, -T1, h)), B3 = P1
         let k = max(24, Int((th + m) / 0.004))
         return (1...k).map { i in
             let t = Double(i) / Double(k)
@@ -411,7 +423,7 @@ extension Renderer {
             // 大円 ① → ② → ① を 1 本の表に（② を通るのは距離 d、① に戻るのは 2π）
             let d = acos(clamp1(dot4(P[0], P[1]))), k = Int(2 * Double.pi / 0.006)
             var pts: [Vn] = [vn(P[0])]
-            for i in 1...k { let s = 2 * Double.pi * Double(i) / Double(k); pts.append(vn(P[0] * cos(s) + t0 * sin(s))) }
+            for i in 1...k { let s = 2 * Double.pi * Double(i) / Double(k); pts.append(vn(cosSin(P[0], t0, s))) }
             cr.flow = TurnGeo.table(pts); cr.flowMarks = [d, 2 * Double.pi]
             T = [t0, nrm(P[0] * -sin(d) + t0 * cos(d))]
         } else {
@@ -543,7 +555,7 @@ extension Renderer {
     }
     /// 今の道の終わり（pts[to]）でのターン
     private func crPlan() -> CRTurn {
-        let Q = cr.P * cos(cr.len) + cr.b * sin(cr.len), a = nrm(cr.P * -sin(cr.len) + cr.b * cos(cr.len))
+        let Q = cosSin(cr.P, cr.b, cr.len), a = nrm(cosSin(cr.b, -cr.P, cr.len))
         let nt = (cr.to + 1) % cr.pts.count
         let (nb, nlen, long) = chooseLeg(Q, cr.pts[nt], a, next: cr.pts[(nt + 1) % cr.pts.count], start: false)
         let E = TurnGeo.basis(vn(Q), vn(a)), u = E.map { e in zip(e, vn(nb)).map(*).reduce(0, +) }, f: Vn = [1, 0, 0]
@@ -561,6 +573,7 @@ extension Renderer {
     }
     /// 自分の道に沿って ds 進む
     func crStep(_ ds: Double) {
+        if cr.roam { roamStep(ds); return }
         guard !cr.pts.isEmpty else { pathMode = .none; return }
         if cr.flow != nil { flowStep(ds); return }
         if var tu = cr.run {
@@ -588,13 +601,13 @@ extension Renderer {
         cr.s += ds
         if cr.once {                                                   // 1 点：着いたら止まる
             if cr.s >= cr.len { crGo(cr.pts[0]); pathMode = .none; say?("\(cr.names[0]) に着いた"); return }
-            crGo(cr.P * cos(cr.s) + cr.b * sin(cr.s)); return
+            crGo(cosSin(cr.P, cr.b, cr.s)); return
         }
         if cr.s >= cr.len - 0.8 {
             if cr.plan == nil { cr.plan = crPlan() }
             let pl = cr.plan!
             if cr.len - cr.s <= pl.L {                                 // ターンに入る
-                cr.s = cr.len - pl.L; crGo(cr.P * cos(cr.s) + cr.b * sin(cr.s))
+                cr.s = cr.len - pl.L; crGo(cosSin(cr.P, cr.b, cr.s))
                 cr.run = pl
                 let n = cr.pts.count, i = cr.to, j = pl.nt
                 let how = pl.th < 1 ? "まっすぐ" : pl.bulb ? String(format: "ぐるっと U ターン（%.0f°）", pl.th) : String(format: "%.0f° ターン", pl.th)
@@ -602,7 +615,105 @@ extension Renderer {
                 return
             }
         }
-        crGo(cr.P * cos(cr.s) + cr.b * sin(cr.s))
+        crGo(cosSin(cr.P, cr.b, cr.s))
+    }
+}
+
+// ---- 飛び回る道 ----
+extension RouteStore {
+    /// 道のプリセットの「飛び回る」の印（保存する道の一覧には入れない）
+    static let roamID = UUID(uuidString: "0A0A0A0A-0000-4000-8000-0000000000AA")!
+}
+extension Renderer {
+    static let roamTitle = "飛び回る"
+    static var roamRoute: CustomRoute { CustomRoute(id: RouteStore.roamID, name: roamTitle, pts: []) }
+    /// 道の設定が「飛び回る」か
+    var roamPicked: Bool { lastRoute?.id == RouteStore.roamID }
+    /// 曲がりの大きさ（1 つの点で向きを変える最大の角度、度）・点に目印を置くか（パネルで変える）
+    static var roamTurnDeg: Double { let v = UserDefaults.standard.double(forKey: "s3walk.roam.turn"); return v > 0 ? v : 60 }
+    static var roamMarks: Bool { UserDefaults.standard.object(forKey: "s3walk.roam.marks") as? Bool ?? true }
+    /// 道のプリセットの選び：今の道の印（飛び回るも）
+    func routePickID(_ store: RouteStore) -> UUID? {
+        if roamPicked { return RouteStore.roamID }
+        let id = lastRoute?.id ?? (lastMode == .none ? store.sel : nil)
+        return store.routes.contains { $0.id == id } ? id : nil
+    }
+    func routePick(_ id: UUID?, _ store: RouteStore) {
+        if id == RouteStore.roamID { pickRoute(Renderer.roamRoute); return }
+        if let rt = store.routes.first(where: { $0.id == id }) { store.sel = rt.id; pickRoute(rt) }
+    }
+    /// 飛び回る道を、今いる所から今の向きで歩き始める
+    func startRoam(seed: UInt64? = nil) {
+        lastMode = .custom; lastRoute = Renderer.roamRoute; lastFlow = false; lastChk = true
+        roaming = false
+        pathSpeed = max(0.1, set.routeStart); pathMode = .custom
+        railCache.key = ""
+        cr = CRWalk(); cr.title = Renderer.roamTitle; cr.routeID = RouteStore.roamID; cr.roam = true
+        cr.roamSeed = seed ?? UInt64.random(in: 1...UInt64.max)
+        journey.lapByRoute = true; journey.routePts = []; journey.routeNames = []; journey.routeHit = []; journey.enteredRoute = []; journey.lapPoles = []
+        let here = cam.w.p
+        var t0 = tang(here, cam.lookFrame().L); if simd_length(t0) < 1e-6 { t0 = tang(here, V4(1, 0, 0, 0) + V4(0, 1, 0, 0)) }
+        cr.roamP = here; cr.roamT = t0
+        cr.roamQ = roamPick(here, t0)
+        cr.roamR = roamPick(cr.roamQ, roamArrive(cr.roamQ, from: here, else: t0))
+        cr.roamQT = roamThrough(cr.roamQ, prev: here, next: cr.roamR)
+        roamMark(cr.roamQ); roamMark(cr.roamR)
+        cr.roamSeg = TurnGeo.table([vn(here)] + hermite(here, t0, cr.roamQ, cr.roamQT)); cr.roamS = 0
+        say?("飛び回る：少し先の点をその場で選んで、なめらかに飛び回る（予定の道で、行く先が見える）")
+    }
+    /// 決まった乱数（0〜1）
+    private func roamRand() -> Double {
+        var x = cr.roamSeed; x ^= x << 13; x ^= x >> 7; x ^= x << 17; cr.roamSeed = x
+        return Double(x >> 11) / Double(UInt64(1) << 53)
+    }
+    /// P から、今の向き T を少し曲げた向きへ、少し先の点を選ぶ（曲げる向きは T に直角な向きのどれか。S³ の接空間は 3 次元なので上下左右どこへでも）
+    private func roamPick(_ P: V4, _ T: V4) -> V4 {
+        let maxT = Renderer.roamTurnDeg * .pi / 180
+        var n = V4(0, 0, 0, 0)
+        for _ in 0..<8 {
+            let g = V4(roamRand() - 0.5, roamRand() - 0.5, roamRand() - 0.5, roamRand() - 0.5)
+            var t = g - P * dot4(g, P); t -= T * dot4(t, T)
+            if simd_length(t) > 1e-3 { n = nrm(t); break }
+        }
+        let th = maxT * (0.3 + 0.7 * roamRand()), d = 0.55 + 0.6 * roamRand()
+        let D = simd_length(n) > 0 ? nrm(T * cos(th) + n * sin(th)) : T
+        cr.roamN += 1
+        return nrm(P * cos(d) + D * sin(d))
+    }
+    /// 点 Q に、点 A から大円で来た時の向き
+    private func roamArrive(_ Q: V4, from A: V4, else e: V4) -> V4 { toward(Q, A).map { -$0 } ?? tang(Q, e) }
+    /// 点 Q を通る向き：来る向きと出る向きを、となりの区間の長さで重みをつけて平均（素通りと同じ）
+    private func roamThrough(_ Q: V4, prev A: V4, next B: V4) -> V4 {
+        let b = toward(Q, A).map { -$0 }, o = toward(Q, B)
+        let Lo = acos(clamp1(dot4(Q, B))), Li = acos(clamp1(dot4(Q, A)))
+        let oo = o ?? b ?? tang(Q, V4(1, 0, 0, 0)), bb = b ?? oo
+        var t = bb * Lo + oo * Li; if simd_length(t) < 1e-9 { t = oo }
+        return nrm(tang(Q, t))
+    }
+    /// 選んだ点を目印に（光る。通るとチェック）。古いものから消して、いつも 6 つまで
+    private func roamMark(_ q: V4) {
+        guard Renderer.roamMarks else { return }
+        journey.routePts.append(q); journey.routeNames.append("飛び先")
+        while journey.routePts.count > 6 {
+            let old = journey.routePts.removeFirst(); journey.routeNames.removeFirst()
+            journey.routeHit.removeAll { simd_distance($0, old) < 1e-9 }; journey.enteredRoute.removeAll { simd_distance($0, old) < 1e-9 }
+        }
+    }
+    /// 次の区間へ：今の次の点から、その次の点へ。さらに先の点を 1 つ選ぶ
+    private func roamAdvance() {
+        let P = cr.roamQ, T = cr.roamQT, Q = cr.roamR
+        let R = roamPick(Q, roamArrive(Q, from: P, else: T))
+        let QT = roamThrough(Q, prev: P, next: R)
+        cr.roamP = P; cr.roamT = T; cr.roamQ = Q; cr.roamQT = QT; cr.roamR = R
+        roamMark(R)
+        cr.roamSeg = TurnGeo.table([vn(P)] + hermite(P, T, Q, QT))
+    }
+    private func roamStep(_ ds: Double) {
+        guard var sg = cr.roamSeg, sg.len > 1e-9 else { pathMode = .none; return }
+        cr.roamS += ds
+        var n = 0
+        while cr.roamS >= sg.len && n < 4 { cr.roamS -= sg.len; roamAdvance(); sg = cr.roamSeg!; n += 1 }
+        crGo(nrm(v4(TurnGeo.at(sg, min(1, cr.roamS / sg.len)))))
     }
 }
 
@@ -618,6 +729,8 @@ struct CustomRoutePanel: View {
     @State private var setList: [String] = ["sel", "show"]             // セットの中身（sel 今の道・show 極めぐりショー・flow 極を踏む・r:ID 自分の道）
     @State private var setPick = "show"
     @AppStorage("s3walk.random.marks") private var randMarks = true    // ランダムな点を目印にも置く（光る・通るとチェック）
+    @AppStorage("s3walk.roam.turn") private var roamTurn = 60.0          // 飛び回る道：1 つの点で曲がる最大の角度（度）
+    @AppStorage("s3walk.roam.marks") private var roamMarks = true        // 飛び回る道：選んだ点を目印にも
     @AppStorage("s3walk.dir.az") private var dirAz = 0.0               // 向きから作る道：方位
     @AppStorage("s3walk.dir.el") private var dirEl = 0.0               // 向きから作る道：仰角
     static let axisNames = ["x", "y", "z", "w"]
@@ -634,12 +747,12 @@ struct CustomRoutePanel: View {
             Picker("つなぎ方", selection: Binding(get: { r.set.routeFlow ? 2 : r.set.routeSmart ? 0 : 1 }, set: { v in
                 r.set.routeFlow = v == 2; if v != 2 { r.set.routeSmart = v == 0 }; model.changed() })) {
                 Text("おまかせ").tag(0); Text("最短").tag(1); Text("素通り").tag(2)
-            }.pickerStyle(.segmented)
+            }.walkSeg()
             Text(r.set.routeFlow ? "素通り：全部の点をちょうど通る滑らかな曲線で、止まらずに巡回（きつい角も手前から少しずつ曲がる。曲がり方の設定は使わない）"
                  : r.set.routeSmart ? "おまかせ：なるべくまっすぐ（引き返すくらいなら、まっすぐ回る長い方）・2 点はループ・天 → 地のような反対側はまっすぐ"
                  : "最短：いつも短い弧（2 点は往復で引き返す）")
-                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
+            WalkLine(spacing: 6) {
                 Picker("道", selection: Binding(get: { store.sel ?? UUID() }, set: { store.sel = $0 })) {
                     ForEach(store.routes) { Text($0.name + "（\($0.pts.count) 点）").tag($0.id) }
                 }.pickerStyle(.menu).labelsHidden().fixedSize()
@@ -648,7 +761,7 @@ struct CustomRoutePanel: View {
             }
             // セット：いくつかの道を順に連続で歩く（1 本の道につないで保存する。書き出しの「決まった道から作る」にも出る）
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+                WalkLine(spacing: 6) {
                     Text("セット").font(.caption)
                     Picker("足す道", selection: $setPick) {
                         Text("極めぐり（ショー）").tag("show"); Text("極めぐり（極を踏む）").tag("flow")
@@ -658,14 +771,14 @@ struct CustomRoutePanel: View {
                     Button("空にする") { setList = [] }.disabled(setList.isEmpty)
                 }
                 Text(setList.isEmpty ? "道を足してください" : setList.map(setName).joined(separator: " → ")).font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
+                WalkLine(spacing: 6) {
                     Button("作る") { makeSet(walk: false) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って保存する（まだ歩かない）")
                     Button("作って歩く") { makeSet(walk: true) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って、すぐ歩き出す。つなぎ目で止まらないよう、いつも素通りで歩く")
                 }
             }
             .controlSize(.small).buttonStyle(.bordered)
             // ランダムな点の道：S³ の上に一様にばらまいた点を n 個。目印にも置くと、光って・通るとチェックが付く
-            HStack(spacing: 6) {
+            WalkLine(spacing: 6) {
                 Text("ランダムな点").font(.caption)
                 Stepper(value: $randN, in: 1...RouteStore.maxPts) { Text("\(randN) 個").font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing) }.fixedSize()
                 Toggle("目印にも置く", isOn: $randMarks).font(.caption).fixedSize()
@@ -740,11 +853,11 @@ struct CustomRoutePanel: View {
                 }.controlSize(.small).buttonStyle(.bordered) }
                 // 座標を入れる（ウェブ版と同じ：最後に入れた数ほど優先）
                 Text("座標を入れる（x² ＋ y² ＋ z² ＋ w² ＝ 1。最後に入れた数がいちばん優先、まだ入れていない軸は残りを分け合う）")
-                    .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
                 Toggle("簡易入力（小数点なしの n 桁は 1/10ⁿ に：2 → 0.2、35 → 0.35、-999 → −0.999。1 と −1 はそのまま）", isOn: $simple)
                     .font(.caption).help("オフにすると書いたとおりの数（1 より大きい数は 1 に丸める）。小数点を打てば、オンでもそのまま")
                 ForEach(0..<4) { a in coordRow(a) }
-                HStack(spacing: 6) {
+                WalkLine(spacing: 6) {
                     Button("今いる所") { ci.setHere(r.cam.w.p); syncTexts() }
                     Button("やり直す") { ci.reset(); syncTexts() }
                     Button("この点を足す") {
@@ -753,13 +866,13 @@ struct CustomRoutePanel: View {
                     }.disabled(full)
                 }
                 .controlSize(.small).buttonStyle(.bordered)
-                HStack(spacing: 6) {
+                WalkLine(spacing: 6) {
                     Button(r.pathMode == .custom ? "はじめから歩き直す" : "この道を歩く") { r.startCustom(store.routes[i]); model.changed() }.disabled(pts.isEmpty)
                     if r.pathMode == .custom { Button("止める") { r.pathMode = .none; model.changed() } }
                 }
             }
             Text("1 点：今いる所からそこへ行って止まる。2 点：おまかせは ①・② を通る大円をぐるっと回る（ループ）、最短は ①⇄② を往復。3 点以上：① へ行ってから ①→②→…→① と巡回（おまかせは、引き返すくらいなら、まっすぐ回る長い方を選ぶことも。天 → 地のような反対側へはまっすぐ）。スムーズでは、引き返す所もぐるっと電球の形に回る。点と点の間は大円（S³ のまっすぐ）、曲がり方は上の「スムーズ・直角」。上限 16 点（超立方体の 16 頂点も入る）。S² の仲間は、この道では動かない")
-                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
         }
         .onAppear { ci.fix(); syncTexts() }
         // ほかの欄へ移った時も、それまで打っていた数を入れる（Return を押さなくても）
@@ -788,8 +901,18 @@ struct CustomRoutePanel: View {
     /// 向きから道を作る：アナから出る向きを決めると、アナ → その点 → カタ → 反対の点 の大円になる
     var directionRow: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text("飛び回る道").font(.caption.bold()).foregroundStyle(Space.lilac).padding(.top, 4)
+            WalkLine(spacing: 6) {
+                Button(model.r.pathMode == .custom && model.r.cr.roam ? "飛び回り直す" : "飛び回る") { model.r.startRoam(); model.changed() }
+                    .help("今いる所から、今の向きで飛び回り始める（道の設定も「飛び回る」に。▶ と ⏮ でも）")
+                Toggle("点に目印", isOn: $roamMarks).font(.caption).fixedSize()
+                    .help("選んだ点を光る目印に（通るとチェック。いつも 6 つまで）。次の点を選ぶ時から効く")
+            }.controlSize(.small).buttonStyle(.bordered)
+            HStack(spacing: 6) { Text(String(format: "曲がり %.0f°", roamTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $roamTurn, in: 15...150, step: 5) }
+                .help("1 つの点で向きを変える角度の大きさ（その 3〜10 割で、でたらめに）。小さいとゆったり、大きいとくねくね")
+            Text("飛び回る：歩きながら、少し先（30〜65°）の点をその場で選び、なめらかな曲線でつないで、終わりなく飛び回る。曲げる向きは上下左右どこへでも（S³ の中を 3 次元に）。予定の道で、行く先が見える").font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
             Text("丸い大円（押すと作って歩く。同じ名前の地図でまん丸）").font(.caption)
-            HStack(spacing: 6) {
+            WalkLine(spacing: 6) {
                 ForEach(RouteStore.circles.indices, id: \.self) { k in
                     Button(RouteStore.circles[k].0) { let r = model.r, rt = store.addCircle(k); r.resetNorth(); r.startCustom(rt); model.changed() }
                 }
@@ -802,7 +925,7 @@ struct CustomRoutePanel: View {
                 .help("90 が天（+z）、−90 が地（−z）。±90 の時は方位は関係なくなる")
             let d = RouteStore.dirPoint(az: dirAz, el: dirEl)
             Text(String(format: "赤道で通る点 (%.2f, %.2f, %.2f, 0)", d[0], d[1], d[2])).font(.caption).foregroundStyle(Space.slate)
-            HStack(spacing: 6) {
+            WalkLine(spacing: 6) {
                 Button("作る") { store.addDirection(az: dirAz, el: dirEl); model.changed() }.help("この向きの新しい道を作る（まだ歩かない）。今の道は変えない")
                 Button("作って歩く") {
                     let r = model.r, rt = store.addDirection(az: dirAz, el: dirEl)

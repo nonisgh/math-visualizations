@@ -58,7 +58,7 @@ extension HyperLabState {
         guard t > 0 else { return Array(keys[0].dropFirst()) }
         for k in 1..<keys.count where t <= keys[k][0] {
             let a = keys[k - 1], b = keys[k], u = max(0, min(1, (t - a[0]) / (b[0] - a[0]))), e = u * u * (3 - 2 * u)
-            return (1...6).map { a[$0] + (b[$0] - a[$0]) * e }
+            return (1...6).map { (i: Int) -> Double in a[i] + (b[i] - a[i]) * e }
         }
         return Array(keys[keys.count - 1].dropFirst())
     }

@@ -121,7 +121,7 @@ extension HyperLabRenderer {
         for _ in 0..<nq {
             var e = qT * camQ.inverse; if e.real < 0 { e = simd_quatd(vector: -e.vector) }
             let ang = e.angle, ev = ang > 1e-9 ? e.axis * ang : SIMD3<Double>(0, 0, 0)
-            camW += (wq * wq * ev - 2 * wq * camW) * hq                         // 回転のずれへ向かうばね（行き過ぎない）
+            let kw: Double = wq * wq, kd: Double = 2 * wq; let dW: SIMD3<Double> = ev * kw - camW * kd; camW += dW * hq                         // 回転のずれへ向かうばね（行き過ぎない）
             let wl = simd_length(camW)
             if wl > 1e-12 { camQ = simd_normalize(simd_quatd(angle: wl * hq, axis: camW / wl) * camQ) }
         }
@@ -243,7 +243,8 @@ extension HyperLabRenderer {
         } else { warpL = w.vL }
         // ばね：ω 9、減衰 0.45（曲がり始め・終わりに、ぷるっと揺れる）
         let om = 9.0, ze = 0.45, n = max(1, Int(ceil(dt / 0.005))), h = dt / Double(n)
-        for _ in 0..<n { headWarpV += (om * om * (tgt - headWarp) - 2 * ze * om * headWarpV) * h; headWarp += headWarpV * h }
+        let k1: Double = om * om, k2: Double = 2 * ze * om
+        for _ in 0..<n { let acc: SIMD3<Double> = (tgt - headWarp) * k1 - headWarpV * k2; headWarpV += acc * h; headWarp += headWarpV * h }
     }
     func lagFrame(_ w: HyperLabState.Walk, _ k0: Double, step: Double? = nil) -> (SIMD4<Double>, SIMD4<Double>, SIMD4<Double>) {
         let now = nowT, dt = step ?? min(0.05, max(0, now - lagT)); lagT = now
@@ -282,11 +283,17 @@ extension HyperLabRenderer {
         // 回り込み（e1）と近づき（e2）を重ねて同時に：超球が回って自分の背中が正面に来ながら、カメラがそのまま寄っていく
         return (sm(t / 0.5), sm((t - 0.08) / 0.84))
     }
+    /// アナロジーを捨てるモード：右の 4D の遠近を弱めて、左と同じ影（平行）へ。遠近の強さ 1／camW を、入れかえの進みに合わせて 0 へ
+    ///   （左は遠近のない影なので、殻の包み合い・色がそろう）。地図・左はそのまま
+    func camWBase() -> Double {
+        let k = side == .right && !overview ? st.zwSwapK() : 0
+        return st.camW / max(0.002, 1 - k)
+    }
     /// 毎コマ：右の超球を写す 4D の回転・カメラの位置・遠近の下限を決める（ダイブしていなければ、ふだんの傾きのまま）
     func diveSetup() {
         tickOvShot(); tickNavi()
         let m0 = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1))))
-        effM = m0; effCamW = st.camW; effClamp = 0.6; effTr = .zero; groundNow = false
+        effM = m0; effCamW = camWBase(); effClamp = 0.6; effTr = .zero; groundNow = false
         // 4D の地上（ダイブしていない間）：4D の目を自分のいる所の上（半径の groundH 倍）に置き、進む向きを横に見る。
         //   回したあとの座標：x′ 右・y′ 上（惑星の外向き）・z′ もう 1 つの横（さんぽの上）・w′ 見る向きの逆。目が (0, 0, 0, groundCam) に来るよう、回したあとに足す
         //   ダイブ中も地上のまま（groundHold で dvT を 0 にしている）。入る・出る時は全体の眺めから約 1 秒でなめらかに下りる・上がる
@@ -314,7 +321,7 @@ extension HyperLabRenderer {
                 for i in 0..<4 { for j in 0..<i { c[i] -= c[j] * simd_dot(c[i], c[j]) }; let l = simd_length(c[i]); if l > 1e-9 { c[i] /= l } }
                 effM = simd_double4x4(columns: (c[0], c[1], c[2], c[3]))
             }
-            effCamW = st.camW + (Self.groundCam - st.camW) * ke; effClamp = 0.6 + (0.1 - 0.6) * ke
+            effCamW = camWBase() + (Self.groundCam - camWBase()) * ke; effClamp = 0.6 + (0.1 - 0.6) * ke
             effTr = tg * ke
             groundNow = true; gF = f; hzPos = s
             return
@@ -341,7 +348,7 @@ extension HyperLabRenderer {
         }
         effM = m
         // 4D のカメラを、自分のいる所のすぐ外まで（一人称）。三人称は少し手前で止める（すぐ外まで寄ると、すぐ後ろの道が引き伸ばされて、3D のカメラの後ろへ飛んでしまう）
-        effCamW = st.camW + (Self.R * (1.012 + (1.15 - 1.012) * dvThird) - st.camW) * e2
+        effCamW = camWBase() + (Self.R * (1.012 + (1.15 - 1.012) * dvThird) - camWBase()) * e2
         effClamp = 0.6 + (0.004 - 0.6) * e2
         diveFov = w.fov + (55 - w.fov) * dvThird + max(-6, min(14, 22 * st.coastG))   // 三人称は少し狭く（自分のまわりを大きく）。加速で視野が広がり、減速で締まる
         tickFocus(w)

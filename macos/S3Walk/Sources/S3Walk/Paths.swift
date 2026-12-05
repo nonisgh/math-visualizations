@@ -98,7 +98,7 @@ extension Renderer {
     ///   歩く仕組みをそのまま、こっそり先まで進めて調べる（言葉・震え・チェックの光は出さず、終わったら全部元に戻す）。歩いたコマごとに 1 回だけ作る
     /// 先に描く道（レール）：今の道の 1 周ぶん。重いので、道を始めた時と、素通りの入りが終わった時だけ作って覚える（歩いている本体は動かさない）
     func railPath() -> [V4] {
-        guard pathMode != .none else { return [] }
+        guard pathMode != .none, !(pathMode == .custom && cr.roam) else { return [] }   // 飛び回る道は終わりがないので、先の道は予定の道だけ
         let key = "\(pathMode.rawValue) \(cr.routeID?.uuidString ?? "") \(cr.title) \(cr.pts.count) \(cr.flow != nil) \(cr.flowIn != nil) \(set.tourFlow) \(set.tourShow)"
         if railCache.key == key { return railCache.pts }
         let s0 = (cam, journey, cr, turn, path, pathMode, lastDir, lastDirT), pulse = Journey.hitPulse, sy = say, hap = set.haptics

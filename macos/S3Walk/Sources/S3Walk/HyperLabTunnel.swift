@@ -69,14 +69,14 @@ final class HyperRun {
                 // 曲がる：前の向き l を、p・l に直角な向き n へ少し回す（段ごとに右・左と強さが変わる。前へ進まない間は曲がらない）
                 if turnMode > 0 && vf > 1e-6 {
                     let tNow = t0 + Double(i) / Self.hz, ph4 = 0.7 * tNow
-                    let wants: [SIMD4<Double>] = turnMode == 1 ? [turnC, turnA, turnB] : [turnC * cos(ph4) + turnD * sin(ph4), turnD, turnC, turnA, turnB]
+                    let wants: [SIMD4<Double>] = turnMode == 1 ? [turnC, turnA, turnB] : [cosSin(turnC, turnD, ph4), turnD, turnC, turnA, turnB]
                     var n = SIMD4<Double>.zero
                     for w in wants { var v = w - p * simd_dot(w, p); v -= l * simd_dot(v, l); if simd_length(v) > 0.2 { n = simd_normalize(v); break } }
                     if simd_length(n) > 0.5 {
                         if turnMode == 1, let o = prevN, simd_dot(n, o) < 0 { n = -n }   // 3D の中では曲がる向きは 1 本だけ：向きをそろえる
                         prevN = n
                         let tw = Self.turnK * (vf / Self.V) * dt * sin(Double(pi) * 1.3 + 1)
-                        l = simd_normalize(l * cos(tw) + n * sin(tw))
+                        l = simd_normalize(cosSin(l, n, tw))
                     }
                     if turnMode == 1 { p = simd_normalize(in3(p)); l = in3(l) }
                     l = simd_normalize(l - p * simd_dot(l, p))
@@ -285,9 +285,10 @@ extension HyperLabRenderer {
             for i in 0..<seg {
                 let t0 = Double(i) / Double(seg) * 2 * .pi, t1 = Double(i + 1) / Double(seg) * 2 * .pi
                 let c0 = SIMD4<Float>(col.x, col.y, col.z, 0)
-                out += [HLVert(p: SIMD4(SIMD3<Float>(p), 1), n: .zero, c: col),
-                        HLVert(p: SIMD4(SIMD3<Float>(p + a * cos(t0) + b * sin(t0)), 1), n: .zero, c: c0),
-                        HLVert(p: SIMD4(SIMD3<Float>(p + a * cos(t1) + b * sin(t1)), 1), n: .zero, c: c0)]
+                let q0: SIMD3<Double> = p + cosSin(a, b, t0), q1: SIMD3<Double> = p + cosSin(a, b, t1)
+                out += [HLVert(p: SIMD4<Float>(SIMD3<Float>(p), 1), n: .zero, c: col),
+                        HLVert(p: SIMD4<Float>(SIMD3<Float>(q0), 1), n: .zero, c: c0),
+                        HLVert(p: SIMD4<Float>(SIMD3<Float>(q1), 1), n: .zero, c: c0)]
             }
         }
         // 星（カメラのまわりの大きな球。足し合わせ）
@@ -342,7 +343,8 @@ extension HyperLabRenderer {
             for h in myHoles where h.1 > 1e-3 {
                 var t1 = simd_cross(h.0, SIMD3(0, 1, 0)); if simd_length(t1) < 0.1 { t1 = simd_cross(h.0, SIMD3(1, 0, 0)) }
                 t1 = simd_normalize(t1); let t2 = simd_cross(h.0, t1)
-                let ring = (0...48).map { i -> SIMD3<Double> in let a = Double(i) / 48 * 2 * .pi; return (h.0 * cos(h.1) + (t1 * cos(a) + t2 * sin(a)) * sin(h.1)) * rad }
+                let ch: Double = cos(h.1), sh: Double = sin(h.1)
+                let ring = (0...48).map { (i: Int) -> SIMD3<Double> in let a: Double = Double(i) / 48 * 2 * .pi; let tc: SIMD3<Double> = cosSin(t1, t2, a); let p: SIMD3<Double> = h.0 * ch + tc * sh; return p * rad }
                 let k = Float(h.2)
                 wires += Self.ribbon(ring, SIMD4(1.0 * k, 0.62 * k, 0.22 * k, 0.9 * k), w: lw * 2.2, eye: eye)
             }
@@ -358,7 +360,8 @@ extension HyperLabRenderer {
             let n = tr.count
             for i in stride(from: 0, to: n - 1, by: 8) {
                 let seg = Array(tr[i...min(n - 1, i + 8)]), mid = seg[seg.count / 2]
-                let dk = Float(max(0, min(1, (simd_length(mid - eye) - 0.08 * W) / (0.25 * W))))   // カメラのすぐそばの跡は消す（画面いっぱいの帯にならない）
+                let dl: Double = simd_length(mid - eye), dk0: Double = (dl - 0.08 * W) / (0.25 * W)
+                let dk = Float(max(0, min(1, dk0)))   // カメラのすぐそばの跡は消す（画面いっぱいの帯にならない）
                 let k = Float(Double(i + 8) / Double(n)) * dk
                 glow += Self.ribbon(seg, SIMD4(1.0 * k, 0.55 * k, 0.18 * k, 1), w: 0.0035 * W * Double(0.4 + 0.6 * k), eye: eye)
             }

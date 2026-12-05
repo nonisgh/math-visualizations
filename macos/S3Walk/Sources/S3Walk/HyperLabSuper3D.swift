@@ -227,7 +227,7 @@ struct HLSuper3DPane: View {
             if simd_length(v) > 0.2 { cv = simd_normalize(v); break }
         }
         func m(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(simd_dot(v, pl.b), simd_dot(v, pl.a), simd_dot(v, cv)) }
-        func off(_ v: SIMD4<Double>) -> Double { simd_length(v - pl.b * simd_dot(v, pl.b) - pl.a * simd_dot(v, pl.a) - cv * simd_dot(v, cv)) }
+        func off(_ v: SIMD4<Double>) -> Double { let db: Double = simd_dot(v, pl.b), da: Double = simd_dot(v, pl.a), dc: Double = simd_dot(v, cv); let o: SIMD4<Double> = v - pl.b * db - pl.a * da - cv * dc; return simd_length(o) }
         let hot = st.chaosOn, stage = HyperLabState.stageR
         // 奥の網目 → ガラス → 中心の光 → 跡 → 手前の網目 → 彗星
         for r in stage { wire(g, pr, sphereCurves(r), Self.shellRGB(r, hot: hot), front: 0, back: r == 1 ? 0.16 : 0.1, width: k) }

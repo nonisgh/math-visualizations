@@ -32,6 +32,7 @@
 		8D4E5F60718293A4B5C6D7E8 = {isa = PBXBuildFile; fileRef = 7C3D4E5F60718293A4B5C6D7; };
 		AF60718293A4B5C6D7E8F90A = {isa = PBXBuildFile; fileRef = 9E5F60718293A4B5C6D7E8F9; };
 		BFDB72069A1E332ED4B716B7 = {isa = PBXBuildFile; fileRef = 88DD73B905E537F22E16FACA; };
+		F8520F477FFD766BF41F5A8A = {isa = PBXBuildFile; fileRef = 81A69E21C5AE4A57C33E4F00; };
 		E066042031B9C0917776C6ED = {isa = PBXBuildFile; fileRef = 07577AFF715B2CC16364C635; };
 		FB90F1FB4587612FD52F7012 = {isa = PBXBuildFile; fileRef = FA50BC922C59F7EE686506B3; };
 		EC0C59D5FA47EAD0820FE556 = {isa = PBXBuildFile; fileRef = 9143FF08E59F1D4CDE8BFC4C; };
@@ -84,6 +85,7 @@
 		7C3D4E5F60718293A4B5C6D7 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabSuper3D.swift"; sourceTree = "<group>"; name = "HyperLabSuper3D.swift"; };
 		9E5F60718293A4B5C6D7E8F9 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/RendererWorld.swift"; sourceTree = "<group>"; name = "RendererWorld.swift"; };
 		88DD73B905E537F22E16FACA = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabPanel.swift"; sourceTree = "<group>"; name = "HyperLabPanel.swift"; };
+		81A69E21C5AE4A57C33E4F00 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabSide.swift"; sourceTree = "<group>"; name = "HyperLabSide.swift"; };
 		07577AFF715B2CC16364C635 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabMapsMotion.swift"; sourceTree = "<group>"; name = "HyperLabMapsMotion.swift"; };
 		FA50BC922C59F7EE686506B3 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabCamera.swift"; sourceTree = "<group>"; name = "HyperLabCamera.swift"; };
 		9143FF08E59F1D4CDE8BFC4C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabSoundLink.swift"; sourceTree = "<group>"; name = "HyperLabSoundLink.swift"; };
@@ -140,6 +142,7 @@
 				7C3D4E5F60718293A4B5C6D7,
 				9E5F60718293A4B5C6D7E8F9,
 				88DD73B905E537F22E16FACA,
+				81A69E21C5AE4A57C33E4F00,
 				07577AFF715B2CC16364C635,
 				FA50BC922C59F7EE686506B3,
 				9143FF08E59F1D4CDE8BFC4C,
@@ -214,6 +217,7 @@
 				8D4E5F60718293A4B5C6D7E8,
 				AF60718293A4B5C6D7E8F90A,
 				BFDB72069A1E332ED4B716B7,
+				F8520F477FFD766BF41F5A8A,
 				E066042031B9C0917776C6ED,
 				FB90F1FB4587612FD52F7012,
 				EC0C59D5FA47EAD0820FE556,

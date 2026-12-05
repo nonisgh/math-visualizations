@@ -34,6 +34,7 @@ struct Main {
         if let i = args.firstIndex(of: "--twpng"), i + 1 < args.count { TessWalkRenderer.png(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--ogpng"), i + 1 < args.count { OrigamiRenderer.png(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--superpng"), i + 1 < args.count { MainActor.assumeIsolated { HLSuperMap.png(args[i + 1]) }; exit(0) }
+        if let i = args.firstIndex(of: "--sidepng"), i + 1 < args.count { MainActor.assumeIsolated { HyperLabView.sidePNG(args[i + 1]) }; exit(0) }
         if args.contains("--exporttest") && args.contains("--arm") { let u = VideoExport.selfTestArm(); print(u.map { "できた：\($0.path)" } ?? "だめでした"); exit(u == nil ? 1 : 0) }
         if args.contains("--exporttest") && args.contains("--route") { let u = VideoExport.selfTestRoute(); print(u.map { "できた：\($0.path)" } ?? "だめでした"); exit(u == nil ? 1 : 0) }
         if args.contains("--exporttest") && args.contains("--ring") { let u = VideoExport.selfTestRing(); print(u.map { "できた：\($0.path)" } ?? "だめでした"); exit(u == nil ? 1 : 0) }
@@ -937,7 +938,28 @@ final class WalkView: MTKView {
         applyScale()
         if logFPS { print(String(format: "fps %.1f / %d  最長 %.1f ms  GPU %.2f ms  %d×%d  細かさ %.2f", r.fps, preferredFramesPerSecond, r.maxGap, r.gpuMs, Int(drawableSize.width), Int(drawableSize.height), r.set.scale)); fflush(stdout) }
         let p = r.cam.w.p, fromN = acos(max(-1, min(1, p.w)))
-        let mode = [r.pathMode != .none ? (r.pathMode == .spiral ? "螺旋" : r.pathMode == .ring ? "回る輪" : r.pathMode == .half ? "半周 180° のターン" : r.pathMode == .cube ? "超立方体の辺めぐり" : r.pathMode == .cell24 ? "二十四胞体の辺めぐり" : r.pathMode == .custom ? "自分の道「" + r.cr.title + "」" : "極めぐり") + (abs(r.pathSpeed - 1) > 0.01 ? String(format: " ×%.1f", r.pathSpeed) : "") : r.roaming ? "縦横無尽" : r.rewinding ? String(format: "巻き戻し ×%.1f", max(0.3, r.rewindSpeed)) : r.walking ? (abs(r.autoSpeed - 1) > 0.01 ? String(format: "歩き続ける ×%.1f", r.autoSpeed) : "歩き続ける") : "", r.set.shell ? (r.set.shellSolid ? "球層（立体）" : "球層") : "", r.set.lite ? "軽い線" : "", r.mirrored ? "鏡の世界" : ""].filter { !$0.isEmpty }.joined(separator: "・")
+        // 今の様子の名前（1 つの長い式だと型の推論が重いので、1 つずつ足す）
+        var modeParts: [String] = []
+        if r.pathMode != .none {
+            var pn: String
+            switch r.pathMode {
+            case .spiral: pn = "螺旋"
+            case .ring: pn = "回る輪"
+            case .half: pn = "半周 180° のターン"
+            case .cube: pn = "超立方体の辺めぐり"
+            case .cell24: pn = "二十四胞体の辺めぐり"
+            case .custom: pn = "自分の道「" + r.cr.title + "」"
+            default: pn = "極めぐり"
+            }
+            if abs(r.pathSpeed - 1) > 0.01 { pn += String(format: " ×%.1f", r.pathSpeed) }
+            modeParts.append(pn)
+        } else if r.roaming { modeParts.append("縦横無尽") }
+        else if r.rewinding { modeParts.append(String(format: "巻き戻し ×%.1f", max(0.3, r.rewindSpeed))) }
+        else if r.walking { modeParts.append(abs(r.autoSpeed - 1) > 0.01 ? String(format: "歩き続ける ×%.1f", r.autoSpeed) : "歩き続ける") }
+        if r.set.shell { modeParts.append(r.set.shellSolid ? "球層（立体）" : "球層") }
+        if r.set.lite { modeParts.append("軽い線") }
+        if r.mirrored { modeParts.append("鏡の世界") }
+        let mode = modeParts.joined(separator: "・")
         let UR = r.set.uniR, big = UR >= 10, opp = big ? String(format: "πR ≈ %.0f", Double.pi * UR) : String(format: "π ≈ %.2f", Double.pi * UR)
         let s = String(format: "%.0f fps（目標 %d、いちばん長い間 %.0f ms）　GPU %.1f ms/コマ　%d×%d（細かさ %.0f%%%@）\nアナ極から %@（%@ で反対側）　進んだ距離 %@（%.2f 周）\n方位 %.0f°　仰角 %.0f°　見回し %.0f° / %.0f°　%@",
                        r.fps, preferredFramesPerSecond, r.maxGap, r.gpuMs, Int(drawableSize.width), Int(drawableSize.height), r.set.scale * 100, (r.set.autoQ ? "・自動" : "") + (r.idle ? "・止まっているので描き直さない" : ""),

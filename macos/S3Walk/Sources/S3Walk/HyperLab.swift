@@ -17,8 +17,9 @@ struct HyperLabView: View {
         VStack(spacing: 0) {
             if st.mainBarOn && !st.panelHidden, let bar = HyperLabState.mainBar { bar(st) }   // パネルを隠す時は、上のメインメニューも隠す
             // 並び：3 つの時は［左上・左下・右］、さんぽの景色を出さない時は［左・右］（order の順。⟳ で回す）
-            let items = st.order.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil)) && ($0 != 0 || st.show3D || st.paneBoth) }
+            let items = st.order.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
             // 仕切りはドラッグで動かせる（位置は保存。ダブルクリックで半分に）。景色の画面を小さくすると、描く画素もそのぶん減って軽くなる
+            HStack(spacing: 0) {
             HLSplitK(a: st.splitA) { sk in GeometryReader { g in
                 let W = max(1, g.size.width), H = max(1, g.size.height), bar: CGFloat = 5
                 let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk))))
@@ -26,7 +27,7 @@ struct HyperLabView: View {
                     if st.superMap3D {                                     // スーパーマップ 3D：左の列に 3D の断面マップと 3D の S³ の地図、右に 4D の超球
                         VStack(spacing: 0) {
                             HLSuper3DPane(st: st, kind: 0).frame(height: th)
-                            HLSplitBar(vertical: false, onDrag: { y in st.splitY = min(0.9, max(0.1, Double(y / H))) }, onReset: { st.splitY = 0.5 })
+                            HLSplitBar(vertical: false, onDrag: { y in st.setSplitY(min(0.9, max(0.1, Double(y / H)))) }, onReset: { st.setSplitY(0.5) })
                             HLSuper3DPane(st: st, kind: 1)
                         }.frame(width: lw)
                         HLSplitBar(vertical: true, onDrag: { x in st.splitX = min(0.9, max(0.1, Double(x / W))) }, onReset: { st.splitX = 0.5 })
@@ -36,7 +37,7 @@ struct HyperLabView: View {
                     else if items.count == 3 {
                         VStack(spacing: 0) {
                             fadeSlot(items[0]).frame(height: th)
-                            HLSplitBar(vertical: false, onDrag: { y in st.splitY = min(0.9, max(0.1, Double(y / H))) }, onReset: { st.splitY = 0.5 })
+                            HLSplitBar(vertical: false, onDrag: { y in st.setSplitY(min(0.9, max(0.1, Double(y / H)))) }, onReset: { st.setSplitY(0.5) })
                             fadeSlot(items[1])
                         }.overlay(paneShade).frame(width: lw)
                     } else { fadeSlot(items[0]).overlay(paneShade).frame(width: lw) }
@@ -49,6 +50,17 @@ struct HyperLabView: View {
             } }
             .coordinateSpace(name: "hlsplit")
             .background(Color(red: 0.12, green: 0.16, blue: 0.23))
+            // 新しい並びのシースルー：右のパネルと下の帯を、景色の上に透かして重ねる（ほかの浮かぶものはこの上）
+            .overlay {
+                if st.sideUI && ((!st.panelHidden && st.sideSee) || (st.barSee && barShown)) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) { Spacer(minLength: 0); if !st.panelHidden && st.sideSee { sidePanel } }
+                        if st.barSee && barShown { basicBar }
+                    }.transition(.opacity)
+                }
+            }
+            // 取り外したタブ（景色の上に浮かぶパネル。見出しをドラッグで動かす）
+            .overlay { if st.sideUI { HLFloatLayer(view: self, st: st) } }
             // スーパーマップ（左下に浮かぶ。オプション）
             .overlay(alignment: .bottomLeading) {
                 if st.superMap && !st.superMap3D { HLSuperMap(st: st, scale: CGFloat(st.uiScale) * 0.9) { st.superMap = false }.padding(10) }
@@ -66,7 +78,7 @@ struct HyperLabView: View {
             // さんぽメニュー（右上の少し下に浮かぶ。✕ で隠す。パネルの「さんぽメニュー」でまた出す）
             .overlay(alignment: .topTrailing) {
                 // 閉じている時は、右上に小さな「さんぽ」ボタンだけ（押すとまた出る）
-                if !st.walkMenu, HyperLabState.walkRendererGet?() != nil {
+                if !st.sideUI, !st.walkMenu, HyperLabState.walkRendererGet?() != nil {
                     Button { withAnimation(.easeInOut(duration: 0.15)) { st.walkMenu = true } } label: {
                         Label("さんぽ", systemImage: "figure.walk").font(.caption).padding(.horizontal, 9).padding(.vertical, 5)
                             .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.8), in: Capsule())
@@ -74,16 +86,20 @@ struct HyperLabView: View {
                     }.buttonStyle(.plain).foregroundStyle(Color(red: 0.55, green: 0.8, blue: 1.0)).padding(.top, 74).padding(.trailing, 12)
                     .help("さんぽメニューを出す")
                 }
-                if st.walkMenu, let r = HyperLabState.walkRendererGet?() {
+                if !st.sideUI, st.walkMenu, let r = HyperLabState.walkRendererGet?() {
                     VStack(alignment: .trailing, spacing: 8) {
                         HLWalkMenu(r: r, close: { withAnimation(.easeInOut(duration: 0.15)) { st.walkMenu = false } }, openPanels: { st.walkPanelOn.toggle() }, panelsOn: st.walkPanelOn, toggleBar: { st.mainBarOn.toggle(); st.bump() }, barOn: st.mainBarOn)
                         if st.walkPanelOn, HyperLabState.walkPanel != nil { HLWalkPanels(st: st) }
                     }.padding(.top, 74).padding(.trailing, 12)
                 }
             }
+            // 超球の設定（あまり触らないもの）：パネルの「設定」で出す浮かぶ窓。左下に（パネルを隠す時は一緒に隠す）
+            .overlay(alignment: .bottomLeading) {
+                if st.setOn && !st.panelHidden && !st.sideUI { settingsPopup.padding(12).transition(.opacity) }
+            }
             // パネルを隠している時：右下に小さな「パネル」ボタンだけ
             .overlay(alignment: .bottomTrailing) {
-                if st.panelHidden {
+                if st.panelHidden && !(st.sideUI && barShown) {
                     Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden = false } } label: {
                         Label("パネル", systemImage: "slider.horizontal.3").font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
                             .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.75), in: Capsule())
@@ -92,7 +108,14 @@ struct HyperLabView: View {
                     .help("パネルを出す（⌘⌥P）")
                 }
             }
-            if !st.panelHidden { HLScaled(s: CGFloat(st.uiScale), maxH: full.size.height * 0.42) { controls }.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            // 新しい並び：右に縦のパネル（超球の画面の右に）
+            if st.sideUI && !st.panelHidden && !st.sideSee { sidePanel.transition(.move(edge: .trailing).combined(with: .opacity)) }
+            }
+            if st.sideUI {
+                if barShown && !st.barSee { basicBar.transition(.move(edge: .bottom).combined(with: .opacity)) }   // ふつうは景色の下に並べる（重ねない）
+            } else if !st.panelHidden {
+                HLScaled(s: CGFloat(st.uiScale), maxH: full.size.height * 0.42) { controls }.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         }
         // ⌘⌥P：パネルを隠す・出す（見えないボタンでキーだけ受ける）
@@ -102,6 +125,7 @@ struct HyperLabView: View {
         .background(Button("") { st.zoomUI(1) }.keyboardShortcut("+", modifiers: .command).opacity(0).allowsHitTesting(false))
         .background(Button("") { st.zoomUI(-1) }.keyboardShortcut("-", modifiers: .command).opacity(0).allowsHitTesting(false))
         .background(Button("") { st.zoomUI(0) }.keyboardShortcut("0", modifiers: .command).opacity(0).allowsHitTesting(false))
+        .modifier(HLHooks(st: st))                                    // キー・窓を閉じた時など（どちらの並びでも）
         .background(Color(red: 3 / 255, green: 7 / 255, blue: 18 / 255))
         .preferredColorScheme(.dark)
     }
@@ -184,6 +208,11 @@ struct HyperLabView: View {
         .help("ダイブしていない間に出す画面。景色：さんぽの景色。ダイブ：景色の場所にダイブ画面。両方：上にダイブ画面、下にさんぽの景色（⇅ で上下を入れかえる。3D の球はその間消える。超球の窓のレイアウトの動画にも入る）")
         .frame(maxWidth: .infinity, alignment: .topTrailing).padding(8)
     }
+    /// シースルーの時、右のパネルと下の帯にかくれないように、右の画面の札（周回・座標・角度・メーター）をよける幅
+    var seeTrail: CGFloat { st.sideUI && st.sideSee && !st.panelHidden ? 340 * CGFloat(st.uiScale) : 0 }
+    var seeBottom: CGFloat { st.sideUI && st.barSee && barShown ? 38 * CGFloat(st.uiScale) : 0 }
+    /// 下の帯を出すか：「いつも出す」なら右のパネルを隠しても残る
+    var barShown: Bool { st.barAlways || !st.panelHidden }
     func pane(_ side: HyperLabRenderer.Side, _ tag: String, overview: Bool = false, motion: Bool = false, wipe: Bool = false, wipeMain: Bool = false, wipeFirst: Bool = false) -> some View {
         ZStack(alignment: .topLeading) {
             HyperPane(side: side, st: st, overview: overview, motion: motion, wipe: wipe, wipeMain: wipeMain, wipeFirst: wipeFirst)
@@ -231,7 +260,7 @@ struct HyperLabView: View {
                             case 2: st.zw = HyperLabState.norm(st.zw + dw); st.roll = HyperLabState.norm(st.roll + dh)       // z・x・w：左右 Z-W、上下 X-W
                             default: st.pitch = HyperLabState.norm(st.pitch + dh); st.roll = HyperLabState.norm(st.roll + dw) // x・y・w：いつもと同じ
                             }
-                        } else if shift { st.zw = HyperLabState.norm(st.zw + Double(d.width) * 0.012); if st.lzw == 4 { if st.zwMorph == 0 { if st.zwEyeNow() < 0.02 { st.zwCapturePhi() }; st.zwAxis = 1 }; st.zwEyeOn = true } }   // 投影（回転）：回し始めに右の z の向きをおぼえる
+                        } else if shift { st.zw = HyperLabState.norm(st.zw + Double(d.width) * 0.012); if st.lzw == 4 && !st.wSwapNow() { if st.zwMorph == 0 { if st.zwEyeNow() < 0.02 { st.zwCapturePhi() }; st.zwAxis = 1 }; st.zwEyeOn = true } }   // 投影（回転）：回し始めに右の z の向きをおぼえる
                         else if st.lzw == 4 && st.zwMorph == 1 {        // y が z に化けている：上下ドラッグ ＝ Z-W（前後の傾きと同じ向きに回る）
                             st.zw = HyperLabState.norm(st.zw + Double(d.height) * 0.012); st.roll = HyperLabState.norm(st.roll + Double(d.width) * 0.012)
                         } else if st.lzw == 4 && st.zwMorph == 2 {      // x が z に化けている：左右ドラッグ ＝ Z-W（左右の傾きと同じ向きに回る）
@@ -258,26 +287,34 @@ struct HyperLabView: View {
                     st.bump()
                 }.onEnded { _ in last = .zero; st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
-                    guard side == .left && !overview && (st.p3 || st.lzw == 4 || st.lzw == 5) && st.axes else { return }   // 投影（回転）：x・y の札をクリックすると、その軸が z に化ける
+                    guard side == .left && !overview && [0, 1, 2, 3, 4, 5, 8].contains(st.lzw) && st.axes else { return }   // 投影（回転）：x・y の札をクリックすると、その軸が z に化ける
                     let sz = HyperLabState.leftViewSize; guard sz.width > 1 && sz.height > 1 else { return }
                     var best = -1, bd: CGFloat = 46
                     for (k, p) in HyperLabState.leftAxisHit { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
                     guard best >= 0 else { return }
                     if st.lzw == 5 { return }                          // 4D 変身：札のクリックは使わない
-                    if st.p3 { if best <= 2 { st.setHide3(best); st.bump() }; return }   // 投影（新）：クリックした軸へつぶれを移す   // 4 軸（斜め）：クリックした軸を斜めに
+                    if st.p3 {                                        // 投影（新）・輪郭：クリックした軸へつぶれを移す
+                        if st.hide3 == 2 && best >= 2 { st.toggleWHide(); return }   // z を捨てている時の z(w)／z の札：左の球だけ Z-W を 90° 入れかえ（ぺったんこ）
+                        if best <= 2 { if st.wHide { st.toggleWHide() }; st.setHide3(best); st.bump() }
+                        return
+                    }
+                    if best == 2 { st.toggleWHide(); return }         // 縦の z(w)／z の札：左の球だけ Z-W を 90° 入れかえ
+                    guard st.lzw == 4 && !st.wSwapNow() else { return }   // x・y の札で z に化けさせるのは投影（回転）だけ（アナロジーを捨てるモードでは縦がもう z）
                     let m = best == 1 ? 1 : 2
                     st.zwMorph = st.zwMorph == m ? 0 : m; st.bump()
                 })
                 .onContinuousHover { ph in                            // ナイフモード：押さずに指している所に刃の線を出す
                     if side == .left && !overview {                    // 投影（新）：つぶれを移せる札を指すと、指のカーソルと【 】の札
                         var h = -1
-                        if case .active(let p) = ph, st.p3, st.axes {
+                        let swOK = [0, 1, 2, 4].contains(st.lzw)       // 断面・影・両方・投影（回転）：縦の z(w)／z の札だけ指せる
+                        if case .active(let p) = ph, st.p3 || swOK, st.axes {
                             let sz = HyperLabState.leftViewSize; var bd: CGFloat = 46
-                            for (k, q) in HyperLabState.leftAxisHit where k <= 2 && k != st.hide3 { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
+                            // z を捨てている時は z(w)／z の札も指せる
+                            for (k, q) in HyperLabState.leftAxisHit where swOK ? k == 2 : (st.hide3 == 2 || (k <= 2 && k != st.hide3)) { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
                         }
                         if st.hoverAxis != h { st.hoverAxis = h; st.bump() }
                         #if os(macOS)
-                        if h >= 0 { NSCursor.pointingHand.set() } else if st.p3 { NSCursor.arrow.set() }
+                        if h >= 0 { NSCursor.pointingHand.set() } else if st.p3 || swOK { NSCursor.arrow.set() }
                         #endif
                         return
                     }
@@ -336,11 +373,11 @@ struct HyperLabView: View {
             if side == .right && !overview && !wipe {
                 HLDiveOverlay(live: st.live)                                  // ダイブの最後：さんぽの景色へ溶け込む
                 HLAnglesLabel(live: st.live)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).allowsHitTesting(false)
-                HLLapLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)   // 周回（右上の隅に小さく）
-                HLPassLabel(live: st.live, scale: CGFloat(st.uiScale))
-                HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)   // 走行中の座標（左上）
-                HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)   // 速度メーター（下）
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).padding(.bottom, seeBottom).allowsHitTesting(false)
+                HLLapLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.trailing, seeTrail)   // 周回（右上の隅に小さく）
+                HLPassLabel(live: st.live, scale: CGFloat(st.uiScale)).padding(.trailing, seeTrail)
+                HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.trailing, seeTrail)   // 走行中の座標（左上）
+                HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 速度メーター（下）
             }
         }
     }

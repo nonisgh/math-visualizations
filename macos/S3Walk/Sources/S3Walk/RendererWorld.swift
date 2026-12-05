@@ -40,7 +40,8 @@ extension Renderer {
         let Q0 = nrm(P - N * dot4(P, N))                               // 真下の点
         let F = gs([cam.w.f, V4(1, 0, 0, 0), V4(0, 1, 0, 0)], [N, Q0])
         let Rr = gs([cam.w.r, V4(1, 0, 0, 0), V4(0, 1, 0, 0), V4(0, 0, 1, 0), V4(0, 0, 0, 1)], [N, Q0, F])
-        var w = S3World(N: N, S: nrm(N * 0.8 + F * 0.45 + Rr * 0.3), E: [Q0, F, Rr])
+        let s0: V4 = N * 0.8 + F * 0.45 + Rr * 0.3
+        var w = S3World(N: N, S: nrm(s0), E: [Q0, F, Rr])
         var seed: UInt64 = 0x51_77_0d_a1
         func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) }
         /// 地面の上の点（出発の真下から距離 d・向き az）

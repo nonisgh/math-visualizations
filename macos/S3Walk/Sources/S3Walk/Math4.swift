@@ -6,6 +6,12 @@ typealias V4 = SIMD4<Double>
 
 @inline(__always) func dot4(_ a: V4, _ b: V4) -> Double { simd_dot(a, b) }
 @inline(__always) func nrm(_ a: V4) -> V4 { simd_normalize(a) }
+// a·cos(t) + b·sin(t) と a(1−t) + b·t。型を書いた小さな関数（長い式の中にそのまま書くと、型の推論だけで 1 か所 1 秒ほどかかる）
+@inline(__always) func cosSin(_ a: V4, _ b: V4, _ t: Double) -> V4 { let c: Double = cos(t), s: Double = sin(t); return a * c + b * s }
+@inline(__always) func cosSin(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ t: Double) -> SIMD3<Double> { let c: Double = cos(t), s: Double = sin(t); return a * c + b * s }
+@inline(__always) func cosSin(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { let c: Float = cos(t), s: Float = sin(t); return a * c + b * s }
+@inline(__always) func lerpV(_ a: V4, _ b: V4, _ t: Double) -> V4 { let u: Double = 1 - t; return a * u + b * t }
+@inline(__always) func lerpV(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ t: Double) -> SIMD3<Double> { let u: Double = 1 - t; return a * u + b * t }
 let d2r = Double.pi / 180
 
 /// 歩く人：S³ の点 p と、体の枠（右 r・上 u・前 f）。4 つで 4 次元の正規直交の組

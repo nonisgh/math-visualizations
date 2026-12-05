@@ -195,6 +195,31 @@ enum Verify {
             check(at[0] > 0.85 && at[1] > 0.2 && at[1] < 0.75 && at[2] < 0.25 && abs(at[3]) < 0.03 && at.allSatisfy { $0 > -0.02 },
                   String(format: "ズーム中に回した 1.0 は、離すと 0.5 秒で %.2f（静かに動き出す）・2 秒で %.2f・4 秒で %.2f・8 秒で %.3f（行き過ぎない）", at[0], at[1], at[2], at[3]))
         }
+        do {                                                             // z(w) の札（アナロジーを捨てるモード）：右の超球だけ Z-W −90°（アナ極が z の＋ へ）。左の形はそのまま。戻すと元どおり
+            let st = HyperLabState(); st.lzw = 8
+            if let r = HyperLabRenderer(side: .left, state: st, view: nil), let rr = HyperLabRenderer(side: .right, state: st, view: nil) {
+                func spread() -> Double { r.buildLeftForBench(); return r.rings.map { Double(simd_length(SIMD3<Float>($0.b.x, $0.b.y, $0.b.z))) }.max() ?? 0 }
+                func ana() -> SIMD4<Double> { st.zwOut = st.zwRightAdd(); defer { st.zwOut = 0 }; return rr.xf(SIMD4(0, 0, 0, 1)) }
+                let s0 = spread(), n0 = r.rings.count
+                st.toggleWHide(); let mid = st.zwSwapK(); st.wHideT0 -= 1
+                let k1 = st.zwSwapK(), a1 = ana(), s1 = spread(), zwKept = st.zw, named = st.wSwapNow()
+                st.lzw = 1; let k1b = st.zwSwapK(); st.lzw = 6; let k6 = st.zwSwapK(); st.lzw = 8
+                // 左を ＋90° か −90° に潰してから、どの向きにぐりぐり回しても、右のアナ極は真ん中（w ＝ ±1）のまま。rot4 と xf も同じ
+                var drift = 0.0
+                for zq in [Double.pi / 2, -Double.pi / 2] { for (y, p, r) in [(0.0, 0.0, 0.0), (0.7, -0.4, 1.1), (-1.3, 0.9, -0.5), (2.2, 1.4, 0.3)] {
+                    st.zw = zq; st.yaw = y; st.pitch = p; st.roll = r
+                    let a = ana(); st.zwOut = st.zwRightAdd(); let b = st.rot4(SIMD4(0, 0, 0, 1)); st.zwOut = 0
+                    drift = max(drift, hypot(hypot(a.x, a.y), a.z), simd_distance(a, b), abs(abs(a.w) - 1))
+                } }
+                st.zw = 0; st.yaw = 0; st.pitch = 0; st.roll = 0
+                // 入れかえ中は右の 4D の遠近を弱めて影へ（目の距離 camW が遠くへ。アナ側とカタ側の殻が同じ大きさに）。押す前・左はそのまま
+                rr.diveSetup(); let cwOn = rr.effCamW; let cwLeft = r.camWBase()
+                st.toggleWHide(); st.wHideT0 -= 1; let back = st.zwSwapK(), a0 = ana()
+                rr.diveSetup(); let cwOff = rr.effCamW
+                check(n0 > 3 && mid < 0.01 && abs(k1 - 1) < 1e-9 && simd_distance(a1, SIMD4(0, 0, 1, 0)) < 1e-9 && abs(s1 - s0) < 1e-12 && zwKept == 0 && named && abs(k1b - 1) < 1e-9 && k6 == 0 && back == 0 && simd_distance(a0, SIMD4(0, 0, 0, 1)) < 1e-9 && drift < 1e-9 && cwOn > 1000 && abs(cwOff - st.camW) < 1e-9 && abs(cwLeft - st.camW) < 1e-9,
+                      String(format: "z(w) の札（アナロジーを捨てる）：右だけ Z-W −90°（押した瞬間 %.3f → 0.6 秒で 1）・アナ極が (%.0f, %.0f, %.0f, %.0f)＝z の＋ へ・左の輪 %d 本の形はそのまま（ずれ %.1e）・保存する Z-W は %.1f のまま・影でも・両方（新）はしない・潰してどう回してもアナ極は真ん中（ずれ %.1e）・右の遠近は弱めて影へ（目の距離 %.1f → %.0f）・戻すと元どおり", mid, a1.x, a1.y, a1.z, a1.w, n0, abs(s1 - s0), zwKept, drift, cwOff, cwOn))
+            }
+        }
         do {                                                             // オートカメラのダイナミック：きついカーブで真上近くへ展開し、まっすぐに戻るとゆっくり戻る
             let st = HyperLabState(); st.autoCam = true; st.diveThird = true; st.diveT = 1; st.diveManual = true
             if let r = HyperLabRenderer(side: .right, state: st, view: nil) {
@@ -257,7 +282,7 @@ enum Verify {
         for _ in 0..<50 {
             let w0 = randomWalker(&g); var w = w0
             let a = Double.random(in: 0...1, using: &g), b = Double.random(in: 0...1, using: &g), c = Double.random(in: 0...1, using: &g)
-            let d = nrm(w0.r * (a - 0.5) + w0.u * (b - 0.5) + w0.f * (c - 0.5))
+            let d0: V4 = w0.r * (a - 0.5) + w0.u * (b - 0.5) + w0.f * (c - 0.5); let d = nrm(d0)
             let n = 1000
             for k in 1...n {
                 moveAlong(&w, w.f * dot4(d, w0.f) + w.r * dot4(d, w0.r) + w.u * dot4(d, w0.u), 2 * Double.pi / Double(n))
@@ -346,7 +371,7 @@ enum Verify {
             do {   // 渦の歌：流体の渦で音色が変わり、速いほど大きく、割れない
                 let ar = AirSim(); var r0: [Float] = [], r1: [Float] = []
                 for i in 0..<420 { ar.tick(speed: 0.7, cross: 0); if i == 360 { r0 = ar.ring() }; if i == 419 { r1 = ar.ring() } }
-                let moved = zip(r0, r1).map { abs($0 - $1) }.reduce(0, +) / 64
+                let moved: Float = zip(r0, r1).map { (a: Float, b: Float) -> Float in abs(a - b) }.reduce(0, +) / 64
                 let snd = HyperSound.shared; snd.setScan(r1); snd.tune(height: 0, place: 0, bass: 1, song: 1, wind: 0)
                 let a = snd.renderTest(seconds: 1, speed: 0.4, zoom: 1), b = snd.renderTest(seconds: 1, speed: 0.8, zoom: 1, wav: ProcessInfo.processInfo.environment["S3_SONG_WAV"])
                 snd.tune(height: 0, place: 0, bass: 1, rush: 1, song: 1, wind: 0.5); let c = snd.renderTest(seconds: 1, speed: 0.8, zoom: 1); snd.tune(height: 0, place: 0, bass: 1)
@@ -706,6 +731,27 @@ enum Verify {
             }
             check(okR, String(format: "ランダムな点：長さ 1・一様（平均 最大 %.3f、2 乗の平均 %.3f〜%.3f）、8 点を素通りで巡回すると全部の点を通る（いちばん遠い点まで %.3f）", mMax, sMin, sMax, far))
         }
+        // 飛び回る道：その場で点を選んで終わりなく歩く。同じ乱数なら同じ道（予定の道と本当の道がそろう）・なめらか（折れない）・遠くまで行く・目印は 6 つまで
+        do {
+            r.set = .plain; r.journey = Journey(); r.resetNorth(); r.startRoam(seed: 12345)
+            let s0 = (r.cam, r.journey, r.cr)
+            var ps: [V4] = [r.cam.w.p]
+            for _ in 0..<3000 where r.pathMode == .custom { r.crStep(0.01); ps.append(r.cam.w.p) }
+            let A = r.cam.w.p, still = r.pathMode == .custom && r.cr.roam, nMarks = r.journey.routePts.count
+            (r.cam, r.journey, r.cr) = s0
+            for _ in 0..<3000 where r.pathMode == .custom { r.crStep(0.01) }
+            let same = simd_distance(A, r.cam.w.p)
+            var maxStep = 0.0, maxBend = 0.0, far = 0.0, maxNorm = 0.0
+            for k in 1..<ps.count {
+                maxStep = max(maxStep, acos(max(-1, min(1, dot4(ps[k - 1], ps[k])))))
+                far = max(far, acos(max(-1, min(1, dot4(ps[0], ps[k])))))
+                maxNorm = max(maxNorm, abs(simd_length(ps[k]) - 1))
+                if k >= 2 { let d1 = ps[k - 1] - ps[k - 2], d2 = ps[k] - ps[k - 1]; if simd_length(d1) > 1e-9 && simd_length(d2) > 1e-9 { maxBend = max(maxBend, acos(max(-1, min(1, dot4(simd_normalize(d1), simd_normalize(d2)))))) } }
+            }
+            r.pathMode = .none; r.cr = CRWalk(); r.set = .plain; r.journey = Journey()
+            check(still && same < 1e-9 && maxStep < 0.0125 && maxBend < 0.15 && far > 1.5 && maxNorm < 1e-6 && nMarks <= 6 && nMarks >= 2,
+                  String(format: "飛び回る道：30 歩いても続く・同じ乱数で同じ道（ずれ %.1e）・1 歩 %.4f まで・折れ %.3f まで・最も遠く %.2f・目印 %d", same, maxStep, maxBend, far, nMarks))
+        }
         // 自分の道：1 点は行って止まる、2 点は往復、3 点以上は巡回（どの点のそばも通る・ほかの極には寄らない）
         do {
             func route(_ ks: [Int]) -> CustomRoute { CustomRoute(name: "確かめ", pts: ks.map { RoutePoint(p: RouteStore.poles[$0].1, name: RouteStore.poles[$0].0) }) }
@@ -887,7 +933,7 @@ enum Verify {
         do {
             r.set.gridTilt = 40; r.set.gridAz = 30; r.gridSpinAng = 0.5
             let web: [[Double]] = [[0.3424877429258024, -0.7568488703636205, 0.5566703992264194], [0.7513283181113952, 0.5763781576467558, 0.32139380484326957], [-0.564099197260102, 0.3081687959820773, 0.766044443118978]]
-            let M = r.gridM(), dev = (0..<3).flatMap { i in (0..<3).map { j in abs(M[i][j] - web[i][j]) } }.max()!
+            let M = r.gridM(), dev = (0..<3).flatMap { (i: Int) -> [Double] in (0..<3).map { (j: Int) -> Double in abs(M[i][j] - web[i][j]) } }.max()!
             r.set = .plain; r.gridSpinAng = 0
             check(dev < 1e-12, String(format: "網目の傾き・自転：ウェブ版の gridM と同じ（ずれ %.1e）", dev))
         }
@@ -1760,6 +1806,24 @@ enum Verify {
         // 大きさを変えて測る時：S3_BENCH="幅,高さ"（画素）
         let bsz = (ProcessInfo.processInfo.environment["S3_BENCH"] ?? "").split(separator: ",").compactMap { Int($0) }
         let bw = bsz.count == 2 ? bsz[0] : 1600, bh = bsz.count == 2 ? bsz[1] : 2000
+        // ダイブの重さを見せ方（緯度・経度・全部…）で比べる時：S3_DIVEBENCH=1（ヘビーも：S3_DIVEBENCH=heavy）
+        if let db = ProcessInfo.processInfo.environment["S3_DIVEBENCH"] {
+            HyperLabRenderer.benchSkip = ProcessInfo.processInfo.environment["S3_SKIP"] ?? ""
+            for (name, cm, dt, third) in [("緯度", 0, 0.65, false), ("経度", 1, 0.65, false), ("両方", 2, 0.65, false), ("全部", 4, 0.65, false),
+                                          ("緯度・三人称", 0, 1.0, true), ("全部・三人称", 4, 1.0, true), ("緯度・寄り切る", 0, 1.0, false), ("全部・寄り切る", 4, 1.0, false)] as [(String, Int, Double, Bool)] {
+                let st = HyperLabState(); st.coordModel = cm; st.spaceMode = 1; st.heavy = db == "heavy"
+                guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { continue }
+                var c = Camera(); c.az = 50; var tr: [SIMD4<Double>] = []
+                for _ in 0..<120 { let L = c.lookFrame().L; c.w.p = nrm(c.w.p + L * 0.01); orthoFrame(&c.w); tr.append(c.w.p) }
+                let F = c.viewFrame()
+                r.walkOverride = { .init(trail: tr, pos: c.w.p, head: c.lookFrame().L, space: true, fwd: c.w.f, vR: F.R, vU: F.U, vL: F.L, fov: 70) }
+                if third { st.diveThird = true; st.diveT = 1; st.diveManual = true; st.tickDive(0) } else { st.diveT = dt }
+                st.bump()
+                let (g, cp) = r.bench(bw, bh)
+                print(String(format: "ダイブ %@：GPU %.2f ms・CPU %.2f ms / コマ", name, g, cp))
+            }
+            return
+        }
         for (name, setup) in [("ふつう", { (s: HyperLabState) in }), ("光沢 0・座標軸なし・跡なし", { (s: HyperLabState) in s.gloss = 0; s.axes = false; s.walk = false; s.marksOn = false }), ("宇宙", { (s: HyperLabState) in s.spaceMode = 1 }), ("詰める・内側 4 層", { (s: HyperLabState) in s.fillOn = true; s.fillA = 0; s.fillLayers = 4 }), ("詰める・内側 11 層", { (s: HyperLabState) in s.fillOn = true; s.fillA = 0; s.fillLayers = 11 })] as [(String, (HyperLabState) -> Void)] {
             for side in [HyperLabRenderer.Side.left, .right] {
                 let st = HyperLabState(); setup(st)
@@ -2001,8 +2065,10 @@ enum Verify {
     /// 超球（Metal 版の試作）の絵：光沢なし・あり、左（リングの球）と右（球殻の超球）
     static func hyperPNG(_ dir: String) {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        for (name, gloss, glare, mode) in [("ポリゴン・傾き", 1.0, true, 0), ("拡張A", 1.0, true, 0), ("拡張C", 1.0, true, 0), ("拡張C・ほかを消す", 1.0, true, 0), ("ポリゴン・正面", 1.0, true, 0), ("ポリゴン・上から", 1.0, true, 0), ("ポリゴン・4D回転", 1.0, true, 0), ("ナイフ", 1.0, true, 0), ("R0.6の世界・歩いた跡", 1.0, true, 0), ("このRだけ0.4", 1.0, true, 0), ("ダイブ0.50・R0.4", 1.0, true, 0), ("ダイブ1.00・R0.4・三人称", 1.0, true, 0), ("ダイブ0.45・くるくる", 1.0, true, 0), ("ダイブ1.00・くるくる・三人称", 1.0, true, 0), ("ドリル途中・歩いた跡", 1.0, true, 0), ("ダイブ0.45・ドリル途中", 1.0, true, 0), ("内核・R0.3の世界・歩いた跡", 1.0, true, 0), ("内核・ドリル途中・歩いた跡", 1.0, true, 0), ("北極からドリル", 1.0, true, 0), ("北極からドリル・ダイブ0.45", 1.0, true, 0), ("トンネル・すれすれ", 1.0, true, 0), ("トンネル・すき間", 1.0, true, 0), ("トンネル・すき間の奥", 1.0, true, 0), ("トンネル・炉", 1.0, true, 0), ("トンネル・脱出", 1.0, true, 0), ("トンネル・脱出のあと", 1.0, true, 0), ("トンネル・ドリル", 1.0, true, 0), ("ランをダイブで・すき間", 1.0, true, 0), ("ランをダイブで・すき間の奥", 1.0, true, 0), ("ランをダイブで・炉", 1.0, true, 0), ("ランをダイブで・脱出", 1.0, true, 0), ("詰める・内側4層", 1.0, true, 0), ("詰める・内側11層", 1.0, true, 0), ("詰める20枚・自動", 1.0, true, 0), ("視点X", 1.0, true, 0), ("視点Z", 1.0, true, 0), ("2重回転A", 1.0, true, 0), ("2重回転B", 1.0, true, 0), ("光沢なし", 0.0, false, 0), ("光沢", 1.0, false, 0), ("光沢とグレア", 1.0, true, 0), ("光沢とグレア・半透明", 1.0, true, 2),
-                                           ("経度面・ハイブリッド", 1.0, true, 0), ("経度面・ワイヤー", 1.0, true, 1), ("経度面・半透明", 1.0, true, 2), ("経度面・4D回転", 1.0, true, 0), ("経度面・両方", 1.0, true, 0), ("経度面・120胞体", 1.0, true, 0), ("ダイブ0.50・120胞体", 1.0, true, 0), ("ダイブ1.00・120胞体・三人称", 1.0, true, 0), ("経度面・120胞体・ワイヤー", 1.0, true, 1), ("経度面・120胞体・半透明", 1.0, true, 2), ("経度面・120胞体・宇宙", 1.0, true, 0), ("経度面・120胞体・高さの色", 1.0, true, 0), ("経度面・120胞体・輪・ワイヤー", 1.0, true, 1), ("経度面・4方向", 1.0, true, 0), ("経度面・軸の色", 1.0, true, 0), ("経度面・円錐", 1.0, true, 0), ("経度面・全部", 1.0, true, 0), ("正面・光沢なし", 0.0, false, 0), ("正面・光沢とグレア", 1.0, true, 0), ("光沢とグレア・歩いた跡", 1.0, true, 0), ("彗星・歩いた跡", 1.0, true, 0), ("巨大彗星・歩いた跡", 1.0, true, 0), ("大彗星・歩いた跡", 1.0, true, 0), ("予定の道・歩いた跡", 1.0, true, 0), ("線の彗星・歩いた跡", 1.0, true, 0), ("極・前の丸・歩いた跡", 1.0, true, 0), ("跡・白い光・歩いた跡", 1.0, true, 0), ("極・英語・歩いた跡", 1.0, true, 0), ("同じ道・前方を消す", 1.0, true, 0), ("極・通った札・歩いた跡", 1.0, true, 0), ("光る瞬間", 1.0, true, 0), ("光る瞬間・軸の色", 1.0, true, 0), ("同じ道・消さない", 1.0, true, 0), ("跡・軸の色・宇宙・歩いた跡", 1.0, true, 0), ("極・光・宇宙・歩いた跡", 1.0, true, 0), ("4D遠近・かすみ", 1.0, true, 0), ("4D遠近・ぼかし・ワイヤー", 0.0, false, 1), ("4D遠近・両方", 1.0, true, 0), ("4D遠近・両方・宇宙", 1.0, true, 0), ("彗星・宇宙・歩いた跡", 1.0, true, 0), ("さんぽ印・歩いた跡", 1.0, true, 0), ("ZW影", 1.0, true, 0), ("ZW両方", 1.0, true, 0), ("ZW奥行き", 1.0, true, 0), ("ZW奥行き90", 1.0, true, 0), ("ZW奥行き150", 1.0, true, 0), ("投影新・yを捨てる", 1.0, true, 0), ("投影新・zを捨てる", 1.0, true, 0), ("輪郭・40", 1.0, true, 0), ("輪郭・90", 1.0, true, 0), ("輪郭・0・斜め", 1.0, true, 0), ("輪郭・0・斜め・のばさない", 1.0, true, 0), ("軸入れかえ・xy", 1.0, true, 0), ("軸入れかえ・yz", 1.0, true, 0), ("軸入れかえ・ZW残り", 1.0, true, 0), ("軸入れかえ・途中", 1.0, true, 0), ("ZW奥行き・回す間", 1.0, true, 0), ("ZW回転", 1.0, true, 0), ("ZW回転90", 1.0, true, 0), ("ZW回転・途中", 1.0, true, 0), ("ZW回転・戻り", 1.0, true, 0), ("4軸", 1.0, true, 0), ("4軸・0度", 1.0, true, 0), ("4軸・w斜め", 1.0, true, 0), ("沈む輪", 1.0, true, 0), ("沈む輪・回す間", 1.0, true, 0), ("沈む輪・つぶれた", 1.0, true, 0), ("沈む輪・回す間・初期", 1.0, true, 0), ("4軸・ふだん", 1.0, true, 0), ("4D変身・ふだん", 1.0, true, 0), ("4D変身・変身中", 1.0, true, 0), ("4D変身・戻った", 1.0, true, 0), ("4軸・遠近なし", 1.0, true, 0), ("4軸・短い", 1.0, true, 0), ("沈む輪・パンケーキ", 1.0, true, 0), ("沈む輪・遠近", 1.0, true, 0), ("沈む輪90", 1.0, true, 0), ("4軸・まっすぐ", 1.0, true, 0), ("4軸・まっすぐ0度", 1.0, true, 0), ("ZW回転・つぶす途中", 1.0, true, 0), ("ZW回転・つぶれた", 1.0, true, 0), ("ZW回転・x化け", 1.0, true, 0), ("ZW回転150・右z・回す間", 1.0, true, 0), ("ZW回転150・右z・つぶす途中", 1.0, true, 0), ("ZW回転150・右z・つぶれた", 1.0, true, 0), ("超球輪郭150・つぶす途中", 1.0, true, 0), ("超球輪郭150・つぶれた", 1.0, true, 0), ("超球輪郭60・つぶれた", 1.0, true, 0), ("超球輪郭60・斜め", 1.0, true, 0), ("超球輪郭90・つぶれた", 1.0, true, 0), ("投影新・回した・歩いた跡", 1.0, true, 0), ("投影新・yを捨てる・歩いた跡", 1.0, true, 0), ("投影新・傾けた・歩いた跡", 1.0, true, 0), ("輪郭40・歩いた跡", 1.0, true, 0), ("輪郭こま・0・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・回る・歩いた跡", 1.0, true, 0), ("正円・輪郭40", 1.0, true, 0), ("正円・輪郭0", 1.0, true, 0), ("正円・輪郭傾けた", 1.0, true, 0), ("投影新・回さない・歩いた跡", 1.0, true, 0), ("超球輪郭60・歩いた跡", 1.0, true, 0), ("ZW回転60・つぶす・歩いた跡", 1.0, true, 0), ("ZW回転60・回す間・歩いた跡", 1.0, true, 0), ("ZW回転・y化け", 1.0, true, 0), ("断面カット・画面", 1.0, true, 0), ("断面カット・物体", 1.0, true, 0), ("ポリゴンカット", 1.0, true, 0), ("座標軸・プラスのみ", 1.0, true, 0), ("座標軸・立体", 1.0, true, 0), ("宇宙", 1.0, true, 0), ("宇宙・正面", 1.0, true, 0), ("宇宙・半透明・星の遠近", 1.0, true, 2), ("平面・手前", 1.0, true, 0), ("平面・x", 1.0, true, 0), ("4D切断", 1.0, true, 0), ("4D切断・宇宙", 1.0, true, 0), ("4D切断x・正面", 1.0, true, 0), ("4D切断x", 1.0, true, 0), ("ワイヤー", 0.0, false, 1), ("ワイヤー・宇宙", 1.0, true, 1), ("ハイブリッド・宇宙", 1.0, true, 0), ("ダイブ0.2", 1.0, true, 0), ("ダイブ0.45", 1.0, true, 0), ("ダイブ0.60", 1.0, true, 0), ("ダイブ0.70", 1.0, true, 0), ("ダイブ0.75", 1.0, true, 0), ("ダイブ0.50・三人称", 1.0, true, 0), ("ダイブ0.65・三人称", 1.0, true, 0), ("ダイブ0.80・三人称", 1.0, true, 0), ("ダイブ0.65", 1.0, true, 0), ("ダイブ0.8", 1.0, true, 0), ("ダイブ0.9", 1.0, true, 0), ("ダイブ0.65・軸なし", 1.0, true, 0), ("ダイブ1.00・三人称", 1.0, true, 0), ("ダイブ1.00・地平球・三人称", 1.0, true, 0), ("4D地上・歩いた跡", 1.0, true, 0), ("4D地上・宇宙・歩いた跡", 1.0, true, 0), ("4D地上・正面・歩いた跡", 1.0, true, 0), ("4D地上・ダイブ・歩いた跡", 1.0, true, 0), ("4D地上・首振り・歩いた跡", 1.0, true, 0), ("4D地上・入る途中・歩いた跡", 1.0, true, 0), ("ダイブ0.80・地平球・三人称", 1.0, true, 0), ("ダイブ0.65・地平球", 1.0, true, 0), ("ダイブ1.00・予定の道・三人称", 1.0, true, 0), ("ダイブ1.00・予定の道・急カーブ・三人称", 1.0, true, 0), ("ダイブ0.00・予定の道・急カーブ", 1.0, true, 0), ("ダイブ0.00・予定の道", 1.0, true, 0), ("ダイブ1.00・巨大彗星・三人称", 1.0, true, 0), ("ダイブ1.00・右へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・上へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・三人称", 1.0, true, 0), ("ダイブ0.80・南へ・三人称", 1.0, true, 0), ("ダイブ0.60・三人称", 1.0, true, 0), ("球層・4方向", 1.0, true, 0), ("ダイブ0.60・4方向", 1.0, true, 0), ("ダイブ1.00・4方向・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・4方向・三人称", 1.0, true, 0), ("ダイブ0.60・軸の色", 1.0, true, 0), ("球層・軸の色・宇宙", 1.0, true, 0), ("ダイブ0.60・4方向・深海", 1.0, true, 0), ("球層・4方向・深海", 1.0, true, 0), ("球層・4方向・宇宙", 1.0, true, 0), ("球層・4方向・宇宙・天の川の中心", 1.0, true, 0), ("球層・軸の色", 1.0, true, 0), ("球層・軸の色・ワイヤー", 0.0, false, 1)] {
+        let scenes: [(String, Double, Bool, Int)] = [   // 型を書いておく（書かないと型の推論だけで約 100 秒かかる）
+           ("ポリゴン・傾き", 1.0, true, 0), ("拡張A", 1.0, true, 0), ("拡張C", 1.0, true, 0), ("拡張C・ほかを消す", 1.0, true, 0), ("ポリゴン・正面", 1.0, true, 0), ("ポリゴン・上から", 1.0, true, 0), ("ポリゴン・4D回転", 1.0, true, 0), ("ナイフ", 1.0, true, 0), ("R0.6の世界・歩いた跡", 1.0, true, 0), ("このRだけ0.4", 1.0, true, 0), ("ダイブ0.50・R0.4", 1.0, true, 0), ("ダイブ1.00・R0.4・三人称", 1.0, true, 0), ("ダイブ0.45・くるくる", 1.0, true, 0), ("ダイブ1.00・くるくる・三人称", 1.0, true, 0), ("ドリル途中・歩いた跡", 1.0, true, 0), ("ダイブ0.45・ドリル途中", 1.0, true, 0), ("内核・R0.3の世界・歩いた跡", 1.0, true, 0), ("内核・ドリル途中・歩いた跡", 1.0, true, 0), ("北極からドリル", 1.0, true, 0), ("北極からドリル・ダイブ0.45", 1.0, true, 0), ("トンネル・すれすれ", 1.0, true, 0), ("トンネル・すき間", 1.0, true, 0), ("トンネル・すき間の奥", 1.0, true, 0), ("トンネル・炉", 1.0, true, 0), ("トンネル・脱出", 1.0, true, 0), ("トンネル・脱出のあと", 1.0, true, 0), ("トンネル・ドリル", 1.0, true, 0), ("ランをダイブで・すき間", 1.0, true, 0), ("ランをダイブで・すき間の奥", 1.0, true, 0), ("ランをダイブで・炉", 1.0, true, 0), ("ランをダイブで・脱出", 1.0, true, 0), ("詰める・内側4層", 1.0, true, 0), ("詰める・内側11層", 1.0, true, 0), ("詰める20枚・自動", 1.0, true, 0), ("視点X", 1.0, true, 0), ("視点Z", 1.0, true, 0), ("2重回転A", 1.0, true, 0), ("2重回転B", 1.0, true, 0), ("光沢なし", 0.0, false, 0), ("光沢", 1.0, false, 0), ("光沢とグレア", 1.0, true, 0), ("光沢とグレア・半透明", 1.0, true, 2),
+                                           ("経度面・ハイブリッド", 1.0, true, 0), ("経度面・ワイヤー", 1.0, true, 1), ("経度面・半透明", 1.0, true, 2), ("経度面・4D回転", 1.0, true, 0), ("経度面・両方", 1.0, true, 0), ("経度面・120胞体", 1.0, true, 0), ("ダイブ0.50・120胞体", 1.0, true, 0), ("ダイブ1.00・120胞体・三人称", 1.0, true, 0), ("経度面・120胞体・ワイヤー", 1.0, true, 1), ("経度面・120胞体・半透明", 1.0, true, 2), ("経度面・120胞体・宇宙", 1.0, true, 0), ("経度面・120胞体・高さの色", 1.0, true, 0), ("経度面・120胞体・輪・ワイヤー", 1.0, true, 1), ("経度面・4方向", 1.0, true, 0), ("経度面・軸の色", 1.0, true, 0), ("経度面・円錐", 1.0, true, 0), ("経度面・全部", 1.0, true, 0), ("正面・光沢なし", 0.0, false, 0), ("正面・光沢とグレア", 1.0, true, 0), ("光沢とグレア・歩いた跡", 1.0, true, 0), ("彗星・歩いた跡", 1.0, true, 0), ("巨大彗星・歩いた跡", 1.0, true, 0), ("大彗星・歩いた跡", 1.0, true, 0), ("予定の道・歩いた跡", 1.0, true, 0), ("線の彗星・歩いた跡", 1.0, true, 0), ("極・前の丸・歩いた跡", 1.0, true, 0), ("跡・白い光・歩いた跡", 1.0, true, 0), ("極・英語・歩いた跡", 1.0, true, 0), ("同じ道・前方を消す", 1.0, true, 0), ("極・通った札・歩いた跡", 1.0, true, 0), ("光る瞬間", 1.0, true, 0), ("光る瞬間・軸の色", 1.0, true, 0), ("同じ道・消さない", 1.0, true, 0), ("跡・軸の色・宇宙・歩いた跡", 1.0, true, 0), ("極・光・宇宙・歩いた跡", 1.0, true, 0), ("4D遠近・かすみ", 1.0, true, 0), ("4D遠近・ぼかし・ワイヤー", 0.0, false, 1), ("4D遠近・両方", 1.0, true, 0), ("4D遠近・両方・宇宙", 1.0, true, 0), ("彗星・宇宙・歩いた跡", 1.0, true, 0), ("さんぽ印・歩いた跡", 1.0, true, 0), ("ZW影", 1.0, true, 0), ("ZW両方", 1.0, true, 0), ("ZW奥行き", 1.0, true, 0), ("ZW奥行き90", 1.0, true, 0), ("ZW奥行き150", 1.0, true, 0), ("投影新・yを捨てる", 1.0, true, 0), ("投影新・zを捨てる", 1.0, true, 0), ("輪郭・40", 1.0, true, 0), ("輪郭・90", 1.0, true, 0), ("輪郭・0・斜め", 1.0, true, 0), ("輪郭・0・斜め・のばさない", 1.0, true, 0), ("軸入れかえ・xy", 1.0, true, 0), ("軸入れかえ・yz", 1.0, true, 0), ("軸入れかえ・ZW残り", 1.0, true, 0), ("軸入れかえ・途中", 1.0, true, 0), ("ZW奥行き・回す間", 1.0, true, 0), ("ZW回転", 1.0, true, 0), ("ZW回転90", 1.0, true, 0), ("ZW回転・途中", 1.0, true, 0), ("ZW回転・戻り", 1.0, true, 0), ("4軸", 1.0, true, 0), ("4軸・0度", 1.0, true, 0), ("4軸・w斜め", 1.0, true, 0), ("沈む輪", 1.0, true, 0), ("沈む輪・回す間", 1.0, true, 0), ("沈む輪・つぶれた", 1.0, true, 0), ("沈む輪・回す間・初期", 1.0, true, 0), ("4軸・ふだん", 1.0, true, 0), ("4D変身・ふだん", 1.0, true, 0), ("4D変身・変身中", 1.0, true, 0), ("4D変身・戻った", 1.0, true, 0), ("4軸・遠近なし", 1.0, true, 0), ("4軸・短い", 1.0, true, 0), ("沈む輪・パンケーキ", 1.0, true, 0), ("沈む輪・遠近", 1.0, true, 0), ("沈む輪90", 1.0, true, 0), ("4軸・まっすぐ", 1.0, true, 0), ("4軸・まっすぐ0度", 1.0, true, 0), ("ZW回転・つぶす途中", 1.0, true, 0), ("ZW回転・つぶれた", 1.0, true, 0), ("ZW回転・x化け", 1.0, true, 0), ("ZW回転150・右z・回す間", 1.0, true, 0), ("ZW回転150・右z・つぶす途中", 1.0, true, 0), ("ZW回転150・右z・つぶれた", 1.0, true, 0), ("超球輪郭150・つぶす途中", 1.0, true, 0), ("超球輪郭150・つぶれた", 1.0, true, 0), ("超球輪郭60・つぶれた", 1.0, true, 0), ("超球輪郭60・斜め", 1.0, true, 0), ("超球輪郭90・つぶれた", 1.0, true, 0), ("投影新・回した・歩いた跡", 1.0, true, 0), ("投影新・yを捨てる・歩いた跡", 1.0, true, 0), ("投影新・傾けた・歩いた跡", 1.0, true, 0), ("輪郭40・歩いた跡", 1.0, true, 0), ("輪郭こま・0・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・回る・歩いた跡", 1.0, true, 0), ("経度輪郭・0", 1.0, true, 0), ("経度輪郭・XW", 1.0, true, 0), ("経度投影・YW", 1.0, true, 0), ("両方輪郭・XW", 1.0, true, 0), ("円錐輪郭・0", 1.0, true, 0), ("円錐輪郭・XW", 1.0, true, 0), ("円錐投影・YW", 1.0, true, 0), ("120胞体・傾けた", 1.0, true, 0), ("120胞体輪郭・0", 1.0, true, 0), ("120胞体輪郭・XW", 1.0, true, 0), ("120胞体投影・YW", 1.0, true, 0), ("120胞体輪郭・ZW", 1.0, true, 0), ("正円・輪郭40", 1.0, true, 0), ("正円・輪郭0", 1.0, true, 0), ("正円・輪郭傾けた", 1.0, true, 0), ("投影新・回さない・歩いた跡", 1.0, true, 0), ("超球輪郭60・歩いた跡", 1.0, true, 0), ("ZW回転60・つぶす・歩いた跡", 1.0, true, 0), ("ZW回転60・回す間・歩いた跡", 1.0, true, 0), ("ZW回転・y化け", 1.0, true, 0), ("断面カット・画面", 1.0, true, 0), ("断面カット・物体", 1.0, true, 0), ("ポリゴンカット", 1.0, true, 0), ("座標軸・プラスのみ", 1.0, true, 0), ("座標軸・立体", 1.0, true, 0), ("宇宙", 1.0, true, 0), ("宇宙・正面", 1.0, true, 0), ("宇宙・半透明・星の遠近", 1.0, true, 2), ("平面・手前", 1.0, true, 0), ("平面・x", 1.0, true, 0), ("4D切断", 1.0, true, 0), ("4D切断・宇宙", 1.0, true, 0), ("4D切断x・正面", 1.0, true, 0), ("4D切断x", 1.0, true, 0), ("ワイヤー", 0.0, false, 1), ("ワイヤー・宇宙", 1.0, true, 1), ("ハイブリッド・宇宙", 1.0, true, 0), ("ダイブ0.2", 1.0, true, 0), ("ダイブ0.45", 1.0, true, 0), ("ダイブ0.60", 1.0, true, 0), ("ダイブ0.70", 1.0, true, 0), ("ダイブ0.75", 1.0, true, 0), ("ダイブ0.50・三人称", 1.0, true, 0), ("ダイブ0.65・三人称", 1.0, true, 0), ("ダイブ0.80・三人称", 1.0, true, 0), ("ダイブ0.65", 1.0, true, 0), ("ダイブ0.8", 1.0, true, 0), ("ダイブ0.9", 1.0, true, 0), ("ダイブ0.65・軸なし", 1.0, true, 0), ("ダイブ1.00・三人称", 1.0, true, 0), ("ダイブ1.00・地平球・三人称", 1.0, true, 0), ("4D地上・歩いた跡", 1.0, true, 0), ("4D地上・宇宙・歩いた跡", 1.0, true, 0), ("4D地上・正面・歩いた跡", 1.0, true, 0), ("4D地上・ダイブ・歩いた跡", 1.0, true, 0), ("4D地上・首振り・歩いた跡", 1.0, true, 0), ("4D地上・入る途中・歩いた跡", 1.0, true, 0), ("ダイブ0.80・地平球・三人称", 1.0, true, 0), ("ダイブ0.65・地平球", 1.0, true, 0), ("ダイブ1.00・予定の道・三人称", 1.0, true, 0), ("ダイブ1.00・予定の道・急カーブ・三人称", 1.0, true, 0), ("ダイブ0.00・予定の道・急カーブ", 1.0, true, 0), ("ダイブ0.00・予定の道", 1.0, true, 0), ("ダイブ1.00・巨大彗星・三人称", 1.0, true, 0), ("ダイブ1.00・右へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・上へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・三人称", 1.0, true, 0), ("ダイブ0.80・南へ・三人称", 1.0, true, 0), ("ダイブ0.60・三人称", 1.0, true, 0), ("球層・4方向", 1.0, true, 0), ("ダイブ0.60・4方向", 1.0, true, 0), ("ダイブ1.00・4方向・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・4方向・三人称", 1.0, true, 0), ("ダイブ0.60・軸の色", 1.0, true, 0), ("球層・軸の色・宇宙", 1.0, true, 0), ("ダイブ0.60・4方向・深海", 1.0, true, 0), ("球層・4方向・深海", 1.0, true, 0), ("球層・4方向・宇宙", 1.0, true, 0), ("球層・4方向・宇宙・天の川の中心", 1.0, true, 0), ("球層・軸の色", 1.0, true, 0), ("球層・軸の色・ワイヤー", 0.0, false, 1)]
+        for (name, gloss, glare, mode) in scenes {
             if let o = ProcessInfo.processInfo.environment["S3_PNG_ONLY"], !name.contains(o) { continue }   // 名前にこの文字を含む場面だけ
             for side in [HyperLabRenderer.Side.left, .right] {
                 let st = HyperLabState(); st.pitch = 0.55; st.roll = -0.35; st.gloss = gloss; st.glare = glare; st.mode = mode
@@ -2093,6 +2159,25 @@ enum Verify {
                     st.zw = .pi / 2; st.lzw = 8; st.axes = true; st.polesMode = 2; st.hintFixed = !name.contains("回る")
                     st.p3BaseSet = false; _ = st.p3BaseNow()                // ずらす向きは回す前（X-W 0）でおぼえる
                     if name.contains("XW") { st.roll = 1.0 }
+                case "経度輪郭・0", "経度輪郭・XW", "経度投影・YW", "両方輪郭・XW":   // 左の球の経度面：緯度の殻と同じく 4D で回して影の輪郭に
+                    st.coordModel = name.hasPrefix("両方") ? 2 : 1; st.lzw = name.contains("投影") ? 3 : 8; st.axes = true; st.polesMode = 2
+                    if !name.hasSuffix("・0") { st.zw = .pi / 2 }
+                    st.p3BaseSet = false; _ = st.p3BaseNow()
+                    if name.contains("XW") { st.roll = 1.0 }
+                    if name.contains("YW") { st.pitch = 1.0 }
+                case "120胞体・傾けた": st.coordModel = 5; st.roll = 0.7; st.pitch = 0.5   // 3D で傾けても、線（辺）がガラスの面のふちに乗ったまま
+                case "120胞体輪郭・0", "120胞体輪郭・XW", "120胞体投影・YW", "120胞体輪郭・ZW":   // 左の球の正 120 胞体：w ＝ 0 の大きな球面に乗せて 4D で回す
+                    st.coordModel = 5; st.lzw = name.contains("投影") ? 3 : 8; st.axes = true; st.polesMode = 2
+                    if !name.hasSuffix("・0") { st.zw = .pi / 2 }
+                    st.p3BaseSet = false; _ = st.p3BaseNow()
+                    if name.contains("XW") { st.roll = 1.0 }
+                    if name.contains("YW") { st.pitch = 1.0 }
+                case "円錐輪郭・0", "円錐輪郭・XW", "円錐投影・YW":   // 左の球の円錐：ふちの円＋経線の半分を、歩いた跡と同じ写し方で
+                    st.coordModel = 3; st.lzw = name.contains("投影") ? 3 : 8; st.axes = true; st.polesMode = 2
+                    if !name.hasSuffix("・0") { st.zw = .pi / 2 }
+                    st.p3BaseSet = false; _ = st.p3BaseNow()
+                    if name.contains("XW") { st.roll = 1.0 }
+                    if name.contains("YW") { st.pitch = 1.0 }
                 case "輪郭40・歩いた跡": st.zw = 0.7; st.pitch = 0.5; st.lzw = 8; st.axes = true; st.polesMode = 2
                 case "投影新・回さない・歩いた跡": st.lzw = 3; st.polesMode = 2
                 case "超球輪郭60・歩いた跡": st.zw = 1.05; st.lzw = 4; st.zwBack = 2; st.polesMode = 2
@@ -2193,7 +2278,8 @@ enum Verify {
                     var f = w0.trail[n - 1] - w0.trail[n - 2]; f -= p * simd_dot(f, p); f = simd_normalize(f)
                     var u = SIMD4<Double>(0, 0, 1, 0); u -= p * simd_dot(u, p) + f * simd_dot(u, f); u = simd_normalize(u)
                     var best = SIMD4<Double>(), bl = -1.0
-                    for e in [SIMD4<Double>(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)] { let x = e - p * simd_dot(e, p) - f * simd_dot(e, f) - u * simd_dot(e, u); if simd_length(x) > bl { bl = simd_length(x); best = x } }
+                    let axes4: [SIMD4<Double>] = [SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(0, 1, 0, 0), SIMD4<Double>(0, 0, 1, 0), SIMD4<Double>(0, 0, 0, 1)]
+                    for e in axes4 { let dp: Double = simd_dot(e, p), df: Double = simd_dot(e, f), du: Double = simd_dot(e, u); let x: SIMD4<Double> = e - p * dp - f * df - u * du; if simd_length(x) > bl { bl = simd_length(x); best = x } }
                     w0.vR = simd_normalize(best); w0.vU = u; w0.vL = f; w0.fwd = f; w0.head = f
                     let w1 = w0; r.walkOverride = { w1 }
                     r.groundK = name.contains("入る途中") ? 0.5 : 1; r.groundKT = r.nowT   // 地上へ入りきった所（途中は半分）

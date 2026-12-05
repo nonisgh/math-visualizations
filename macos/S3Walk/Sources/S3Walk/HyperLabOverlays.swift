@@ -129,7 +129,8 @@ extension HyperLabRenderer {
                 var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
                 let b = toL3(st.rot4(e4)) * Self.AXL; guard simd_length(b) > Self.AXL * 0.08 else { continue }
                 let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : -b
-                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+                let ck = k == 3 && st.wSwapNow() ? 2 : k                     // アナロジーを捨てるモード：縦の矢印は z の色
+                tri += st.axThin ? Self.flatArrow(a, b, Self.axisCol[ck], eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, Self.axisCol[ck], plus: st.axPlus)
             }
             if let zb = zHintTip() {
                 let za = st.axPlus ? SIMD3<Double>(0, 0, 0) : -zb
@@ -166,7 +167,7 @@ extension HyperLabRenderer {
         }
         for k in 0..<3 {
             let d = leftAxisDir(k) * (Self.AXL * (st.lzw == 6 && k == morphedAxis() ? st.zwSign : 1))   // 両方（新）の z は y の反対向き（下）
-            let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : lr * -d, b = lr * d, c = Self.axisCol[k == 2 ? (thirdIsZ() ? 2 : 3) : (k == morphedAxis() ? 2 : k)]   // z に化けた軸は右の z の色
+            let a = st.axPlus ? SIMD3<Double>(0, 0, 0) : lr * -d, b = lr * d, c = Self.axisCol[k == 2 ? (thirdIsZ() || st.wSwapNow() ? 2 : 3) : (k == morphedAxis() ? 2 : k)]   // z に化けた軸は右の z の色
             tri += st.axThin ? Self.flatArrow(a, b, c, eye: eye, w: 0.006, plus: st.axPlus) : Self.arrow(a, b, c, plus: st.axPlus)
         }
         if let zb = zHintTip() {                                         // 両方（新）：⇧ で回している間だけ、斜めの z の矢印（輪がずれる向き）
@@ -187,7 +188,7 @@ extension HyperLabRenderer {
     /// 右：x・y・z・w の 4 本の軸を、殻と同じ 4D の回転・遠近で写す（4D の直線は遠近で写しても直線）
     func axis4(_ k: Int, _ s: Double) -> SIMD3<Double> {
         var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = s * Self.AXL
-        let v = xf(e4), sc = st.camW / max(0.6, st.camW - v.w) * Self.SCALE
+        let cw = camWBase(), v = xf(e4), sc = cw / max(0.6, cw - v.w) * Self.SCALE
         return SIMD3(v.x, v.y, v.z) * sc
     }
     func drawAxes4(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
@@ -369,7 +370,7 @@ extension HyperLabRenderer {
             let fw = eye - c, up0 = abs(simd_normalize(fw).y) > 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
             let ax = simd_normalize(simd_cross(up0, fw)), ay = simd_normalize(simd_cross(fw, ax))
             func v(_ x: Double, _ y: Double) -> HLCometVert {
-                HLCometVert(p: SIMD4(SIMD3<Float>(c + ax * (x * hs) + ay * (y * hs)), 1), q: SIMD4(Float(x), Float(y), 6, fl), c: SIMD4(col, 1))
+                HLCometVert.at(c + ax * (x * hs) + ay * (y * hs), x, y, 6, fl, SIMD4<Float>(col, 1))
             }
             ctri += [v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)]
         }
@@ -378,7 +379,7 @@ extension HyperLabRenderer {
             let fw = eye - c, up0 = abs(simd_normalize(fw).y) > 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
             let ax = simd_normalize(simd_cross(up0, fw)), ay = simd_normalize(simd_cross(fw, ax))
             func v(_ x: Double, _ y: Double) -> HLCometVert {
-                HLCometVert(p: SIMD4(SIMD3<Float>(c + ax * (x * hs) + ay * (y * hs)), 1), q: SIMD4(Float(x), Float(y), hit ? 4 : 5, vis), c: SIMD4(col, 1))
+                HLCometVert.at(c + ax * (x * hs) + ay * (y * hs), x, y, hit ? 4 : 5, vis, SIMD4<Float>(col, 1))
             }
             ctri += [v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)]
         }
@@ -443,6 +444,7 @@ extension HyperLabRenderer {
         var items: [(String, SIMD3<Float>, SIMD3<Double>)] = []
         var itemAxis: [Int] = []                                         // 投影（新）：札ごとの軸（クリック用）
         var glowIdx = Set<Int>()                                         // 光らせる札（マウスを乗せた札）
+        var zwItem = -1                                                  // 投影（新）以外：縦の札（z(w)／z）の番号（クリックで入れかえ）
         if sinkRightView() {                                             // 両方（新）の右の見方：4 本の札（w は目が半分までは z(w)、z は半分から）
             let kk = st.zwEyeNow()
             for k in 0..<4 {
@@ -451,12 +453,13 @@ extension HyperLabRenderer {
                 items.append((k == 3 && kk < 0.3 ? "z(w)" : Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
             }
         } else if side == .left && st.p3 {                        // 投影（新）の札（クリックで、その軸へつぶれを移す。指している札は【 】で）
+            let swZ = st.wSwapNow()                                       // アナロジーを捨てるモード：縦の z(w) は z と呼ぶ
             for k in 0..<4 where k != st.hide3 {                           // つぶれを移した軸の札は消す
                 var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
                 let b = toL3(st.rot4(e4)); guard simd_length(b) > 0.1 else { continue }
-                let nm = k == 3 ? (st.hide3 == 2 ? "z(w)" : "w") : Self.axisName[k]
+                let nm = k == 3 ? (st.hide3 == 2 ? (swZ ? "z" : "z(w)") : "w") : Self.axisName[k]
                 if k == st.hoverAxis { glowIdx.insert(items.count) }          // 指している札は光らせる
-                items.append((nm, Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2)); itemAxis.append(k)
+                items.append((nm, Self.axisCol[k == 3 && swZ ? 2 : k], b * Self.AXL + simd_normalize(b) * 0.2)); itemAxis.append(k)
             }
             if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append((Self.axisName[st.hide3], Self.axisCol[st.hide3], zb + simd_normalize(zb) * 0.2)); itemAxis.append(-1) }
         } else if side == .left && st.lzw == 6 {                        // 両方（新）の札
@@ -479,10 +482,16 @@ extension HyperLabRenderer {
             }
         } else if side == .left {
             let zk = morphedAxis()                                       // 投影（回転）の z を見る目：この軸の所に z を出している（−1 なし）
+            let swZ = st.wSwapNow()                                      // アナロジーを捨てるモード：縦は右の z と同じ軸
             if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append(("z", Self.axisCol[2], zb + simd_normalize(zb) * 0.2)) }   // 斜めの z の札
-            for k in 0..<3 { let d = leftAxisDir(k) * ((Self.AXL + 0.2) * (st.lzw == 6 && k == zk ? st.zwSign : 1)); items.append((k == 2 ? (thirdIsZ() ? "z" : "z(w)") : (k == zk ? "z" : Self.axisName[k]), Self.axisCol[k == 2 ? (thirdIsZ() ? 2 : 3) : (k == zk ? 2 : k)], lr * d)) }
+            for k in 0..<3 {
+                let d = leftAxisDir(k) * ((Self.AXL + 0.2) * (st.lzw == 6 && k == zk ? st.zwSign : 1)), vz = thirdIsZ() || swZ
+                if k == 2 { zwItem = items.count }
+                items.append((k == 2 ? (vz ? "z" : "z(w)") : (k == zk ? "z" : Self.axisName[k]), Self.axisCol[k == 2 ? (vz ? 2 : 3) : (k == zk ? 2 : k)], lr * d))
+            }
         }
         else { for k in 0..<4 { let tip = axis4(k, 1), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
+        if zwItem >= 0 && st.hoverAxis == 2 && side == .left && !overview { glowIdx.insert(zwItem) }   // 縦の札を指している：光らせる
         var u = u0; u.model = matrix_identity_float4x4
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
@@ -504,8 +513,8 @@ extension HyperLabRenderer {
                     if abs(sy) > 1e-9 { c += uy * ((ny - n0.y) / sy) }
                 }
             }
-            let hitKey = st.p3 ? (ii < itemAxis.count ? itemAxis[ii] : -1) : ii
-            if side == .left && !overview && hitKey >= 0 && (ii < 2 || st.lzw == 5 || st.p3) {   // 札の画面の位置（クリックで軸を化けさせる・斜めにする・つぶれを移す）
+            let hitKey = st.p3 ? (ii < itemAxis.count ? itemAxis[ii] : -1) : ii == zwItem ? 2 : ii
+            if side == .left && !overview && hitKey >= 0 && (ii < 2 || ii == zwItem || st.lzw == 5 || st.p3) {   // 札の画面の位置（クリックで軸を化けさせる・斜めにする・つぶれを移す）
                 let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(c), 1)
                 if q.w > 1e-4 { HyperLabState.leftAxisHit[hitKey] = CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) }
             }
@@ -578,7 +587,7 @@ extension HyperLabRenderer {
             guard abs(d) < r else { continue }                         // この殻は超平面と交わらない
             let rho = (r * r - d * d).squareRoot(), u0 = ah * d
             let e1 = simd_normalize(simd_cross(ah, abs(ah.y) < 0.9 ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(1, 0, 0))), e2 = simd_cross(ah, e1)
-            let pts = (0...120).map { j -> SIMD3<Double> in let f = Double(j) / 120 * 2 * .pi; let q = u0 + (e1 * cos(f) + e2 * sin(f)) * rho; return disp(SIMD4(q, w)) }
+            let pts = (0...120).map { (j: Int) -> SIMD3<Double> in let f: Double = Double(j) / 120 * 2 * .pi; let q: SIMD3<Double> = u0 + cosSin(e1, e2, f) * rho; return disp(SIMD4<Double>(q, w)) }
             tri += Self.ribbon(pts, cc, w: 0.009, eye: eye)
         }
         // 切り口の球のふち（見る向きから見た輪郭）
@@ -757,7 +766,7 @@ extension HyperLabRenderer {
         for (t, sz, col, a, kind) in parts {
             let cx = nx * t, cy = ny * t, c = at(cx, cy), h = sz * ty * D, w = kind > 8.5 ? h * 1.0 : h, hh = kind > 8.5 ? h * 0.06 : h
             let al = Float(vis) * a * 0.4                                 // うーっすら
-            func v(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert(p: SIMD4(SIMD3<Float>(c + Rv * (x * w) + Uv * (y * hh)), 1), q: SIMD4(Float(x), Float(y), kind, al), c: SIMD4(col, 1)) }
+            func v(_ x: Double, _ y: Double) -> HLCometVert { HLCometVert.at(c + Rv * (x * w) + Uv * (y * hh), x, y, kind, al, SIMD4<Float>(col, 1)) }
             vs += [v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)]
         }
         var u = u0; u.model = matrix_identity_float4x4

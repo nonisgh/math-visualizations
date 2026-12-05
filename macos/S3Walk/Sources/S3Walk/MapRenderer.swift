@@ -682,7 +682,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
             var e1 = simd_cross(t, SIMD3<Float>(0, 0, 1)); if simd_length(e1) < 1e-3 { e1 = simd_cross(t, SIMD3<Float>(1, 0, 0)) }; e1 = simd_normalize(e1)
             let e2 = simd_cross(t, e1), tip = c + t * (h / 2), base = c - t * (h / 2), dark = shade ? col : col * SIMD4(0.6, 0.6, 0.6, 1)
             let w: Float = shade ? 1 : 0
-            func sideN(_ a: Float) -> SIMD4<Float> { SIMD4(simd_normalize((e1 * cos(a) + e2 * sin(a)) * h + t * r), w) }
+            func sideN(_ a: Float) -> SIMD4<Float> { let s: SIMD3<Float> = cosSin(e1, e2, a) * h + t * r; return SIMD4<Float>(simd_normalize(s), w) }
             let bn = SIMD4(-t, w)
             var tri: [MV] = []
             for k in 0..<(shade ? max(N, 28) : N) {
@@ -909,7 +909,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
                 }
                 var tn = arrowDir[key] ?? SIMD3<Float>(1, 0, 0)
                 let near = mapDir(0.12), far = mapDir(0.45)
-                let mix = (near ?? .zero) * 0.35 + (far ?? .zero) * 0.65
+                let nv: SIMD3<Float> = near ?? .zero, fv: SIMD3<Float> = far ?? .zero; let mix = nv * 0.35 + fv * 0.65
                 if simd_length(mix) > 1e-5 {
                     let target = simd_normalize(mix)
                     if arrowDir[key] == nil { tn = target } else {

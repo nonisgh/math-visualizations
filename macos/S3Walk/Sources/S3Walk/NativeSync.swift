@@ -277,13 +277,23 @@ final class NativeSync: ObservableObject {
     static func timeText(_ t: Date) -> String { let f = DateFormatter(); f.dateFormat = "M/d HH:mm:ss"; return f.string(from: t) }
 
     // ---- キーチェーン（ログインの鍵だけ。パスワードは覚えない）----
+    /// 確かめ・書き出しなど「--」つきで起動した時は、キーチェーンにさわらない（組み立てたばかりの別の署名の実行ファイルが鍵を作り直すと、
+    ///   本物のアプリが開くたびに「キーチェーンのパスワード」を聞かれるようになる）
+    static let kcOff = CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") }
+    private static var kcOwned: Set<String> = []
     static func keychain(get k: String) -> String? {
+        if kcOff { return nil }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: k, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        let v = String(data: d, encoding: .utf8)
+        // 起動して初めて読めた時に、このアプリで書き直す（鍵の持ち主をこのアプリにする。同じ署名の次のビルドからは聞かれない）
+        if let v, !kcOwned.contains(k) { kcOwned.insert(k); keychain(set: k, v) }
+        return v
     }
     static func keychain(set k: String, _ v: String?) {
+        if kcOff { return }
+        kcOwned.insert(k)
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: kcService, kSecAttrAccount as String: k]
         SecItemDelete(q as CFDictionary)
         guard let v else { return }

@@ -28,30 +28,55 @@ struct HLSlider: View {
         let s = step(fmt)
         return min(hi, max(lo, ((v + k * s) / s).rounded() * s))
     }
-    private var shown: String { String(format: fmt, value) }
+    /// 表示の書式：「+50」の「+」は付けない（マイナスの「-」は残す）
+    private var shown: String { String(format: fmt.replacingOccurrences(of: "%+", with: "%"), value) }
     private func commit() {
         if let x = Self.parse(text, lo, hi) { value = x }
         text = shown
     }
     private func nudge(_ k: Double) { value = Self.nudged(value, k, fmt, lo, hi); text = shown }
+    @State private var typing = false                                 // 数字をクリックして打ちこんでいる間
+    @State private var scrub0: Double? = nil                           // 数字を左右にドラッグし始めた時の値
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 Text(name).font(.caption)
                 Spacer(minLength: 2)
-                TextField("", text: $text)
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                    .textFieldStyle(.plain).frame(width: 52).focused($editing)
-                    #if os(iOS)
-                    .keyboardType(.numbersAndPunctuation)
-                    #endif
-                    .onSubmit { commit() }
-                    .onChange(of: editing) { _, e in if !e { commit() } }
-                    .help("数字を打って Return で決める")
+                if typing {
+                    TextField("", text: $text)
+                        .font(.caption.monospacedDigit()).multilineTextAlignment(.trailing)
+                        .textFieldStyle(.plain).frame(width: 60).focused($editing)
+                        #if os(iOS)
+                        .keyboardType(.numbersAndPunctuation)
+                        #endif
+                        .onSubmit { commit(); typing = false }
+                        .onChange(of: editing) { _, e in if !e { commit(); typing = false } }
+                        .onAppear { text = shown; DispatchQueue.main.async { editing = true } }
+                } else {
+                    // Premiere のような数字：左右にドラッグで値が変わる（Shift で細かく）・クリックで打ちこむ
+                    Text(shown).font(.caption.monospacedDigit()).foregroundStyle(Color(red: 0.42, green: 0.72, blue: 1))
+                        .padding(.horizontal, 3).padding(.vertical, 1)
+                        .background(Color.white.opacity(scrub0 == nil ? 0.0001 : 0.08), in: RoundedRectangle(cornerRadius: 3))
+                        .gesture(DragGesture(minimumDistance: 2).onChanged { g in
+                            if scrub0 == nil { scrub0 = value }
+                            #if os(macOS)
+                            let fine = NSEvent.modifierFlags.contains(.shift)
+                            #else
+                            let fine = false
+                            #endif
+                            let per = (hi - lo) / 360 * (fine ? 0.1 : 1), st = Self.step(fmt)
+                            let v = (scrub0 ?? value) + Double(g.translation.width) * per
+                            value = min(hi, max(lo, (v / st).rounded() * st))
+                        }.onEnded { _ in scrub0 = nil })
+                        .simultaneousGesture(TapGesture().onEnded { typing = true })
+                        #if os(macOS)
+                        .onHover { h in if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                        #endif
+                        .help("左右にドラッグで値を変える（Shift で細かく）。クリックで数字を打つ")
+                }
             }
-            Slider(value: $value, in: lo...hi)
-                .focusable().focused($focused)
-                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in if !focused { focused = true } })
+            HLBarSlider(value: $value, lo: lo, hi: hi, onTouch: { if !focused { focused = true } })
+                .focusable().focused($focused).focusEffectDisabled()
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { p in
                     let down = p.key == .leftArrow || p.key == .downArrow
                     nudge((down ? -1 : 1) * (p.modifiers.contains(.shift) ? 10 : 1)); return .handled
@@ -59,6 +84,33 @@ struct HLSlider: View {
         }
         .onAppear { text = shown }
         .onChange(of: value) { _, _ in if !editing { text = shown } }
+    }
+}
+/// つまみの棒：細い線の上を「｜」のつまみが動く。0 をまたぐ範囲は 0 から色を付ける。線のどこを押しても、そこへ飛んでドラッグできる
+struct HLBarSlider: View {
+    @Binding var value: Double
+    let lo: Double, hi: Double
+    var onTouch: () -> Void = {}
+    var body: some View {
+        GeometryReader { g in
+            let w = max(1, g.size.width - 6), span = max(1e-12, hi - lo)
+            let t = CGFloat(min(1, max(0, (value - lo) / span))), x = 3 + t * w
+            let z = lo < 0 && hi > 0 ? 3 + CGFloat(-lo / span) * w : 3
+            let blue = Color(red: 0.36, green: 0.62, blue: 1)
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(Color.white.opacity(0.16)).frame(width: w, height: 2).offset(x: 3, y: 7)
+                Capsule().fill(blue).frame(width: max(0, abs(x - z)), height: 2).offset(x: min(x, z), y: 7)
+                if lo < 0 && hi > 0 { Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1, height: 6).offset(x: z - 0.5, y: 5) }
+                RoundedRectangle(cornerRadius: 1).fill(Color.white).frame(width: 3, height: 14).shadow(color: .black.opacity(0.5), radius: 1).offset(x: x - 1.5, y: 1)
+            }
+            .frame(width: g.size.width, height: 16, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                onTouch()
+                value = lo + span * Double(min(1, max(0, (v.location.x - 3) / w)))
+            })
+        }
+        .frame(height: 16)
     }
 }
 /// さんぽメニュー：超球の窓に浮かぶ、さんぽの操作の小窓（さんぽの窓へ行かなくても歩ける）。半秒ごとに今の様子を読む
@@ -101,9 +153,9 @@ struct HLWalkMenu: View {
                 }
                 HStack(spacing: 4) {
                     Text("道").font(.caption2).foregroundStyle(.secondary)
-                    Picker("道", selection: Binding<UUID?>(get: { let id = r.lastRoute?.id ?? (r.lastMode == .none ? store.sel : nil); return store.routes.contains { $0.id == id } ? id : nil },
-                                                           set: { id in if let rt = store.routes.first(where: { $0.id == id }) { store.sel = rt.id; r.pickRoute(rt) }; tick &+= 1 })) {
+                    Picker("道", selection: Binding<UUID?>(get: { r.routePickID(store) }, set: { id in r.routePick(id, store); tick &+= 1 })) {
                         Text(r.savableRoute == nil ? "道なし" : "保存していない道").tag(UUID?.none)
+                    Text("飛び回る（その場で道を作る）").tag(UUID?.some(RouteStore.roamID))
                         ForEach(store.routes.filter { !$0.pts.isEmpty }) { Text($0.name).tag(UUID?.some($0.id)) }
                     }.labelsHidden().frame(width: 150).help("保存した道を呼び出す。「歩く」で今いる所から、「最初から」で最初の点から走る")
                     Button("保存") { saveName = r.savableRoute?.name ?? ""; saving = true }.disabled(r.savableRoute == nil).help("今の道に名前をつけて保存する。同じ名前があれば入れかえる")
@@ -156,6 +208,7 @@ struct HLWalkMenu: View {
 /// さんぽの設定：さんぽの窓のパネル（歩く・決まった道（記録した自分の道も）・目印・球層・見え方…）を、そのまま浮かぶ窓に。上のタブで切りかえ
 struct HLWalkPanels: View {
     @ObservedObject var st: HyperLabState
+    @State private var w: CGFloat = 330                               // パネルの幅：中身（切りかえの段など縮まない部品）に合わせて広げる。上限 600
     var body: some View {
         let titles = HyperLabState.walkPanelTitles
         VStack(alignment: .leading, spacing: 6) {
@@ -173,11 +226,19 @@ struct HLWalkPanels: View {
                     }
                 }
             }
-            ScrollView { (HyperLabState.walkPanel?(min(st.walkPanelSel, max(0, titles.count - 1))) ?? AnyView(EmptyView())).padding(.trailing, 6) }
-                .frame(maxHeight: 420)
+            ScrollView {
+                (HyperLabState.walkPanel?(min(st.walkPanelSel, max(0, titles.count - 1))) ?? AnyView(EmptyView())).padding(.trailing, 6)
+                    .background(GeometryReader { q in Color.clear.preference(key: HLWidthKey.self, value: q.size.width) })
+            }
+            .frame(maxHeight: 420)
         }
         .controlSize(.small).font(.caption)
-        .padding(10).frame(width: 330, alignment: .leading)
+        .padding(10).frame(width: w, alignment: .leading)
+        // 中身が幅より広い時だけ広げる（広げた分で収まれば、測った幅＝並べた幅になって止まる）。狭めはしない（タブを変えても同じ幅のまま）
+        .onPreferenceChange(HLWidthKey.self) { v in
+            let nw: CGFloat = min(600, max(330, (v + 20).rounded(.up)))
+            if nw > w + 0.5 { w = nw }
+        }
         .background(Color(red: 0.05, green: 0.08, blue: 0.14).opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
     }
@@ -248,8 +309,12 @@ struct HLWrap<C: View>: View {
     var spacing: CGFloat = 8
     @ViewBuilder let content: () -> C
     @Environment(\.hlPanelW) private var pw
-    var body: some View { HLFlow(spacing: spacing, maxW: max(300, pw - 28)) { content() } }
+    @Environment(\.hlVertical) private var vert
+    var body: some View {
+        if vert { VStack(alignment: .leading, spacing: 8) { content() } } else { HLFlow(spacing: spacing, maxW: max(300, pw - 28)) { content() } }
+    }
 }
+struct HLWidthKey: PreferenceKey { static var defaultValue: CGFloat = 0; static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) } }
 struct HLHeightKey: PreferenceKey { static var defaultValue: CGFloat = 0; static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) } }
 /// 画面の仕切り（ドラッグで動かす。位置は仕切りの並ぶ範囲の中の座標で渡す）
 struct HLSplitBar: View {
@@ -425,4 +490,22 @@ struct HLHandoffNote: View {
 struct HLStatsLabel: View {
     @ObservedObject var stats: HLStats
     var body: some View { Text(stats.text).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
+}
+/// パネルの 1 行：左に小さな見出し、右に関係のあるスイッチを横に並べる（はみ出したら次の行へ）
+struct HLRow<C: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> C
+    @Environment(\.hlPanelW) private var pw
+    @Environment(\.hlVertical) private var vert
+    var body: some View {
+        if vert {                                                     // 右の縦のパネル：たためるカードに、上から 1 つずつ
+            HLCard(title: title) { VStack(alignment: .leading, spacing: 9) { content() } }
+        } else {
+        HStack(alignment: .top, spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.55, green: 0.75, blue: 1))
+                .frame(width: 66, alignment: .leading).padding(.top, 3)
+            HLFlow(spacing: 10, maxW: max(240, pw - 28 - 74)) { content() }
+        }
+        }
+    }
 }
