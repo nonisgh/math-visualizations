@@ -1255,7 +1255,7 @@ enum Verify {
             // 自分を追う（xyz のみ）：4D の角度は動かず、カメラが自分の向きへ回る。遊びの中は動かない。3D 回転は休む。xyzw とは同時に入らない
             do {
                 let me = nrm(SIMD4<Double>(0.5, 0.3, -0.6, 0.2)), dir = simd_normalize(SIMD3(me.x, me.y, me.z))
-                HyperLabState.walkSource = { .init(trail: [], pos: me) }
+                HyperLabState.walkSource = { var wk = HyperLabState.Walk(trail: [], pos: me); wk.fwd = .zero; return wk }   // 進む向きなし（ななめ横は下の確かめで）
                 let s = HyperLabState(); s.followXYZ = true; s.followSlack = 0; s.followDrift = 0; s.spin3D = true; s.pitch = 0; s.roll = 0; s.yaw = 0; s.zw = 0
                 for _ in 0..<600 { s.tick(1.0 / 60); s.tickFollow(1.0 / 60) }
                 let eye = SIMD3(sin(s.viewYaw) * cos(s.viewPitch), sin(s.viewPitch), cos(s.viewYaw) * cos(s.viewPitch)), hit = simd_dot(eye, dir)
@@ -1264,6 +1264,21 @@ enum Verify {
                 let s3 = HyperLabState(); s3.followOn = true; s3.followXYZ = true; let only = !s3.followOn && s3.followXYZ; s3.followOn = true; let back = s3.followOn && !s3.followXYZ
                 check(hit > 0.995 && s.pitch == 0 && s.roll == 0 && s.zw == 0 && s2.viewYaw == 0 && s2.viewPitch == 0 && only && back, "自分を追う（xyz のみ）：カメラが自分の向きへ回り（\(String(format: "%.3f", hit))）、4D の角度は動かず、遊びの中は止まり、xyzw とは同時に入らない")
                 HyperLabState.walkSource = keep
+            }
+            // 自分を追う（xyz のみ）：アナ・カタへの直進（右の画面で真ん中から外へまっすぐ）は、真正面からでなく、進む線から 60° はなれたななめ横から見る（跡がつぶれない）
+            do {
+                let s = HyperLabState(); s.followXYZ = true; s.pitch = 0; s.roll = 0; s.yaw = 0; s.zw = 0
+                s.viewYaw = .pi / 2 + 0.05; s.viewPitch = 0.02                 // 進む線（x）のほぼ真正面から始める
+                var t0 = 0.3, ang = 0.0, vis = 1.0
+                for _ in 0..<600 {
+                    let p = SIMD4<Double>(sin(t0), 0, 0, cos(t0)), f = SIMD4<Double>(cos(t0), 0, 0, -sin(t0))   // アナ極から x の向きへの大円
+                    var wk = HyperLabState.Walk(trail: [], pos: p); wk.fwd = f
+                    s.tickFollow(1.0 / 60, walk: wk); t0 += 0.002
+                    let eye = SIMD3(sin(s.viewYaw) * cos(s.viewPitch), sin(s.viewPitch), cos(s.viewYaw) * cos(s.viewPitch))
+                    ang = acos(min(1, abs(eye.x))) * 180 / .pi; vis = eye.x
+                }
+                let lift = asin(max(-1, min(1, sin(s.viewPitch)))) * 180 / .pi
+                check(ang > 50 && ang < 75 && vis > 0 && lift > 10 && lift < 30, String(format: "自分を追う（xyz のみ）：アナ・カタへの直進を真正面から見ていても、10 秒で進む線から %.0f° のななめ横・%.0f° 上から見下ろす所へ回る（自分の見える側のまま）", ang, lift))
             }
             check(c0 > 0.995 && up > best - 0.03 && still && abs(th - 90) < 3 && drift > 0.3 && drift < 15,
                   String(format: "自分を追う：遊び 0° で真ん中へ（正面 %.3f・進む向きの上 %.2f／できる限り %.2f）、遊び 90° は中では動かさず、奥からは %.1f° まで戻す。ゆるく回すと遊びの中でも 1 秒で %.1f° 寄る", c0, up, best, th, drift))

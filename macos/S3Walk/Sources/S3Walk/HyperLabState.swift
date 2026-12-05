@@ -625,16 +625,45 @@ final class HyperLabState: ObservableObject {
     }
     /// 自分を追う（xyz のみ）：4D の角度はさわらず、カメラの向きを自分のいる向きへ寄せる。遊びの中は「ゆるく回す」の分だけ
     private func tickFollowXYZ(_ dt: Double, _ w: Walk) {
+        let keepOut = zwOut; zwOut = zwRightAdd(); defer { zwOut = keepOut }   // 右の超球と同じ写し方で（アナロジーを捨てるモードも）
         let v = rot4(w.pos), l = simd_length(SIMD3(v.x, v.y, v.z))
         guard l > 0.02 else { return }                                    // 超球の真ん中：向きが決まらない
         let d = SIMD3(v.x, v.y, v.z) / l
-        let toYaw = atan2(d.x, d.z), toPit = max(-1.2, min(1.2, asin(max(-1, min(1, d.y)))))
         let eye = SIMD3(sin(viewYaw) * cos(viewPitch), sin(viewPitch), cos(viewYaw) * cos(viewPitch))
+        // 進む線を真正面・真後ろから見ると跡が点につぶれる（アナ・カタの直進は、超球の真ん中から外へまっすぐ）。
+        //   右の 3D の画面での進む向き m とカメラが 60° より近い時は、進む線から 60° はなれた所（ななめ横）から見る。自分の見える側はそのまま
+        var tgt = d, headOn = 0.0
+        if let m = moveDir3(w) {
+            let c = simd_dot(d, m)
+            if abs(c) > 0.5 {
+                let dp = d - m * c, ep = eye - m * simd_dot(eye, m)
+                var u = dp + (simd_length(ep) > 1e-6 ? simd_normalize(ep) * 0.25 : SIMD3<Double>(0, 0, 0))   // 真正面の近くは、今のカメラのずれている側へ
+                if simd_length(u) < 1e-6 { u = simd_cross(m, abs(m.y) < 0.9 ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(1, 0, 0)) }
+                if abs(m.y) < 0.9 {                                       // 横の向きは水平に（カメラの高さにつられて上へ逃げない）。どちら側かだけ u で決める
+                    var h = simd_normalize(simd_cross(SIMD3<Double>(0, 1, 0), m)); if simd_dot(h, u) < 0 { h = -h }; u = h
+                }
+                tgt = m * (c > 0 ? 0.5 : -0.5) + simd_normalize(u) * 0.8660254
+                // 少し上から見下ろす（カメラが下にいる時は、少し下から見上げる）：画面の上下の向きへ 20° 起こす
+                let up = SIMD3<Double>(0, eye.y < -0.05 ? -1 : 1, 0), vp = up - tgt * simd_dot(up, tgt)
+                if simd_length(vp) > 0.3 { tgt = simd_normalize(tgt * cos(0.35) + simd_normalize(vp) * sin(0.35)) }   // もう上下を向いている時はそのまま
+            }
+            headOn = abs(simd_dot(eye, m))
+        }
+        let toYaw = atan2(tgt.x, tgt.z), toPit = max(-1.2, min(1.2, asin(max(-1, min(1, tgt.y)))))
         let th = acos(max(-1, min(1, simd_dot(eye, d))))
         let out = th > 1e-6 ? max(0, th - followSlack * .pi / 180) / th : 0
         let t = max(0, min(1, (l - 0.05) / 0.25)), sure = t * t * (3 - 2 * t)   // 真ん中のそばは向きが急に変わるので、効きを弱める
-        let k = (out * (1 - exp(-dt * 1.5 * followSpeed)) + (1 - exp(-dt * 0.15 * followDrift))) * sure
+        let hs = max(0, min(1, (headOn - 0.55) / 0.25)), side = hs * hs * (3 - 2 * hs)   // 進む線の正面に近いほど、ななめ横へ回す力を強く
+        let k = (out * (1 - exp(-dt * 1.5 * followSpeed)) + (1 - exp(-dt * 0.15 * followDrift)) + side * (1 - exp(-dt * 1.2 * followSpeed))) * sure
         viewYaw = Self.norm(viewYaw + Self.norm(toYaw - viewYaw) * k); viewPitch += (toPit - viewPitch) * k; version &+= 1
+    }
+    /// 右の 3D の画面での進む向き（4D の遠近も入れて、今いる所から少し進んだ所との差）。進んでいない・向きがない時は nil
+    func moveDir3(_ w: Walk) -> SIMD3<Double>? {
+        guard simd_length(w.fwd) > 1e-6 else { return nil }
+        let cw = camW / max(0.002, 1 - zwSwapK())
+        func P(_ p: SIMD4<Double>) -> SIMD3<Double> { let v = rot4(p); return SIMD3(v.x, v.y, v.z) * (cw / max(0.6, cw - v.w)) }
+        let a = P(w.pos), b = P(simd_normalize(w.pos + w.fwd * 1e-3)), d = b - a
+        return simd_length(d) > 1e-7 ? simd_normalize(d) : nil
     }
     @Published var order = [0, 1, 2]
     static var walkRendererGet: (() -> Renderer?)?
