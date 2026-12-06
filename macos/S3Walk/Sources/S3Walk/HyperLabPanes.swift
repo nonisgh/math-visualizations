@@ -20,6 +20,7 @@ final class WalkWipe: NSObject, MTKViewDelegate {
         guard let r = HyperLabState.walkRendererGet?() else { return }
         if VideoExport.shared.rendering { return }                      // 動画を書き出している間は休む（さんぽの景色も書き出しに使うので）
         if !big && HyperLabState.walkBigShown { return }               // 右の大きな画面へ受け渡し中
+        if HyperLabState.walkModeNow { return }                          // 1 つの窓の「さんぽ」：景色は大きな画面で描くので、隠れた小さい方は休む
         if HyperLabState.hyperIdle {                                     // 前の窓だけ描く：さんぽの窓が前の間はオフ（真っ暗を 1 回）
             if !offShown, let rpd = view.currentRenderPassDescriptor, let d = view.currentDrawable, let cb = r.queue.makeCommandBuffer() {
                 rpd.colorAttachments[0].loadAction = .clear; rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)

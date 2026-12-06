@@ -8,6 +8,7 @@ import Foundation
 import Metal
 import QuartzCore
 import simd
+import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -236,6 +237,18 @@ enum Verify {
                 check(frozen && home && clean && hid && unp && keepHid && firstHid && shown && idleFirst,
                       "停止・一時停止：一時停止の間は歩く計算が進まない・停止でアナ極へ戻り跡と予定の道を消して景色をすぐ隠す（一人称を出していても）・歩き出すと戻る・止まって待つと一人称でも隠す")
             }
+        }
+        do {                                                             // 1 つの窓の「超球｜さんぽ」：さんぽにすると右のパネルはさんぽのタブ、キーは歩く操作へ。戻すと前のタブ・前の止め方
+            let keepView = HyperLabState.walkModeView, keepShut = HyperLabState.walkShut
+            let st = HyperLabState(); st.sideTab = 3; st.shutWalk = true
+            HyperLabState.walkModeView = nil; st.setWalkMode(true); let noView = !st.walkMode && !HyperLabState.walkModeNow
+            HyperLabState.walkModeView = { AnyView(EmptyView()) }
+            st.setWalkMode(true); let on = st.walkMode && HyperLabState.walkModeNow && st.sideTab == 8
+            HyperLabState.hyperIdle = true; HyperLabState.walkShut = false
+            st.setWalkMode(false); let off = !st.walkMode && !HyperLabState.walkModeNow && st.sideTab == 3 && HyperLabState.walkShut && !HyperLabState.hyperIdle
+            st.sideTab = 1; st.setWalkMode(true); st.sideTab = 5; st.setWalkMode(false); let kept = st.sideTab == 5   // さんぽの間に選んだタブはそのまま
+            HyperLabState.walkModeView = keepView; HyperLabState.walkShut = keepShut; HyperLabState.walkModeNow = false; HyperLabState.hyperIdle = false
+            check(noView && on && off && kept, "1 つの窓の超球｜さんぽ：さんぽにすると右のパネルはさんぽのタブ・戻すと前のタブと「さんぽの窓は止める」に戻る（さんぽの間に選んだタブはそのまま）・さんぽの画面がない時（iPad）は切りかえない")
         }
         do {                                                             // 潰した時の遠近（玉ねぎ）：潰すと、捨てた z の向きの深さで殻ごと camW／(camW − 深さ) 倍。潰していない時・アナロジーを捨てるモードでは変わらない
             let st = HyperLabState(); st.lzw = 3; st.hide3 = 2

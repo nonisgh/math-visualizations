@@ -133,6 +133,7 @@ final class AppModel: ObservableObject {
             guard let self, i >= 0, i < ids.count else { return AnyView(EmptyView()) }
             return AnyView(PanelContent(model: self, id: ids[i]).spaceControls())
         }
+        HyperLabState.walkModeView = { [unowned self] in AnyView(WalkModeArea(model: self)) }   // 1 つの窓の「さんぽ」の画面（景色と地図）
         HyperLabState.walkRendererGet = { [weak r = self.r] in r }   // 4D 球アナロジーの「さんぽの景色」の画面が、同じ Renderer で描く
         HyperLabState.walkShells = (get: { [unowned self] in self.r.set.shellNEff }, set: { [weak self] n in self?.r.set.shellN = n; self?.changed() })
     }
@@ -343,7 +344,8 @@ struct S3WalkApp: App {
             }
             // 試作（Metal で描き直しているもの）
             CommandMenu("試作") {
-                Button("超球 ⇄ さんぽの窓") { HyperLabWindow.flip() }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button("超球 ⇄ さんぽ（1 つの窓で切りかえ）") { HyperLabWindow.flip() }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button("さんぽの窓（前の形）を出す") { HyperLabWindow.showWalkWindow() }
                 Button("次元おりがみ（光で描く）") { ProtoWindows.open("tess", "次元おりがみ（光で描く試作）", TessLabView()) }.keyboardShortcut("k", modifiers: [.command, .shift])
                 Button("次元おりがみ（ネイティブ版・移植の第 1 歩）") { ProtoWindows.open("origami", "次元おりがみ（ネイティブ版）", OrigamiView()) }.keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("超立方体の 8 部屋を歩く") { ProtoWindows.open("tesswalk", "超立方体の 8 部屋を歩く（試作）", TessWalkView()) }.keyboardShortcut("u", modifiers: [.command, .shift])
@@ -802,6 +804,101 @@ final class PoleOverlay: NSView {
     }
 }
 
+/// 1 つの窓の「さんぽ」の画面：さんぽの景色を大きく、地図はさんぽの窓と同じ置き方で横に（地図の置き方・幅・左右はさんぽの窓と同じ設定）
+struct WalkModeArea: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        let showMaps = model.mapMode == .docked
+        GeometryReader { geo in
+            let w = CGFloat(max(220, min(model.r.set.mapWidth, Double(geo.size.width) - 360)))
+            HStack(spacing: 0) {
+                if showMaps && model.r.set.mapLeft {
+                    MapsArea(model: model).frame(width: w)
+                    SplitHandle(vertical: false) { d in model.r.set.mapWidth = max(220, Double(w) + Double(d)); model.changed() } onEnd: { model.changed() }
+                }
+                ZStack(alignment: .topLeading) {
+                    WalkModeScene(model: model)
+                    HUDView(model: model)
+                    if model.mapMode == .corner {
+                        CornerMap(corner: model.b(\.mapCorner), size: model.b(\.mapMini), home: { model.mapRenderer.home() }, dock: { model.setMap(.docked) }) {
+                            MapPane(model: model, slot: 0)
+                        }
+                    }
+                }
+                .frame(minWidth: 360, maxWidth: .infinity)
+                if showMaps && !model.r.set.mapLeft {
+                    SplitHandle(vertical: false) { d in model.r.set.mapWidth = max(220, Double(w) - Double(d)); model.changed() } onEnd: { model.changed() }
+                    MapsArea(model: model).frame(width: w)
+                }
+            }
+        }
+        .background(Color.black)
+    }
+}
+struct WalkModeScene: NSViewRepresentable {
+    let model: AppModel
+    func makeNSView(context: Context) -> WalkModeMTK {
+        let v = WalkModeMTK(frame: .zero, device: model.r.device)
+        v.model = model; v.setup(); return v
+    }
+    func updateNSView(_ v: WalkModeMTK, context: Context) {}
+}
+/// さんぽの景色（1 つの窓の「さんぽ」）：さんぽの窓と同じ Renderer の「描く」を呼ぶ。新しいコマ（frameCount が進んだ）か大きさが変わった時だけ描く。
+///   歩く計算は、さんぽの窓が描いていなければここから進める（driveIfIdle）。ドラッグ・スクロールで見回し（⇧ で進む向き。さんぽの窓と同じ）
+final class WalkModeMTK: MTKView, MTKViewDelegate {
+    weak var model: AppModel?
+    private var lastFrame = -1, lastSize = CGSize.zero, sizeT = 0.0, dragLast: NSPoint?
+    private weak var poles: PoleOverlay?
+    func setup() {
+        colorPixelFormat = .rgba16Float; colorspace = CGColorSpace(name: CGColorSpace.extendedSRGB)   // さんぽの窓と同じ（EDR）
+        (layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = true
+        layer?.isOpaque = true
+        framebufferOnly = true; autoResizeDrawable = false; preferredFramesPerSecond = 60; delegate = self
+        let po = PoleOverlay(frame: bounds); po.autoresizingMask = [.width, .height]; addSubview(po); poles = po
+    }
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func draw(in view: MTKView) {
+        guard let r = model?.r, !VideoExport.shared.rendering else { return }
+        r.driveIfIdle()
+        let bs = window?.backingScaleFactor ?? 2, k = r.set.cine ? 1 : (r.set.quiet ? r.set.quietScaleEff : r.set.scale)
+        let want = CGSize(width: max(8, (bounds.width * bs * k).rounded()), height: max(8, (bounds.height * bs * k).rounded()))
+        if drawableSize != want { drawableSize = want }
+        let hz = max(60, window?.screen?.maximumFramesPerSecond ?? 60), fps = r.set.quiet ? hz / max(1, hz / 30) : hz / max(1, hz / 60)
+        if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
+        let now = CACurrentMediaTime(), sz = drawableSize
+        if sz != lastSize { sizeT = now }
+        if r.frameCount == lastFrame && sz == lastSize && now - sizeT > 0.6 { return }
+        guard sz.width >= 8, sz.height >= 8, let rpd = currentRenderPassDescriptor, let d = currentDrawable, let cb = r.queue.makeCommandBuffer() else { return }
+        lastFrame = r.frameCount; lastSize = sz
+        r.encode(cb, rpd, colorPixelFormat, Int(sz.width), Int(sz.height))
+        cb.present(d); cb.commit()
+        r.noteOuterFrame()
+        var ls = r.poleLabels(aspect: Double(sz.width / max(1, sz.height)))
+        let en = HyperLabState.poleENNow
+        if en { for i in ls.indices { ls[i].name = MapRenderer.poleNameToEN(ls[i].name) } }
+        poles?.serif = en; poles?.update(ls)
+    }
+    override func mouseDown(with e: NSEvent) { dragLast = e.locationInWindow; window?.makeFirstResponder(self); SliderFocus.shared.clear() }
+    override func mouseUp(with e: NSEvent) { dragLast = nil }
+    override func mouseDragged(with e: NSEvent) {
+        guard let last = dragLast else { return }
+        let p = e.locationInWindow; dragLast = p
+        look(Double(p.x - last.x) * 0.3, Double(p.y - last.y) * 0.3, steer: e.modifierFlags.contains(.shift))
+    }
+    override func scrollWheel(with e: NSEvent) {
+        let k = e.hasPreciseScrollingDeltas ? 0.15 : 3.0
+        look(-Double(e.scrollingDeltaX) * k, Double(e.scrollingDeltaY) * k, steer: e.modifierFlags.contains(.shift))
+    }
+    private func look(_ dx: Double, _ dy: Double, steer: Bool) {
+        guard let r = model?.r else { return }
+        if steer { r.cam.az += dx; r.cam.el += dy } else { r.cam.hy += dx; r.cam.hp += dy }
+        r.cam.clampAngles(free: r.set.free360)
+        if r.set.free360 && abs(r.cam.el) > 60 { r.rebaseBody() }
+    }
+}
+
 /// 中の景色の窓。キーとマウスを受けて、Renderer に渡す
 final class WalkView: MTKView {
     weak var model: AppModel?
@@ -833,9 +930,9 @@ final class WalkView: MTKView {
             //   さんぽの窓を止めている時・操作モードの時は、キーはさんぽの操作が先（W・A・S・D で歩く、O で向き、N で背景など）。4 とスペースだけ超球の窓のもの
             if e.type == .keyDown, !e.isARepeat, NSApp.keyWindow != nil, NSApp.keyWindow === HyperLabWindow.window, !(NSApp.keyWindow?.firstResponder is NSText),
                !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control), let c = e.charactersIgnoringModifiers,
-               !(HyperLabState.walkShut || HyperLabState.opModeNow) || c == "4" || c == " " || c == "0" || c == "9", HyperLabState.hyperKey?(c) == true { return nil }   // 0・9：見る向きのキー（さんぽでは使っていない）
+               !(HyperLabState.walkShut || HyperLabState.opModeNow || HyperLabState.walkModeNow) || c == "4" || c == " " || c == "0" || c == "9" || c == "\t", HyperLabState.hyperKey?(c) == true { return nil }   // 0・9：見る向きのキー（さんぽでは使っていない）
             // 歩くキー：さんぽの窓が前の時。「さんぽの窓は止める」の間は、超球の窓が前でも（文字や数字を打っている時は除く）
-            let viaHyper = (HyperLabState.walkShut || HyperLabState.opModeNow) && NSApp.keyWindow != nil && NSApp.keyWindow === HyperLabWindow.window && !(NSApp.keyWindow?.firstResponder is NSText)
+            let viaHyper = (HyperLabState.walkShut || HyperLabState.opModeNow || HyperLabState.walkModeNow) && NSApp.keyWindow != nil && NSApp.keyWindow === HyperLabWindow.window && !(NSApp.keyWindow?.firstResponder is NSText)
             guard let self, self.window?.isKeyWindow == true || viaHyper else { return e }
             if e.type == .flagsChanged { self.flags(e); return e }
             // ショートカットキーの設定でキーを待っている時：次に押したキーをその操作のキーに（Esc でやめる、⌫ でキーなし）
@@ -904,7 +1001,7 @@ final class WalkView: MTKView {
         // 60 fps の時は、画面の速さを割り切れる速さのうち 60 以上でいちばん遅いもの（144Hz → 72、120Hz → 60、60Hz → 60）。
         //   60 のままだと 144Hz の画面では 3 コマに 1 回（48 fps）になる
         let hz = max(60, window?.screen?.maximumFramesPerSecond ?? 60)
-        let fps = quiet ? hz / max(1, hz / 30) : (renderer.set.fps60 || HyperLabState.walkShut || HyperLabState.boostWalk) ? hz / max(1, hz / 60) : hz   // 4D 球アナロジーのダイブ・追う間も 60 くらい（超球の窓の上限と同じ）
+        let fps = quiet ? hz / max(1, hz / 30) : (renderer.set.fps60 || HyperLabState.walkShut || HyperLabState.walkModeNow || HyperLabState.boostWalk) ? hz / max(1, hz / 60) : hz   // 4D 球アナロジーのダイブ・追う間も 60 くらい（超球の窓の上限と同じ）
         if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
     }
 
@@ -913,7 +1010,7 @@ final class WalkView: MTKView {
     private var okStreak = 0, badStreak = 0, cap = 1.0, capT = CACurrentMediaTime(), boostSeen = false
     let logFPS = CommandLine.arguments.contains("--log")
     func autoScale(_ r: Renderer) {
-        guard r.set.autoQ, !r.set.quiet, r.fps > 0, !r.idle else { return }   // 止まって描き直していない時・静かモードの時は、細かさを変えない
+        guard r.set.autoQ, !r.set.quiet, r.fps > 0, !r.idle, !HyperLabState.walkModeNow else { return }   // 1 つの窓の「さんぽ」の間は、隠れたこの窓の速さで決めない   // 止まって描き直していない時・静かモードの時は、細かさを変えない
         let target = Double(preferredFramesPerSecond), now = CACurrentMediaTime(), budget = 1000 / target
         if now - capT > 30 { cap = 1.0 }                        // 上限は 30 秒で忘れる（場面が軽くなったら、また細かく）
         var sc = r.set.scale
@@ -971,7 +1068,7 @@ final class WalkView: MTKView {
 
     // ---- キー ----
     func key(_ e: NSEvent) {
-        renderer.shiftFast = e.modifierFlags.contains(.shift) && window?.isKeyWindow == true   // 超球の窓が前の時の ⇧ は超球の操作（Z-W など）なので、歩く速さには使わない
+        renderer.shiftFast = e.modifierFlags.contains(.shift) && (window?.isKeyWindow == true || HyperLabState.walkModeNow)   // 超球の窓が前の時の ⇧ は超球の操作（Z-W など）なので、歩く速さには使わない
         if e.isARepeat { return }
         renderer.keys.insert(e.keyCode)
         let r = renderer
@@ -1028,7 +1125,7 @@ final class WalkView: MTKView {
         model?.changed()
     }
     func flags(_ e: NSEvent) {
-        renderer.shiftFast = e.modifierFlags.contains(.shift) && window?.isKeyWindow == true
+        renderer.shiftFast = e.modifierFlags.contains(.shift) && (window?.isKeyWindow == true || HyperLabState.walkModeNow)
         if e.modifierFlags.contains(.command) { renderer.keys.removeAll() }   // ⌘ を押している間は keyUp が来ないことがある
     }
 

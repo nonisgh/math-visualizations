@@ -1214,7 +1214,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime(), dt = min(0.05, now - lastT); lastT = now
         if VideoExport.shared.rendering && !VideoExport.shared.liveRun && side == .right && !overview { return }   // 動画を書き出している間は、右の画面を止めて（GPU を書き出しに回す）
         #if os(macOS)
-        if owner && st.shutAuto {                                        // 前の窓だけ描く：どちらの窓が前（キー）かで、瞬時に切りかえ
+        if owner && HyperLabState.walkModeNow {                          // 1 つの窓の「さんぽ」：さんぽの景色と地図はこの窓で描くので、止めない
+            if HyperLabState.walkShut { HyperLabState.walkShut = false }
+            if HyperLabState.hyperIdle { HyperLabState.hyperIdle = false }
+        } else if owner && st.shutAuto {                                 // 前の窓だけ描く：どちらの窓が前（キー）かで、瞬時に切りかえ
             let hk = HyperLabWindow.window?.isKeyWindow ?? false, wk = HyperLabWindow.walkWindow?.isKeyWindow ?? false
             if HyperLabState.walkShut != hk { HyperLabState.walkShut = hk }
             let idle = wk && !hk; if HyperLabState.hyperIdle != idle { HyperLabState.hyperIdle = idle }
@@ -1232,7 +1235,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()); fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps・GPU %.1f＋%.1f ms・画質 %.0f%%", f, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
         if frozen { return }
         // 前の窓だけ描く（自動）で、さんぽの窓が前の時：この窓の画面はオフ（真っ暗を 1 回だけ出して、あとは描かない）
-        if HyperLabState.hyperIdle {
+        // 1 つの窓の「さんぽ」の間も同じ（超球の画面はさんぽの景色の下に隠れている。計算・音はいつもの速さのまま）
+        if HyperLabState.hyperIdle || HyperLabState.walkModeNow {
             if !offShown, let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() {
                 let rp = MTLRenderPassDescriptor()
                 rp.colorAttachments[0].texture = dr.texture; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store

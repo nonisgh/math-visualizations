@@ -161,6 +161,8 @@ final class MapRenderer: NSObject, MTKViewDelegate {
     private var arrowDir: [Int: SIMD3<Float>] = [:], arrowT = CACurrentMediaTime(), arrowDt: Float = 1.0 / 60   // 円すいの向き（なめらかに回す）
     var target = SIMD3<Double>(0, 0, 0)
     var onLabels: (([(CGPoint, MapLabel, Bool)]) -> Void)?
+    /// 地図の札の行き先を、画面ごとに（同じ地図を 2 つの窓に出す時：さんぽの窓と、1 つの窓の「さんぽ」）。ない画面は onLabels へ
+    static var viewSinks = NSMapTable<MTKView, MapLabelSinkBox>.weakToStrongObjects()
     private var blackSize: CGSize?                                   // 真っ黒を出した大きさ（4D 球アナロジーで「さんぽの窓は止める」の間）
     var backingScale: CGFloat = 2
     /// 縦横この倍の大きさに描いてから縮める（2 ＝ 1 画素に 4 倍のマルチサンプル × 4 ＝ 16 点。線のふちがなめらか）。静かモードは 1
@@ -513,6 +515,10 @@ final class MapRenderer: NSObject, MTKViewDelegate {
     // ---- MTKViewDelegate ----
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
+        #if os(macOS)
+        if let w = view.window, !w.isVisible { return }                  // 隠した窓の地図は描かない（もう 1 つの画面と取り合わないように）
+        #endif
+        let sink = Self.viewSinks.object(forKey: view)?.f ?? onLabels
         let tNow = CACurrentMediaTime(); arrowDt = Float(max(0, min(0.1, tNow - arrowT))); arrowT = tNow
         if HyperLabState.walkShut {                                      // 4D 球アナロジーで「さんぽの窓は止める」：真っ黒を 1 回だけ
             if blackSize != view.drawableSize, let d = view.currentDrawable, let cb = queue.makeCommandBuffer() {
@@ -520,7 +526,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
                 rp.colorAttachments[0].texture = d.texture; rp.colorAttachments[0].loadAction = .clear
                 rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1); rp.colorAttachments[0].storeAction = .store
                 cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
-                cb.present(d); cb.commit(); blackSize = view.drawableSize; onLabels?([])
+                cb.present(d); cb.commit(); blackSize = view.drawableSize; sink?([])
             }
             return
         }
@@ -528,7 +534,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         guard let drawable = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
         let placed = encodeSS(cb, into: drawable.texture, fmt: view.colorPixelFormat)
         cb.present(drawable); cb.commit()
-        onLabels?(placed)
+        sink?(placed)
     }
     /// 縦横 superSample 倍の大きさに、4 倍のマルチサンプルで描いて、縮めて target へ（超球の試作の左と同じ方式）。
     ///   線の太さ・ふちのぼかし・玉の大きさは画面の点で決めているので、描く間だけ backingScale も同じ倍にする（見た目の太さは変わらない）。
@@ -1000,3 +1006,6 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         return placed
     }
 }
+
+/// 地図の札を受ける入れ物（MapRenderer.viewSinks）
+final class MapLabelSinkBox { let f: ([(CGPoint, MapLabel, Bool)]) -> Void; init(_ f: @escaping ([(CGPoint, MapLabel, Bool)]) -> Void) { self.f = f } }

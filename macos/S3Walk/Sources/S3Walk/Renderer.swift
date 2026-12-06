@@ -327,7 +327,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var gapRun = 0.0
     private var fpsN = 0, fpsT0 = CACurrentMediaTime(), gpuSum = 0.0, gpuN = 0
     private var lastT = CACurrentMediaTime()
-    private var drawT = CACurrentMediaTime()                          // さんぽの画面が最後に描かれた時（driveIfIdle 用）
+    private(set) var drawT = CACurrentMediaTime()                          // さんぽの画面が最後に描かれた時（driveIfIdle 用）
     private let gpuLock = NSLock()
     var onStats: ((Renderer) -> Void)?
     private(set) var drawSize = CGSize(width: 1, height: 1)
@@ -776,6 +776,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// さんぽの画面が描かれていない時（iPad で 4D 球アナロジーを全画面で出している時など）に、ほかの画面から歩く計算を進める。
     ///   さんぽの窓を止めている間（walkShut）も、超球の画面のコマごとにここで進める（別々の時計だと、絵の 1 コマごとの進みが不ぞろいになる）。
     ///   さんぽの画面が描いている間は何もしない（2 重に進めない）
+    /// ほかの画面（1 つの窓の「さんぽ」）がこの景色を描いた：さんぽの窓が描いていない時は、ここで fps を数えて、表示と保存（onStats）を回す
+    func noteOuterFrame() {
+        let now = CACurrentMediaTime()
+        guard now - drawT > 0.12 else { return }
+        fpsN += 1
+        if now - fpsT0 >= 0.5 { fps = Double(fpsN) / (now - fpsT0); fpsN = 0; fpsT0 = now; onStats?(self) }
+    }
     func driveIfIdle() {
         let now = CACurrentMediaTime()
         guard !HyperLabState.pauseNow else { lastT = now; return }

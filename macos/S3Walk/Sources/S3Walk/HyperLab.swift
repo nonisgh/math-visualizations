@@ -52,6 +52,8 @@ struct HyperLabView: View {
             } }
             .coordinateSpace(name: "hlsplit")
             .background(Color(red: 0.12, green: 0.16, blue: 0.23))
+            // 1 つの窓の「さんぽ」：超球の画面の上に、さんぽの景色と地図を大きく重ねる（超球の画面は下で計算だけ続ける）。パネル・帯・浮かぶものはこの上
+            .overlay { if st.walkMode, let v = HyperLabState.walkModeView { v().transition(.opacity) } }
             // 新しい並びのシースルー：右のパネルと下の帯を、景色の上に透かして重ねる（ほかの浮かぶものはこの上）
             .overlay {
                 if st.sideUI && ((!st.panelHidden && st.sideSee) || (st.barSee && barShown)) {
@@ -391,12 +393,20 @@ struct HyperLabView: View {
 /// Mac：Metal 版の試作を別の窓で
 enum HyperLabWindow {
     static var window: NSWindow?
-    /// 超球の窓とさんぽの窓を入れかえる（⇧⌘J）
+    /// 超球 ⇄ さんぽ（⇧⌘J）：この窓の画面を切りかえる（窓がなければ開く）
     static func flip() {
-        if let w = window, w.isKeyWindow, let wk = walkWindow { wk.makeKeyAndOrderFront(nil) } else { open() }
+        if window == nil { open(); return }
+        window?.makeKeyAndOrderFront(nil); HyperLabState.toggleWalkMode?()
     }
     /// さんぽの窓（球面さんぽ）
     static var walkWindow: NSWindow? { NSApp.windows.first { $0 !== window && $0.isVisible && $0.title.hasPrefix("球面さんぽ") } }
+    /// 隠したさんぽの窓（前の形。メニューからまた出す）
+    static weak var walkWinRef: NSWindow?
+    static func hideWalk() {
+        guard window != nil, let wk = walkWindow else { return }
+        walkWinRef = wk; wk.orderOut(nil); window?.makeKeyAndOrderFront(nil)
+    }
+    static func showWalkWindow() { (walkWindow ?? walkWinRef)?.makeKeyAndOrderFront(nil) }
     static func open() {
         if let w = window { w.makeKeyAndOrderFront(nil); return }
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -404,7 +414,8 @@ enum HyperLabWindow {
         w.contentView = NSHostingView(rootView: HyperLabView())
         w.setFrameAutosaveName("S3WalkHyperLab"); if !w.setFrameUsingName("S3WalkHyperLab") { w.center() }
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-            window = nil; HyperLabState.walkShut = false
+            window = nil; HyperLabState.walkShut = false; HyperLabState.walkModeNow = false
+            if let wk = walkWinRef, !wk.isVisible { wk.makeKeyAndOrderFront(nil) }   // さんぽの窓を隠していたら、出す（アプリが窓なしにならないように）
         }
         window = w; w.makeKeyAndOrderFront(nil)
     }

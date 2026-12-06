@@ -369,6 +369,22 @@ final class HyperLabState: ObservableObject {
     @Published var sideUI = true                                      // 新しい並び（右に縦のパネル・下に基本操作の帯）。切ると前の並び
     @Published var sideTab = 0                                        // 右の縦のパネルで開いているタブ
     @Published var sideSee = true                                     // 新しい並びのパネルと帯を、景色の上に透かして重ねる
+    /// 1 つの窓の「超球｜さんぽ」：さんぽにすると、この窓いっぱいにさんぽの景色（地図つき）を出す。キーは歩く操作に
+    @Published var walkMode = false
+    @Published var hideWalkWin = true                                 // 起動したら、さんぽの窓（前の形）は隠しておく（この窓の「さんぽ」で見る。メニューからいつでも出せる）
+    private var tabBeforeWalk: Int?
+    func setWalkMode(_ on: Bool) {
+        guard on != walkMode, !on || Self.walkModeView != nil else { return }
+        walkMode = on; Self.walkModeNow = on
+        if on { tabBeforeWalk = sideTab; sideTab = 8 }                 // 右のパネルは「さんぽ」のタブに（戻したら前のタブへ）
+        else {
+            if let t = tabBeforeWalk, sideTab == 8 { sideTab = t }
+            tabBeforeWalk = nil
+            Self.hyperIdle = false
+            if !shutAuto { Self.walkShut = shutWalk }
+        }
+        version &+= 1
+    }
     @Published var sideAlpha = 0.55                                   // そのパネルの濃さ（カードは少し濃く）
     @Published var barSee = false                                     // 下の帯を景色に重ねて透かす（切：景色の下に並べる）
     @Published var barAlways = true                                   // 下の帯をいつも出す（右のパネルを隠しても残る）
@@ -703,6 +719,12 @@ final class HyperLabState: ObservableObject {
     static var opModeNow = false
     /// 前の窓だけ描く（自動）の時：さんぽの窓が前で、超球の窓は控えめに描く（1 秒 30 コマ）
     static var shutAuto = false, hyperIdle = false
+    /// 1 つの窓で「さんぽ」を出している間（キーは歩く操作へ・超球の画面は描かずに計算だけ・さんぽの景色はこの窓の大きな画面で）
+    static var walkModeNow = false
+    /// さんぽの画面（景色と地図）を作る：Mac のアプリが入れる（iPad はなし。その時は切りかえも出さない）
+    static var walkModeView: (() -> AnyView)? = nil
+    /// メニューの「超球 ⇄ さんぽ」から切りかえる
+    static var toggleWalkMode: (() -> Void)? = nil
     /// さんぽの景色の画面（ワイプ）を低負荷で描く（WalkWipe が読む）
     static var wipeLow = true
     static var quietNow = false                                        // 今、超球の窓を静かに描くか（hyperQ とさんぽの静かモードから。持ち主の画面が毎コマ決める）
@@ -800,7 +822,7 @@ final class HyperLabState: ObservableObject {
         .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),
         .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("glareAuto2", \.glareAuto),
-        .b("shutWalk", \.shutWalk), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
+        .b("shutWalk", \.shutWalk), .b("hideWalkWin", \.hideWalkWin), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
         .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),
         .i("showMode", \.showMode), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),

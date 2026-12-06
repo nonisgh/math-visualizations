@@ -385,6 +385,10 @@ struct HLHooks: ViewModifier {
                 }
                 st.bump()
             }
+            HyperLabState.toggleWalkMode = { [weak hs] in if let st = hs { st.setWalkMode(!st.walkMode) } }
+            #if os(macOS)
+            if st.hideWalkWin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { HyperLabWindow.hideWalk() } }   // さんぽの窓（前の形）は隠しておく
+            #endif
             HyperLabState.hyperKey = { [weak hs] c in
                 guard let st = hs else { return false }
                 switch c {
@@ -396,6 +400,7 @@ struct HLHooks: ViewModifier {
                 case "0": st.resetViews(); st.bump(); return true          // 左右の見る向き（カメラ）だけを正面へ（4D の角度は変えない）
                 case "9": st.alignRightToLeft(); st.bump(); return true    // 右の超球の見る角度を、左の球の角度へそろえる
                 case "k", "K": st.knifeOn.toggle(); if !st.knifeOn { st.knifeLon = nil; st.knifeDown = false }; st.bump(); return true
+                case "\t": guard HyperLabState.walkModeView != nil else { return false }; st.setWalkMode(!st.walkMode); return true   // Tab：超球 ⇄ さんぽ
                 default: return false
                 }
             }
@@ -415,7 +420,7 @@ struct HLHooks: ViewModifier {
         .onChange(of: st.wipeLow) { _, v in HyperLabState.wipeLow = v }
         // 窓を閉じた（iPad は全画面を閉じた）：さんぽはまた描く・音も止める
         .onChange(of: st.opMode) { _, v in HyperLabState.opModeNow = v }
-        .onDisappear { HyperLabState.opModeNow = false; HyperLabState.walkShut = false; HyperLabState.shutAuto = false; HyperLabState.hyperIdle = false; HyperSound.shared.stop() }
+        .onDisappear { HyperLabState.walkModeNow = false; HyperLabState.toggleWalkMode = nil; HyperLabState.opModeNow = false; HyperLabState.walkShut = false; HyperLabState.shutAuto = false; HyperLabState.hyperIdle = false; HyperSound.shared.stop() }
     }
 }
 
@@ -636,17 +641,29 @@ extension HyperLabView {
     var basicBar: some View {
         HLScaled(s: CGFloat(st.uiScale), maxH: 80) {
             HStack(spacing: 6) {
+                if HyperLabState.walkModeView != nil {                   // 1 つの窓の画面の切りかえ：超球 ⇄ さんぽ（景色と地図）
+                    Picker("", selection: Binding(get: { st.walkMode }, set: { v in withAnimation(.easeInOut(duration: 0.2)) { st.setWalkMode(v) } })) {
+                        Text("超球").tag(false); Text("さんぽ").tag(true)
+                    }
+                    .pickerStyle(.segmented).frame(width: 112).labelsHidden()
+                    .help("この窓の画面を切りかえる。超球：4D の超球とアナロジー。さんぽ：さんぽの景色と地図を大きく（歩くキーがそのまま効く）。Tab・⇧⌘J でも")
+                    Rectangle().fill(Color(red: 0.2, green: 0.25, blue: 0.33)).frame(width: 1, height: 18)
+                }
                 HLBasicWalk(st: st)
                 Rectangle().fill(Color(red: 0.2, green: 0.25, blue: 0.33)).frame(width: 1, height: 18)
-                hlDiveButton
-                Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
-                    .pickerStyle(.segmented).frame(width: 110).labelsHidden().help("ダイブの行き先。一人称：自分の目へ。三人称：走る自分（彗星）を斜め後ろから追う")
-                hlRotateMenu
+                if !st.walkMode {                                        // 超球の画面だけの操作（さんぽの画面の間はしまう）
+                    hlDiveButton
+                    Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
+                        .pickerStyle(.segmented).frame(width: 110).labelsHidden().help("ダイブの行き先。一人称：自分の目へ。三人称：走る自分（彗星）を斜め後ろから追う")
+                    hlRotateMenu
+                }
                 HLWalkPopButton(st: st)
-                HLCutButton(st: st) { panelTab3 }
-                HLSpaceButton(st: st) { panelTab4; setSpace }
+                if !st.walkMode {
+                    HLCutButton(st: st) { panelTab3 }
+                    HLSpaceButton(st: st) { panelTab4; setSpace }
+                }
                 RecordPanelButton()
-                Button("初期位置") { st.reset() }
+                if !st.walkMode { Button("初期位置") { st.reset() } }
                 Spacer(minLength: 4)
                 hlZoomButtons
                 Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden.toggle() } } label: { Label(st.barAlways ? "右のパネル" : "パネルを隠す", systemImage: st.barAlways ? "sidebar.right" : "rectangle.split.2x1.slash") }
