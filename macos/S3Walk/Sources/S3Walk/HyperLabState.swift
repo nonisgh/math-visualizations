@@ -76,15 +76,17 @@ final class HyperLabState: ObservableObject {
     var zSwapOK: Bool { [0, 1, 2, 4].contains(lzw) || (p3 && hide3 == 2) }
     func pressRightAxis(_ k: Int) {
         guard (0...2).contains(k), k != 2 || zSwapOK else { return }
-        if swapAxis == 2 && !wHide { swapAxis = -1 }                    // ほかの所で z の入れかえが切れていた
+        //   z の入れかえは、ふだんの形（base：3D球アナロジーを入れていれば wHide 切、切っていれば入）から反対へ。もう一度で base へ戻す
+        let base = !analogyOn
+        if swapAxis == 2 && wHide == base { swapAxis = -1 }             // ほかの所で z の入れかえが切れていた
         let prev = swapAxis
         if prev >= 0 {                                                   // 前の入れかえを戻す
-            if prev == 2 { if wHide { toggleWHide() } } else { swapTween(prev, swapKeep) }
+            if prev == 2 { if wHide != base { toggleWHide() } } else { swapTween(prev, swapKeep) }
             swapAxis = -1
         }
         if prev != k {
             swapAxis = k
-            if k == 2 { if !wHide { toggleWHide() } } else { swapKeep = k == 0 ? wxDeg : wyDeg; swapTween(k, 90) }
+            if k == 2 { if wHide == base { toggleWHide() } } else { swapKeep = k == 0 ? wxDeg : wyDeg; swapTween(k, 90) }
         }
         bump()
     }
@@ -109,6 +111,15 @@ final class HyperLabState: ObservableObject {
     /// アナロジーを捨てるモード（z(w) の札をクリック）：右の超球だけ Z-W を −90° 回して、アナ極（w の＋）を z 軸の先へ。
     ///   左の 3D 球の形はそのまま、縦の札が z(w) → z になる（左の縦の w が、右の z の所に来るので）。0.6 秒でなめらかに
     var wHide = false, wHideFrom = 0.0, wHideT0 = -9.0
+    /// 3D球アナロジー（3D球のタブのスイッチ。覚える）：入れている時（ふだん）は、左の 3D 球の縦 w が右の超球の 4 次元の奥（真ん中へつぶれる w）に当たる。
+    ///   切ると、初めから「アナロジーを捨てる」形（右の超球の z を消して、アナ極を z の先へ＝wHide）で始まる。初期位置もこの形へ。右の z の札で一時的に入れかえられる
+    @Published var analogyOn = true
+    func setAnalogy(_ on: Bool) {
+        analogyOn = on
+        if swapAxis == 2 { swapAxis = -1 }
+        if wHide == on { toggleWHide() }                                 // wHide ＝ アナロジーを切っている（0.6 秒でなめらかに）
+        bump()
+    }
     func wHideK() -> Double {
         let to = wHide ? 1.0 : 0.0, t = (CACurrentMediaTime() - wHideT0) / 0.6
         if t >= 1 { return to }
@@ -192,19 +203,66 @@ final class HyperLabState: ObservableObject {
     @Published var cutRef = 0
     @Published var cutAngDeg = 0.0                                    // 切り欠きの位置（画面に固定：0° 手前・90° 右／物体に固定：経度）
     @Published var cutWDeg = 120.0                                    // 開き具合
+    // くさびの芯の面（物体に固定・ポリゴンカット・ナイフ）：3D の「y 軸のまわり」は、4D では 2 枚の切り口が合わさる面（芯）が Y-W 面。
+    //   0 W-X・1 W-Y（ふだん）・2 W-Z・3 X-Y・4 X-Z・5 Y-Z。角度は残りの 2 本の面ではかる（芯 W-Y なら X-Z 面＝殻の経度）。
+    //   芯に w が入らない 3 つは角度の面に w が入るので、アナ側とカタ側の殻で切れる所がずれる（4D らしい切り方）
+    @Published var cutSpine = 1
+    static let spineNames = ["W-X", "W-Y", "W-Z", "X-Y", "X-Z", "Y-Z"]
+    /// 芯 s の角度をはかる面の 2 本（P, Q）：角度 φ の向きは −cosφ·P ＋ sinφ·Q（芯 W-Y で SphereGeometry の経度 x ＝ −cosφ・z ＝ sinφ と同じ）。シェーダーの cutPQ と同じ表
+    static func spinePQ(_ s: Int) -> (Int, Int) { let k = max(0, min(5, s)); return ([1, 0, 0, 2, 1, 0][k], [2, 2, 1, 3, 3, 3][k]) }
+    func spineDir(_ ph: Double) -> SIMD4<Double> { let (p, q) = Self.spinePQ(cutSpine); var v = SIMD4<Double>(); v[p] = -cos(ph); v[q] = sin(ph); return v }
+    /// 4D の点（超球の座標）の、芯のまわりの角度。芯の上（角度の面の成分がない）なら nil
+    func spineAngle(_ v: SIMD4<Double>) -> Double? { let (p, q) = Self.spinePQ(cutSpine); guard hypot(v[p], v[q]) > 1e-3 else { return nil }; return atan2(v[q], -v[p]) }
+    /// 芯に w が入っているか（ナイフはこの 3 つだけ：いちばん外の殻 w ＝ 0 の上で角度が決まる）
+    var spineHasW: Bool { cutSpine <= 2 }
     var cutPhi = Double.pi * 1.75, polyArm = 0                        // ポリゴンカットの中心の経度（押した時に決める）・押した回数
     @Published var knifeOn = false                                   // ナイフモード（K）：右の超球をドラッグすると、y 軸のまわりにその経度から切れていく
     @Published var knifeMove = false                                 // ナイフのドラッグ：true 開き具合の切り欠きがナイフに付いてくる・false 引いて広げる
     var knifePtr: CGPoint? = nil, knifeStart = CGPoint.zero, knifeDown = false, knifeHover: CGPoint? = nil, knifeLon: Double? = nil   // 画面の上のナイフ（点）・押した所・押している間・押さずに指している所・指している経度（刃の線）
-    // 切り方：0 くさび（画面に固定・物体に固定・ポリゴンカット）・1 平面で切る（その平面より手前を消す）・2 4D で切る（超平面 w′ ＝ 一定の切り口だけ見る。ウェブ版の切断面）
+    // 切り方：0 くさび・1 平面で切る（その平面より手前を消す）。どちらも画面に固定・物体に固定・ポリゴンカット（cutRef）から選ぶ。2 4D で切る（超平面 w′ ＝ 一定の切り口だけ見る。ウェブ版の切断面）
     @Published var cutKind = 0
-    @Published var planeDir = 0                                       // 平面の向き：0 画面の手前・1 右・2 上（画面に固定）・3 x・4 y・5 z（物体に固定）
+    @Published var planeDir = 0                                       // 平面の向き（画面に固定）：0 手前・1 右・2 上
+    @Published var planeAx = 0                                        // 平面の向き（物体に固定）：0 x・1 y・2 z（その軸のプラス側を消す）
+    var planeN = SIMD3<Double>(0, 0, 1)                               // 平面の向き（ポリゴンカット）：押した時に手前を向いていた向き（右の超球の座標）
+    /// ポリゴンカット（くさび・平面）：今の手前で切り直す（決めるのは右の超球を描く係）
+    func armPoly() { if cutOn && cutKind <= 1 && cutRef == 2 { polyArm &+= 1 } }
     @Published var cutPos = 0.0                                       // 切り口の位置（−1〜1。平面は半径の何倍か、4D は w′ ＝ cutPos × R）
     @Published var cutSweep = false                                   // 切り口を自動で行ったり来たり
     @Published var cut4Axis = 3                                       // 4D で切る向き（超平面の法線）：0 x′・1 y′・2 z′・3 w′（見る人の向き。回すと斜めの切断にも）
     private var cutPhase = 0.0
-    /// 切り口を自動で動かす（左の画面が毎コマ呼ぶ）
+    // 4D で切った切り口を、本当の球（中身のつまった立体）で描く。殻の所は殻の色の帯、殻と殻のあいだは黒っぽいつやつや
+    @Published var cut4Solid = true
+    @Published var sliceGap = 0                                       // 切り口の球の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）
+    @Published var sliceSpin = true                                   // くるくる：切り口の球がゆっくり回り続ける
+    var sliceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                // 切り口の球の向き（右の 3D の座標。はじめは軸にそろう）
+    var slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)             // まだ球に足していない回し（画面の向きで。右・上・手前）。描く係がカメラの向きで sliceQ へ
+    var sliceVel = SIMD2<Double>(0, 0), sliceDragT = 0.0, sliceHeld = false   // 手をはなした時の勢い（ラジアン／秒）
+    /// 切り口の球を画面の向きで回す：dx は上の軸のまわり（右へ）、dy は右の軸のまわり（下へ）
+    func sliceTurn(_ dx: Double, _ dy: Double) {
+        let a = simd_quatd(angle: dx, axis: SIMD3<Double>(0, 1, 0)), b = simd_quatd(angle: dy, axis: SIMD3<Double>(1, 0, 0))
+        slicePend = simd_normalize(a * b * slicePend)
+    }
+    /// ドラッグ（右の画面）：つまんだ球が指に付いてくる。勢いもおぼえる
+    func sliceDrag(_ dx: Double, _ dy: Double) {
+        let now = CACurrentMediaTime(), dt = max(1.0 / 240, now - sliceDragT)
+        sliceTurn(dx, dy)
+        sliceVel = now - sliceDragT < 0.1 ? sliceVel * 0.5 + SIMD2(dx, dy) / dt * 0.5 : .zero
+        sliceDragT = now; sliceHeld = true; version &+= 1
+    }
+    func sliceRelease() {
+        guard sliceHeld else { return }
+        sliceHeld = false
+        if CACurrentMediaTime() - sliceDragT > 0.12 { sliceVel = .zero }    // 止めてからはなした
+        let l = simd_length(sliceVel); if l > 8 { sliceVel *= 8 / l }
+    }
+    var sliceSolidNow: Bool { cutOn && cutKind == 2 && cut4Solid }
+    /// 切り口を自動で動かす・切り口の球を回す（左の画面が毎コマ呼ぶ）
     func tickCut(_ dt: Double) {
+        if sliceSolidNow && !sliceHeld {
+            sliceVel *= exp(-dt * 0.45)                                   // 勢いはゆっくり弱まる
+            let w = sliceVel + (sliceSpin ? SIMD2(0.32, 0.11) : .zero)
+            if simd_length(w) > 1e-4 { sliceTurn(w.x * dt, w.y * dt); version &+= 1 }
+        }
         guard cutOn && cutSweep && cutKind != 0 else { return }
         cutPhase += dt * 0.45; cutPos = sin(cutPhase) * 0.95; version &+= 1
     }
@@ -869,8 +927,8 @@ final class HyperLabState: ObservableObject {
     static let savedKeys: [Saved] = [
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
-        .i("planeDir", \.planeDir), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
+        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
@@ -909,6 +967,7 @@ final class HyperLabState: ObservableObject {
     func load() {
         guard let d = UserDefaults.standard.dictionary(forKey: Self.saveKey) else { return }
         apply(d)
+        if !analogyOn { wHide = true; wHideFrom = 1; wHideT0 = -9 }    // 3D球アナロジーを切っていた：初めから z を消した形で（動かさずに）
     }
     /// 覚えた設定を当てはめる（load と、確かめの往復）
     func apply(_ d: [String: Any]) {
@@ -922,7 +981,9 @@ final class HyperLabState: ObservableObject {
         if let o = d["order"] as? [Int], o.count == 3, Set(o) == [0, 1, 2] { order = o }
         if ![0, 5, 6].contains(spinMode) { spinMode = 0 }
         uiScale = min(2, max(0.75, uiScale))
-        if cutOn && cutKind == 0 && cutRef == 2 { polyArm &+= 1 }            // ポリゴンカットは開いた時の手前で作り直す
+        if d["planeAx"] == nil && planeDir >= 3 { planeAx = planeDir - 3; planeDir = 0; if cutKind == 1 { cutRef = 1 } }   // 前の保存：平面の x・y・z は planeDir 3〜5 だった
+        planeDir = max(0, min(2, planeDir)); planeAx = max(0, min(2, planeAx))
+        armPoly()                                                         // ポリゴンカットは開いた時の手前で作り直す
         lastSaved = "\(snapshot)"
     }
     /// 変わっていれば覚える（左の画面が 1 秒ごとに呼ぶ）
@@ -939,7 +1000,7 @@ final class HyperLabState: ObservableObject {
         else if !sendLater { sendLater = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in self?.sendLater = false; self?.lastSend = CACurrentMediaTime(); self?.objectWillChange.send() } }
     }
     private var lastSend = 0.0, sendLater = false
-    func reset() { wHide = false; wHideFrom = 0; wHideT0 = -9; swapAxis = -1; swapTw = []; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
+    func reset() { wHide = !analogyOn; wHideFrom = wHide ? 1 : 0; wHideT0 = -9; swapAxis = -1; swapTw = []; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
     /// 初期位置を押した時の自分の場所（そこから動くまで「自分を追う」を休む）
     var followHoldP: V4?
     static func norm(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }

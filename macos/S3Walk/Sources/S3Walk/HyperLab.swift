@@ -285,13 +285,15 @@ struct HyperLabView: View {
                         // ズーム中：自分のまわりを回す（鏡に合わせて左右の向きをそろえる）。離すと所定の角度へゆっくり戻る
                         st.diveDragging = true
                         st.diveYawOff += Double(d.width) * 0.008 * (st.diveLive > 0.65 ? 1 : -1); st.divePitchOff = max(-1.4, min(1.4, st.divePitchOff + Double(d.height) * 0.008))
+                    } else if st.sliceSolidNow && !overview && !wipe {  // 4D の切り口の球：つまんで 3D にぐるぐる回す（見る向きは回さない）
+                        st.sliceDrag(Double(d.width) * 0.01, Double(d.height) * 0.01)
                     } else if st.knifeOn && !overview && !wipe {        // ナイフモード：超球をドラッグすると、その経度から切れていく（見る向きは回さない）
                         st.knifeStart = g.startLocation; st.knifePtr = g.location; st.knifeDown = true
                     } else {
                         st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch + Double(d.height) * 0.008))
                     }
                     st.bump()
-                }.onEnded { _ in last = .zero; st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
+                }.onEnded { _ in last = .zero; st.sliceRelease(); st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
                     if side == .right && !overview && !wipe && !motion && st.axes {   // 右の超球の x・y・z の札：押すと w と入れかえる（もう一度で戻す）
                         let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
@@ -308,7 +310,7 @@ struct HyperLabView: View {
                     if st.lzw == 5 { return }                          // 4D 変身：札のクリックは使わない
                     if st.p3 {                                        // 投影（新）・輪郭：クリックした軸へつぶれを移す
                         if best > 2 { return }                         // 縦の z(w)／z の札は押せない札（入れかえは右の z の札で）
-                        if best <= 2 { if st.wHide { st.toggleWHide() }; st.setHide3(best); st.bump() }
+                        if best <= 2 { if st.wHide != !st.analogyOn { st.toggleWHide() }; st.setHide3(best); st.bump() }   // 入れかえは、ふだんの形（3D球アナロジーの入・切）へ戻す
                         return
                     }
                     if best == 2 { return }                           // 縦の z(w)／z の札は押せない札（入れかえは右の z の札で。名前と光で今の意味を見せる）

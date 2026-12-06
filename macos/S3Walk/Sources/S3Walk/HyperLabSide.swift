@@ -225,7 +225,7 @@ struct HLCutButton<C: View>: View {
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(on ? orange : Color.clear, lineWidth: 1))
             .contentShape(Rectangle())
             .onHover { hover = $0 }
-            .onTapGesture { st.cutOn.toggle(); if st.cutOn && st.cutKind == 0 && st.cutRef == 2 { st.polyArm &+= 1 }; st.bump() }
+            .onTapGesture { st.cutOn.toggle(); st.armPoly(); st.bump() }
             .onLongPressGesture(minimumDuration: 0.45) { open = true }
             .hlOnRightClick { open = true }
             .help("押す：断面カットの入・切。右クリック・長押し：切るの設定（くさび・平面・4D、切る角度など。右のパネルの「切る」と同じ）")
@@ -470,7 +470,7 @@ struct HLHooks: ViewModifier {
 // MARK: - 部品（前の並びの上の段と、新しい並びで使い回す）
 extension HyperLabView {
     @ViewBuilder var hlTabPicker: some View {
-                Picker("", selection: $st.panelTab) { Text("見る").tag(0); Text("歩く").tag(1); Text("左の球").tag(2); Text("切る").tag(3); Text("球層").tag(4) }
+                Picker("", selection: $st.panelTab) { Text("見る").tag(0); Text("歩く").tag(1); Text("3D球").tag(2); Text("切る").tag(3); Text("球層").tag(4) }
                     .pickerStyle(.segmented).frame(width: 320).labelsHidden()
     }
     @ViewBuilder var hlSetButton: some View {
@@ -524,7 +524,7 @@ extension HyperLabView {
     @ViewBuilder var hlRot2Extras: some View {
                 if st.rot2On {
                     slider("X-Y の速さ", $st.rot2XY, -90, 90, fmt: "%+.0f°/秒").hlw(190)
-                    slider("W-Z の速さ", Binding(get: { 0 - st.rot2ZW }, set: { st.rot2ZW = -$0 }), -90, 90, fmt: "%+.0f°/秒").hlw(190)
+                    slider("W-Z の速さ", Binding(get: { 0 - st.rot2ZW }, set: { st.rot2ZW = -$0 }), -90, 90, fmt: "%+.0f°/秒", axis: 2).hlw(190)
                     HStack(spacing: 2) {
                         Button("1 : 1") { st.rot2Ratio(-1) }.help("同じ速さ：クリフォード回転。全部の点が同じ速さで大円を回る")
                         Button("1 : −1") { st.rot2Ratio(1) }.help("同じ速さで逆向き：クリフォード回転のもう一方のねじれ")
@@ -578,7 +578,7 @@ extension HyperLabView {
     }
 
     static let sideTabs: [(name: String, icon: String)] = [
-        ("見る", "eye"), ("軌跡・目印", "mappin.and.ellipse"), ("左の球", "circle.lefthalf.filled"), ("切る", "scissors"), ("球層", "circle.circle"),
+        ("見る", "eye"), ("軌跡・目印", "mappin.and.ellipse"), ("3D球", "circle.lefthalf.filled"), ("切る", "scissors"), ("球層", "circle.circle"),
         ("感じ・音", "waveform"), ("画面", "rectangle.split.3x1"), ("実験", "flask"), ("さんぽ", "walkmap")
     ]
     /// タブの並ぶ順（番号は sideTabs の番号のまま。覚えた番号・取り外しの番号が変わらないように）。さんぽは 2 番目
@@ -644,7 +644,7 @@ extension HyperLabView {
             panelTab1
             setTrail
         case 2:
-            HLCard(title: "左の球の見せ方") { panelTab2 }
+            HLCard(title: "3D球の見せ方") { panelTab2 }
         case 3:
             HLCard(title: "切る") { panelTab3 }
         case 4:
@@ -780,6 +780,13 @@ extension HyperLabView {
                 guard i >= 0, i < ids.count else { return AnyView(EmptyView()) }
                 return AnyView(PanelContent(model: m, id: ids[i]).spaceControls())
             }
+        }
+        // S3_CUT="形,基準"（例 "1,2"）：切るの設定を写す（横の並びの「切る」も 1 枚）
+        if let c = ProcessInfo.processInfo.environment["S3_CUT"] {
+            let v = c.split(separator: ",").compactMap { Int($0) }
+            st.cutOn = true; st.cutKind = v.first ?? 0; st.cutRef = v.count > 1 ? v[1] : 0
+            shot(HyperLabView(st: st).panelTab3.environment(\.hlVertical, false).controlSize(.small).font(.caption).padding(10)
+                    .frame(width: 620, alignment: .leading).background(Color(red: 0.05, green: 0.08, blue: 0.14)), CGSize(width: 620, height: 130), "cut_" + c.replacingOccurrences(of: ",", with: "_"))
         }
         for i in sideTabs.indices {
             st.sideTab = i

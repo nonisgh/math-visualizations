@@ -19,6 +19,8 @@ extension HLCometVert {
         return HLCometVert(p: SIMD4<Float>(pf, 1), q: SIMD4<Float>(Float(x), Float(y), z, w), c: col)
     }
 }
+/// 4D の切り口の球（シェーダーの SL）：inv は回した後の 4D → 物体の 4D、loc は右の 3D → 球の向き、a は（R・切る位置 c・切る軸・層の数）、b は（いちばん内の θ・θ の間・帯の半分の幅・半球）
+struct HLSlice { var inv = matrix_identity_float4x4; var loc = matrix_identity_float4x4; var a = SIMD4<Float>(0, 0, 3, 2); var b = SIMD4<Float>(0, 0.1, 0.28, 0); var k = SIMD4<Float>(0, 0, 0, 0) }   // k.x：すける（宇宙モード）、k.y：描く面（0 奥の面・1 手前の面）
 /// 左の輪 1 本（シェーダーの RI）
 struct HLRing { var a: SIMD4<Float>; var c: SIMD4<Float>; var b = SIMD4<Float>(0, 0, 0, 0); var d = SIMD4<Float>(0, 0, 0, 0) }   // d：だ円の 2 本目の半径の向き・管の太さ（4 軸（斜め））   // b.xyz：傾けたあとに足す中心のずれ（投影（回転）のつぶす戻り）
 struct HLUni {
@@ -65,10 +67,13 @@ inline float haloK(float2 px, constant U& u) {
     if (u.halo.w <= 0.0) return 1.0;
     return 1.0 - u.halo.w * (1.0 - smoothstep(u.halo.z * 0.45, u.halo.z, distance(px, u.halo.xy)));
 }
-struct O { float4 pos [[position]]; float3 n; float3 wp; float4 c; float ph; float hole [[flat]]; };   // ph：殻の経度（物体に固定の断面カット）、hole：このポリゴンを抜く
+struct O { float4 pos [[position]]; float3 n; float3 wp; float4 c; float2 ph; float hole [[flat]]; };   // ph：芯の面のまわりの角度をはかる 2 本の成分（物体に固定の断面カット。画素ごとに atan2）、hole：このポリゴンを抜く
+// 断面カットの芯 s（0 W-X・1 W-Y・2 W-Z・3 X-Y・4 X-Z・5 Y-Z）の角度の面の成分（−P, Q）：atan2(y, x) が角度。芯 W-Y は殻の経度（x ＝ −cosφ、z ＝ sinφ）と同じ。
+//   HyperLabState.spinePQ と同じ表。頂点の角度を補間すると、角度の継ぎ目（±180°）をまたぐ三角形で切り口がずれるので、成分を補間して画素ごとに atan2
+inline float2 cutPQ(float4 b, float s) { int k = clamp(int(s + 0.5), 0, 5), p = (k == 0 || k == 4) ? 1 : (k == 3 ? 2 : 0), q = k <= 1 ? 2 : (k == 2 ? 1 : 3); return float2(-b[p], b[q]); }
 vertex O hlv(uint vid [[vertex_id]], constant V* vs [[buffer(0)]], constant U& u [[buffer(1)]]) {
     V v = vs[vid]; O o; o.hole = 0.0; float4 w = u.model * float4(v.p.xyz, 1.0);
-    o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(v.n.xyz, 0.0)).xyz; o.c = v.c; o.ph = 0.0; return o;
+    o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(v.n.xyz, 0.0)).xyz; o.c = v.c; o.ph = float2(0.0); return o;
 }
 float4 lightHL(float3 nIn, float3 wp, float4 c, float roughAdd, constant U& u);
 // 左の輪（細い管）：1 本の型（cos u, sin u, cos v, sin v）を、輪ごとの半径 ρ・高さ h・管の太さで GPU が組み立てる（Z-W を動かしても CPU で作り直さない）
@@ -98,7 +103,7 @@ vertex O ringv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
         if (ax > 1.5) { p = p.xzy; n = n.xzy; } else if (ax > 0.5) { p = p.zxy; n = n.zxy; }   // 殻の輪と同じ入れかえ：y・x の両極を通る輪
     } else if (r.a.w > 1.5) { p = p.xzy; n = n.xzy; } else if (r.a.w > 0.5) { p = p.zxy; n = n.zxy; }   // 4 方向・軸の色：y・x の軸のまわりの輪
     p += r.b.xyz;                                                        // 中心のずれ（ふだんは 0）
-    O o; o.hole = 0.0; float4 w = u.model * float4(p, 1.0); o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(n, 0.0)).xyz; o.c = r.c; o.ph = 0.0;
+    O o; o.hole = 0.0; float4 w = u.model * float4(p, 1.0); o.pos = u.mvp * w; o.wp = w.xyz; o.n = (u.model * float4(n, 0.0)).xyz; o.c = r.c; o.ph = float2(0.0);
     if (r.b.w > 0.5) {                                                   // 両方（新）の遠近：カメラの向きで奥の側ほど暗く（b.w ＝ 球の半径）
         float k = clamp(dot(w.xyz, normalize(u.eye.xyz)) / r.b.w, -1.0, 1.0);
         o.c.rgb *= mix(0.2, 1.0, 0.5 + 0.5 * k);
@@ -188,7 +193,7 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     float3 col = chaosCol(lc[L].rgb * h.q.x, h); float gray = dot(col, float3(0.299, 0.587, 0.114));
     O o; o.pos = u.mvp * float4(P, 1.0); o.wp = P; o.n = n; float hz = h.e.x * pow(dep4(v.w, h), 1.3);                          // 4D のかすみ：奥ほど背景の色へ溶けて淡く
     col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85); col = gAir(b, col, h);
-    o.c = float4((col + (gray - col) * (0.4 * bk)) * (1.0 - 0.5 * bk), h.q.y * lc[L].a * (1.0 - 0.55 * hz)); o.ph = float(j) / float(M) * 2.0 * M_PI_F;
+    o.c = float4((col + (gray - col) * (0.4 * bk)) * (1.0 - 0.5 * bk), h.q.y * lc[L].a * (1.0 - 0.55 * hz)); o.ph = cutPQ(b, u.cut.w);
     // 殻（g.z ＝ 2）：光は頂点ごとに計算して面の上でなめらかにつなぐ（21 枚の半透明の殻を全部の画素で計算すると、とても重い。殻はなめらかな球なので頂点で十分）
     // 4 方向レインボー（h.r.z）：殻が何枚も重なるので、表面をざらっと（てかりがぼんやり広がる。殻ごとの小さなてかりが点々と並んで白い筋にならない）
     if (u.g.z > 1.5) o.c = lightHL(n, P, o.c, h.r.z > 0.0 ? 0.6 : 0.0, u);
@@ -219,11 +224,11 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
 // ---- 太さのある線（ワイヤー）：1 画素の線（.line）は Retina では髪の毛ほど細く、色が薄く見えるので、線分ごとに画面の上で帯に広げる ----
 //   ふちは 1 画素ぶんやわらかく。k：（画面の幅・高さ（画素）・線の太さの半分（画素）・未使用）
 //   blA・blB：4D のぼかし（端ごと。太さを最大 6 倍、ふちのやわらかさを太さぶんまで）
-struct WO { float4 pos [[position]]; float4 c; float3 wp; float ph; float side; float hw; float sf; };
-inline WO wideLine(float4 ca, float4 cb, float4 colA, float4 colB, float3 wa, float3 wb, float pha, float phb, uint vid, float4 k, float blA, float blB) {
+struct WO { float4 pos [[position]]; float4 c; float3 wp; float2 ph; float side; float hw; float sf; };
+inline WO wideLine(float4 ca, float4 cb, float4 colA, float4 colB, float3 wa, float3 wb, float2 pha, float2 phb, uint vid, float4 k, float blA, float blB) {
     float2 ha = k.xy * 0.5;
     WO o;
-    if (ca.w <= 1e-4 || cb.w <= 1e-4) { o.pos = float4(0, 0, -2, 1); o.c = 0; o.wp = 0; o.ph = 0; o.side = 0; o.hw = 1; o.sf = 0; return o; }
+    if (ca.w <= 1e-4 || cb.w <= 1e-4) { o.pos = float4(0, 0, -2, 1); o.c = 0; o.wp = 0; o.ph = float2(0); o.side = 0; o.hw = 1; o.sf = 0; return o; }
     float2 sa = ca.xy / ca.w * ha, sb = cb.xy / cb.w * ha, d = sb - sa; float L = length(d); d = L > 1e-4 ? d / L : float2(1, 0);
     float2 n = float2(-d.y, d.x);
     int corner = vid == 0 ? 0 : vid == 1 ? 1 : vid == 2 ? 2 : vid == 3 ? 2 : vid == 4 ? 1 : 3;
@@ -261,6 +266,7 @@ vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
     float3 Pa, Pb; float4 cA, cB; float pa, pb, ba, bb;
     uint ia = idx[iid * 2], ib = idx[iid * 2 + 1];
     hshade(ia, base, h, lc, Pa, cA, pa, ba); hshade(ib, base, h, lc, Pb, cB, pb, bb);
+    float2 qa = cutPQ(base[ia], u.cut.w), qb = cutPQ(base[ib], u.cut.w);   // 断面カットの芯の面のまわりの角度（殻と同じ）
     if (h.n.w > 0.0 && holeRad(Pa, h) < 0.42 * h.n.w + 0.35) {           // 自分のまわりの穴：両側の升が抜ける線だけを抜く（穴のふちの線は残る）
         uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, S = uint(h.ey.w), o0 = (ia / per) * per, a = ia % per, c = ib % per, i0 = a / M1, j0 = a % M1, i1 = c / M1, j1 = c % M1;
         uint ci = min(min(i0, i1) - min(i0, i1) % S, M - S), cj = min(min(j0, j1) - min(j0, j1) % S, M - S);
@@ -268,7 +274,7 @@ vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
         if (i0 == i1) gone = (i0 == 0 || cellIn(base, o0, i0 - S, cj, S, M1, h)) && (i0 >= M || cellIn(base, o0, i0, cj, S, M1, h));   // 緯線
         else if (j0 == j1) gone = cellIn(base, o0, ci, j0 == 0 ? M - S : j0 - S, S, M1, h) && cellIn(base, o0, ci, min(j0, M - S), S, M1, h);   // 経線
         else gone = cellIn(base, o0, ci, cj, S, M1, h);                 // 升の斜めの線
-        if (gone) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, pa, pb, vid, k, ba, bb);
+        if (gone) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, qa, qb, vid, k, ba, bb);
     }
     float4 ca = u.mvp * float4(Pa, 1), cb = u.mvp * float4(Pb, 1);
     // 線の自動整理（h.fd.w）：線で囲まれた升が画面の上で小さい所は、線が密で奥行きがつぶれるので薄くする
@@ -276,20 +282,20 @@ vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
         float cell = length((ca.xy / ca.w - cb.xy / cb.w) * 0.5) * h.ey.w, dense = mix(0.2 + 0.8 * smoothstep(0.03, 0.14, cell), 1.0, poleKeep(base[ia], h));
         cA.a *= dense; cB.a *= dense;
     }
-    return wideLine(ca, cb, cA, cB, Pa, Pb, pa, pb, vid, k, ba, bb);
+    return wideLine(ca, cb, cA, cB, Pa, Pb, qa, qb, vid, k, ba, bb);
 }
 // 左など：線分 iid ＝ 頂点 2 iid と 2 iid ＋ 1（HLVert の並び）
 vertex WO segwv(uint vid [[vertex_id]], uint iid [[instance_id]], constant V* vs [[buffer(0)]], constant U& u [[buffer(1)]], constant float4& k [[buffer(5)]]) {
     V a = vs[iid * 2], b = vs[iid * 2 + 1];
     float4 wa = u.model * float4(a.p.xyz, 1), wb = u.model * float4(b.p.xyz, 1);
-    return wideLine(u.mvp * wa, u.mvp * wb, a.c, b.c, wa.xyz, wb.xyz, 0, 0, vid, k, 0, 0);
+    return wideLine(u.mvp * wa, u.mvp * wb, a.c, b.c, wa.xyz, wb.xyz, float2(0), float2(0), vid, k, 0, 0);
 }
 fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) {
     if (halfCut(in.wp, u)) discard_fragment();
     if (u.cut.x > 3.5) { if (dot(in.wp, u.cutN.xyz) > 0.0 && dot(in.wp, u.cut.yzw) > 0.0) discard_fragment(); }   // 2 枚の面の両方の側（地球の断面図のくさび）
     else if (u.cut.x > 2.5) { if (dot(in.wp, u.cutN.xyz) > u.cutN.w) discard_fragment(); }
     else if (u.cut.x > 0.5) {
-        float a = (u.cut.x < 1.5 ? atan2(dot(in.wp, u.camR.xyz), dot(in.wp, cross(u.camR.xyz, u.camU.xyz))) : in.ph) - u.cut.y;
+        float a = (u.cut.x < 1.5 ? atan2(dot(in.wp, u.camR.xyz), dot(in.wp, cross(u.camR.xyz, u.camU.xyz))) : atan2(in.ph.y, in.ph.x)) - u.cut.y;
         a -= 2.0 * M_PI_F * floor((a + M_PI_F) / (2.0 * M_PI_F));
         if (abs(a) < u.cut.z) discard_fragment();
     }
@@ -637,13 +643,58 @@ float4 lightHL(float3 nIn, float3 wp, float4 c, float roughAdd, constant U& u) {
     }
     return float4(col, a);
 }
+// 4D で切った切り口の本当の球：表面の 1 点ずつ 4D のどこかを戻して、どの殻の上か（w の緯度 θ）で塗り分ける。
+//   殻の所はその殻の色の帯、殻と殻のあいだは黒っぽいつやつや。光は殻の管と同じ（照り返し・グレア）
+struct SL { float4x4 inv; float4x4 loc; float4 a; float4 b; float4 k; };
+fragment float4 slf(O in [[stage_in]], constant U& u [[buffer(1)]], constant SL& s [[buffer(2)]], const device float4* lc [[buffer(3)]]) {
+    float R = s.a.x, c = s.a.y; int ax = clamp(int(s.a.z + 0.5), 0, 3), n = max(2, int(s.a.w + 0.5));
+    float rho = sqrt(max(0.0, R * R - c * c));
+    float3 q = normalize((s.loc * float4(in.wp, 0.0)).xyz) * rho;     // 球の上の点（切り口の 3D。切った軸の所に w′）
+    float4 v = float4(q, c);
+    if (ax < 3) { v.w = q[ax]; v[ax] = c; }
+    float4 p = s.inv * v;                                              // 物体の 4D の点
+    float th = acos(clamp(p.w / R, -1.0, 1.0));                        // 0 アナ極 … π カタ極
+    bool south = th > M_PI_F * 0.5;
+    float t = ((south ? M_PI_F - th : th) - s.b.x) / s.b.y;            // 殻の番号（小数）
+    int i = clamp(int(round(t)), 0, n - 1);
+    float d = abs(t - float(i)), fw = max(fwidth(t) * 0.8, 1e-4);
+    int hemi = int(s.b.w + 0.5);
+    bool shown = !((hemi == 1 && south) || (hemi == 2 && !south));
+    float3 sc = lc[south && i < n - 1 ? n + i : i].rgb;
+    float band = shown ? 1.0 - smoothstep(s.b.z - fw, s.b.z + fw, d) : 0.0;
+    float edge = shown ? (1.0 - smoothstep(0.0, fw * 1.5, abs(d - s.b.z))) : 0.0;   // 帯のふちの細い光
+    if (s.k.x > 1.5) {                                                 // すき間なし：殻の帯だけ（すき間とふちは描かない）。奥の面を先に、手前の面をあとに
+        float3 vv = normalize(u.eye.xyz - in.wp);
+        bool front = dot(normalize(in.n), vv) > 0.0;
+        if (front != (s.k.y > 0.5)) discard_fragment();
+        float a = max(band, edge * 0.6);
+        if (a < 0.003) discard_fragment();
+        float4 L = lightHL(in.n, in.wp, float4(sc * (front ? 1.0 : 0.5), 1.0), 0.0, u);   // 裏（内側から見ている帯）は暗く
+        return float4(L.rgb, a);
+    }
+    if (s.k.x > 0.5) {                                                 // ガラス：すける光の球。奥の面を先に、手前の面をあとに（2 回に分けて描く）
+        float3 vv = normalize(u.eye.xyz - in.wp), nn = normalize(in.n);
+        bool front = dot(nn, vv) > 0.0;
+        if (front != (s.k.y > 0.5)) discard_fragment();
+        float nv = abs(dot(nn, vv)), rim = pow(1.0 - nv, 3.0);
+        float bk = front ? 1.0 : 0.55;                                    // 奥の面は少し暗く（奥行きがわかる）
+        float3 glow = sc * (1.15 * band + 0.9 * edge) * bk + float3(0.35, 0.55, 1.0) * rim * 0.45;
+        float a = clamp((0.55 * band + 0.5 * edge) * bk + 0.05 + rim * 0.35, 0.0, 0.92);
+        float3 spec = front ? lightHL(in.n, in.wp, float4(float3(0.02), 1.0), 0.0, u).rgb : float3(0.0);   // 手前の面の照り返しだけ（ガラスの玉のように）
+        float sp = max(spec.r, max(spec.g, spec.b));
+        return float4(glow + spec, clamp(a + sp * 0.5, 0.0, 0.95));
+    }
+    float3 dark = float3(0.05, 0.055, 0.07);
+    float3 col = mix(dark, sc, band) + sc * edge * 0.45;
+    return lightHL(in.n, in.wp, float4(col, 1.0), 0.0, u);
+}
 fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) {
     if (in.hole > 0.5 || halfCutN(in.wp, in.n, u)) discard_fragment();
     // 断面カット（ウェブ版と同じ）：画面に固定は、画面から見た向き（0 ＝ 手前・右回りに 90° ＝ 右）、物体に固定は殻の経度。くさびの中は描かない
     if (u.cut.x > 3.5) { if (dot(in.wp, u.cutN.xyz) > 0.0 && dot(in.wp, u.cut.yzw) > 0.0) discard_fragment(); }   // 2 枚の面の両方の側（地球の断面図のくさび）
     else if (u.cut.x > 2.5) { if (dot(in.wp, u.cutN.xyz) > u.cutN.w) discard_fragment(); }   // 平面で切る：向きの側（手前）を消す
     else if (u.cut.x > 0.5) {
-        float a = (u.cut.x < 1.5 ? atan2(dot(in.wp, u.camR.xyz), dot(in.wp, cross(u.camR.xyz, u.camU.xyz))) : in.ph) - u.cut.y;
+        float a = (u.cut.x < 1.5 ? atan2(dot(in.wp, u.camR.xyz), dot(in.wp, cross(u.camR.xyz, u.camU.xyz))) : atan2(in.ph.y, in.ph.x)) - u.cut.y;
         a -= 2.0 * M_PI_F * floor((a + M_PI_F) / (2.0 * M_PI_F));
         if (abs(a) < u.cut.z) discard_fragment();
     }

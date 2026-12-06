@@ -3,11 +3,39 @@ import SwiftUI
 import MetalKit
 import CoreVideo
 
+/// 区切りボタン（自前）：x・y・z・w を軸の色の文字で（ふつうの区切りボタンは文字に色が付かないので）。axis が nil の項目はふつうの色
+struct HLAxisSeg: View {
+    let items: [(String, Int?)]                                       // 名前と軸（0 x 赤・1 y 緑・2 z 青・3 w 紫）
+    @Binding var sel: Int
+    var body: some View {
+        HStack(spacing: 2) { ForEach(items.indices, id: \.self) { i in cell(i) } }
+            .padding(2).background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+            .fixedSize()
+    }
+    private func cell(_ i: Int) -> some View {
+        let on: Bool = sel == i
+        let c: Color? = items[i].1.map { HLSlider.axisColor($0) }
+        let ink: Color = c ?? (on ? Color.white : Color.primary)
+        let edge: Color = on ? (c ?? Color.white).opacity(0.85) : Color.clear
+        let fill: Color = on ? Color.white.opacity(0.2) : Color.clear
+        let w: CGFloat = c == nil ? 34 : 24
+        return Text(items[i].0).font(.system(size: 12, weight: c == nil ? .regular : .bold)).foregroundStyle(ink)
+            .frame(minWidth: w).padding(.vertical, 2).padding(.horizontal, 5)
+            .background(RoundedRectangle(cornerRadius: 4).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(edge, lineWidth: 1))
+            .contentShape(Rectangle())
+            .onTapGesture { sel = i }
+    }
+}
+
 /// スライダー：ドラッグ・矢印キー（スライダーを押してから。← → ↑ ↓、Shift で 10 倍）・数字の入力（右の欄に打って Return）
 struct HLSlider: View {
     let name: String
     @Binding var value: Double
     let lo: Double, hi: Double, fmt: String
+    var tint: Color? = nil                                            // 軸のからむスライダー：名前と棒を軸の色に（W-X は x の赤、など）
+    /// 軸の色（x 赤・y 緑・z 青・w 紫。右の超球の軸と同じ）
+    static func axisColor(_ i: Int) -> Color { let c = HyperLabRenderer.axisCol[max(0, min(3, i))]; return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)) }
     @State private var text = ""
     @FocusState private var editing: Bool
     @FocusState private var focused: Bool
@@ -50,7 +78,7 @@ struct HLSlider: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Text(name).font(.caption)
+                Text(name).font(.caption).foregroundStyle(tint ?? .primary)
                 Spacer(minLength: 2)
                 let parts = Self.split(fmt)
                 if !parts.pre.isEmpty { Text(parts.pre).font(.caption).foregroundStyle(.secondary) }
@@ -88,7 +116,7 @@ struct HLSlider: View {
                 }
                 if !parts.unit.isEmpty { Text(parts.unit).font(.caption).foregroundStyle(.secondary).padding(.leading, -3) }   // 単位は欄の外（数字にくっつけて）
             }
-            HLBarSlider(value: $value, lo: lo, hi: hi, onTouch: { if !focused { focused = true } })
+            HLBarSlider(value: $value, lo: lo, hi: hi, onTouch: { if !focused { focused = true } }, tint: tint)
                 .focusable().focused($focused).focusEffectDisabled()
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { p in
                     let down = p.key == .leftArrow || p.key == .downArrow
@@ -104,12 +132,13 @@ struct HLBarSlider: View {
     @Binding var value: Double
     let lo: Double, hi: Double
     var onTouch: () -> Void = {}
+    var tint: Color? = nil
     var body: some View {
         GeometryReader { g in
             let w = max(1, g.size.width - 6), span = max(1e-12, hi - lo)
             let t = CGFloat(min(1, max(0, (value - lo) / span))), x = 3 + t * w
             let z = lo < 0 && hi > 0 ? 3 + CGFloat(-lo / span) * w : 3
-            let blue = Color(red: 0.36, green: 0.62, blue: 1)
+            let blue = tint ?? Color(red: 0.36, green: 0.62, blue: 1)
             ZStack(alignment: .topLeading) {
                 Capsule().fill(Color.white.opacity(0.16)).frame(width: w, height: 2).offset(x: 3, y: 7)
                 Capsule().fill(blue).frame(width: max(0, abs(x - z)), height: 2).offset(x: min(x, z), y: 7)

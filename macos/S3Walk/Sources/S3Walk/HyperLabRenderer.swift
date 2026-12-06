@@ -37,6 +37,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var heavyHere: Bool { st.heavy && !overview && !diveWipe && side == .right }
     let device: MTLDevice, queue: MTLCommandQueue
     var opaquePipe: MTLRenderPipelineState!, alphaPipe: MTLRenderPipelineState!
+    var sliceSeePipe: MTLRenderPipelineState!, slicePipe: MTLRenderPipelineState!, sliceMesh: MTLBuffer?, sliceMeshCount = 0   // 4D の切り口の球（単位球の網）
     var depthWrite: MTLDepthStencilState!, depthRead: MTLDepthStencilState!, depthAlways: MTLDepthStencilState!
     var tris: [HLVert] = [], glass: [HLVert] = [], lines: [HLVert] = []
     var triBuf: MTLBuffer?, glassBuf: MTLBuffer?, lineBuf: MTLBuffer?
@@ -174,6 +175,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             }
             return try! d.makeRenderPipelineState(descriptor: p)
         }
+        slicePipe = pipe(false, "hlv", "slf")                           // 4D の切り口の球
+        sliceSeePipe = pipe(true, "hlv", "slf")                         // 4D の切り口の球（宇宙モード：すける）
         opaquePipe = pipe(false); alphaPipe = pipe(true); rPipe = pipe(true, "hrv"); ringPipe = pipe(false, "ringv")
         tunAddPipe = pipe(true, add: true)                              // トンネル：光る線・星・炉（足し合わせ）
         wirePipe = pipe(true, "hrwv", "wlf"); wirePipeAdd = pipe(true, "hrwv", "wlf", add: true); segPipe = pipe(true, "segwv", "wlf")
@@ -1374,7 +1377,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         s.alignStep()
         if side == .left && !overview && s.lzw == 8 && s.roundView && s.alignT0 < 0 { roundViewStep() }
         var sig: [Double] = [s.lViewYaw + s.lViewPitch * 3, s.p3 ? s.h3Prog() + Double(s.hoverAxis) * 7 + Double(s.hide3) * 3 + s.p3Cam().0 * 17 + s.p3Cam().1 * 19 : 0, s.p3 || s.lzw == 4 || s.lzw == 5 || s.lzw == 6 ? s.zwEyeNow() : 0, s.lzw == 5 ? s.d5CamK() : 0, s.extraR[0][0] + s.extraR[1][2] * 3 + s.extraR[2][3] * 5 + s.extraR[3][0] * 7 + s.extraR[0][1] * 11 + s.extraR[1][3] * 13, s.lzw == 7 ? s.axViewNow() : 0, s.pitch, s.roll, s.yaw, s.zw, s.viewYaw, s.viewPitch, s.viewDist, s.leftDist, s.camW, s.gloss, s.glare ? 1 : 0,
-                             Double(s.layers), Double(s.mode), Double(s.hemi), Double(s.lzw), s.cutOn ? 1 : 0, Double(s.cutRef), s.cutAngDeg, s.cutWDeg, s.cutPhi, Double(s.cutKind), Double(s.planeDir), s.cutPos, s.cutSweep ? 1 : 0, Double(s.cut4Axis), s.wireW, s.wireWMap, s.wireT, s.wireAuto ? 1 : 0, s.followOn ? 1 : 0, s.followSlack, s.followDrift, s.diveT,
+                             Double(s.layers), Double(s.mode), Double(s.hemi), Double(s.lzw), s.cutOn ? 1 : 0, Double(s.cutRef), Double(s.cutSpine), s.cutAngDeg, s.cutWDeg, s.cutPhi, Double(s.cutKind), Double(s.planeDir), Double(s.planeAx), s.planeN.x + s.planeN.y * 3 + s.planeN.z * 7, s.cutPos, s.cutSweep ? 1 : 0, Double(s.cut4Axis), s.wireW, s.wireWMap, s.wireT, s.wireAuto ? 1 : 0, s.followOn ? 1 : 0, s.followSlack, s.followDrift, s.diveT,
                              s.axes ? 1 : 0, s.axPlus ? 1 : 0, s.axThin ? 1 : 0, s.walk ? 1 : 0, s.marksOn ? 1 : 0, Double(s.cursor), Double(s.ovCursor), s.starDepth, s.autoYaw, s.autoPitch, s.diveYawOff, s.divePitchOff, s.thirdK, s.chaseDistS, s.chasePitchS, s.chaseYawS, Double(s.depth4), s.depth4K, s.depth4On ? 1 : 0, s.symGlow ? 1 : 0, s.trailW, Double(s.trailCol), s.clearAhead ? 1 : 0, s.poleEN ? 1 : 0, s.diveThird ? 1 : 0, s.chaseDist, s.chasePitch, s.chaseYaw, Double(s.shellModeNow), Double(s.polesMode), Double(s.spaceMode), s.starsPct, s.spaceNow ? 1 : 0, s.auto ? 1 : 0,
                              Double(view.drawableSize.width), Double(view.drawableSize.height),
                              s.worldR, s.drillK, s.rOnly ? s.rOnlyR : -1, s.knifeLon ?? -9, s.knifeOn ? 1 : 0, s.chaosOn ? 1 : 0, s.outlineRound ? 1 : 0, s.hintFixed ? 1 : 0, s.zwSwapK(), Double(s.hoverAxis), Double(s.rightHover), s.swapFlash() ? 1 : 0]   // R の世界・ドリル・この R だけ・ナイフ・内核の演出
@@ -1492,7 +1495,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             //   4D の向きは今の角度から（effM はこのあと diveSetup で決まるので、ここではまだ前のコマのまま）
             let Bv = camBasis().3, o = SIMD4(SIMD3(Bv.x, Bv.y, Bv.z), 0)
             let m = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1)))), ob = m.transpose * o
-            if hypot(ob.x, ob.z) > 1e-3 { st.cutPhi = atan2(ob.z, -ob.x) }
+            if let a = st.spineAngle(ob) { st.cutPhi = a }                // 芯の面のまわりの角度（ふだんの芯 W-Y なら殻の経度）
+            st.planeN = simd_normalize(Bv)                                // 平面のポリゴンカット：手前を向いた平面（そのあとは超球の座標に固定）
         }
         let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
         let key = (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
@@ -1638,7 +1642,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var ul = u; ul.g.z = 0; ul.sd.z = ug.sd.z
             if st.cutOn && st.cutKind == 0 {                         // ポリゴンカットは物体に固定と同じ殻の経度で、真ん中を押した時の手前の経度（cutPhi）に
                 let poly = st.cutRef == 2
-                let c = SIMD4<Float>(Float(poly ? 2 : st.cutRef + 1), Float(poly ? st.cutPhi : st.cutAngDeg * .pi / 180), Float(st.cutWDeg * .pi / 360), 0)
+                let c = SIMD4<Float>(Float(poly ? 2 : st.cutRef + 1), Float(poly ? st.cutPhi : st.cutAngDeg * .pi / 180), Float(st.cutWDeg * .pi / 360), Float(st.cutSpine))   // w：芯の面（シェーダーの cutPQ）
                 ug.cut = c; ul.cut = c
             }
             if st.cutOn && st.cutKind == 2 && dvT == 0 {               // 4D で切る：超平面 w′ ＝ 一定の切り口だけ（殻・軸・跡は出さない）

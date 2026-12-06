@@ -563,11 +563,10 @@ extension HyperLabRenderer {
         guard st.cutOn && st.cutKind == 1 else { return }
         let (_, Rv, Uv, Bv) = camBasis()
         var n: SIMD3<Double>
-        switch st.planeDir {
-        case 0: n = Bv
-        case 1: n = Rv
-        case 2: n = Uv
-        default: var a = SIMD3<Double>(0, 0, 0); a[st.planeDir - 3] = 1; n = side == .left ? leftRot() * a : a
+        switch st.cutRef {
+        case 0: n = [Bv, Rv, Uv][max(0, min(2, st.planeDir))]                 // 画面に固定：手前・右・上
+        case 1: var a = SIMD3<Double>(0, 0, 0); a[max(0, min(2, st.planeAx))] = 1; n = side == .left ? leftRot() * a : a   // 物体に固定：x・y・z
+        default: n = side == .left ? leftRot() * st.planeN : st.planeN    // ポリゴンカット：押した時の手前（そのあとは超球に固定）
         }
         let rad = side == .left ? Self.R * 1.05 : Self.R * Self.SCALE * 1.08
         u.cut = SIMD4(3, 0, 0, 0); u.cutN = SIMD4(SIMD3<Float>(simd_normalize(n)), Float(st.cutPos * rad))
@@ -589,6 +588,7 @@ extension HyperLabRenderer {
     /// 4D で切る（右）：見る人に固定の超平面 w′ ＝ c（c ＝ cutPos × R）と超球の切り口。切り口は半径 √(R² − c²) の球（2 次元球面）で、
     ///   各層の殻（w ＝ 一定の球）はその中の円になる（左の「輪 ∩ 平面 ＝ 2 点」のアナロジー）。切り口の 3D をそのまま（遠近なし、ウェブ版と同じ）
     func drawSlice4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4) {
+        if st.cut4Solid { drawSliceBall(e, u0, m); return }
         let R = Self.R, c = st.cutPos * R, (eye, Rv, Uv, _) = camBasis(), ax = st.cut4Axis
         // 超平面 v[ax] ＝ c（v ＝ 回した後の 4D の点）。殻の点 p ＝ (u, w) では v[ax] ＝ a·u ＋ b·w
         let a = SIMD3(m.columns.0[ax], m.columns.1[ax], m.columns.2[ax]), b = m.columns.3[ax], la = simd_length(a)
@@ -624,6 +624,49 @@ extension HyperLabRenderer {
     }
     /// 4D で切る（左）：アナロジー。見る人に固定の平面（右の切る向きに当たる軸 ＝ c）の円盤と、輪（円）がそれを貫く点（2 点ずつ）。
     ///   右の「殻（球）∩ 超平面 ＝ 円」に当たるのが、左の「輪（円）∩ 平面 ＝ 2 点」
+    /// 4D の切り口の本当の球：超平面 v[ax] ＝ c で切った超球面は、半径 √(R² − c²) の球面。それを中身のつまった立体の球で描き、
+    ///   表面の 1 点ずつ、どの殻（w の緯度）の上かで塗り分ける（シェーダーの slf）。球の向きは sliceQ（つまんで 3D にぐるぐる回せる）
+    func drawSliceBall(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4) {
+        let R = Self.R, c = st.cutPos * R, (_, Rv, Uv, _) = camBasis()
+        if !overview {                                                   // 画面の向きでためた回しを、今のカメラの向きで球へ
+            let cm = simd_double3x3(columns: (Rv, Uv, simd_cross(Rv, Uv))), cq = simd_quatd(cm)
+            st.sliceQ = simd_normalize(cq * st.slicePend * cq.inverse * st.sliceQ); st.slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+        }
+        if sliceMesh == nil {                                            // 単位球（緯度 96 × 経度 192）
+            var v: [HLVert] = []; let na = 96, nb = 192; v.reserveCapacity(na * nb * 6)
+            func pt(_ i: Int, _ j: Int) -> HLVert {
+                let th = Float(i) / Float(na) * .pi, ph = Float(j) / Float(nb) * 2 * .pi
+                let p = SIMD3<Float>(sin(th) * cos(ph), cos(th), sin(th) * sin(ph))
+                return HLVert(p: SIMD4(p, 1), n: SIMD4(p, 0), c: SIMD4(1, 1, 1, 1))
+            }
+            for i in 0..<na { for j in 0..<nb { v += [pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j), pt(i + 1, j + 1), pt(i, j + 1)] } }
+            sliceMeshCount = v.count
+            sliceMesh = v.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        }
+        let rho = max(0, R * R - c * c).squareRoot()
+        guard rho > 1e-3, let mesh = sliceMesh else { return }
+        let n = max(2, st.layers)
+        var cols: [SIMD4<Float>] = []
+        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), 1)) } }
+        var sl = HLSlice()
+        func f4(_ d: simd_double4x4) -> simd_float4x4 { simd_float4x4(columns: (SIMD4<Float>(d.columns.0), SIMD4<Float>(d.columns.1), SIMD4<Float>(d.columns.2), SIMD4<Float>(d.columns.3))) }
+        sl.inv = f4(m.inverse)
+        sl.loc = f4(simd_double4x4(st.sliceQ.inverse))
+        sl.a = SIMD4(Float(R), Float(c), Float(st.cut4Axis), Float(n))
+        sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
+        var u = u0; let k = Float(rho * Self.SCALE)
+        u.model = simd_float4x4(diagonal: SIMD4(k, k, k, 1)); u.g.z = 1; u.g.w = 1; u.cut = .zero
+        let gap = max(0, min(2, st.sliceGap)), see = gap > 0             // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）。すける時は奥の面のしまも見える
+        e.setRenderPipelineState(see ? sliceSeePipe : slicePipe); e.setDepthStencilState(see ? depthRead : depthWrite)
+        e.setVertexBuffer(mesh, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        cols.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 3) }
+        for pass in see ? [0, 1] : [1] {
+            sl.k = SIMD4(Float(gap), Float(pass), 0, 0)
+            e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: sliceMeshCount)
+        }
+    }
     func drawSlicePlane2(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         let R = Self.R, c = st.cutPos * R, lr = leftRot(), (eye, Rv, Uv, _) = camBasis()
         let rs = (max(0, R * R - c * c)).squareRoot()
@@ -807,22 +850,23 @@ extension HyperLabRenderer {
         switch st.cutKind {
         case 0:
             if st.cutRef == 0 { return cos(st.cutAngDeg * .pi / 180) > 0 }   // 画面に固定：0° ＝ 手前
-            // 物体に固定・ポリゴンカット：切り欠きの真ん中の経度（SphereGeometry：x ＝ −cosφ、z ＝ sinφ）が、今こちらを向いているか
-            let ph = st.cutRef == 2 ? st.cutPhi : st.cutAngDeg * .pi / 180, v = xf(SIMD4(-cos(ph), 0, sin(ph), 0))
+            // 物体に固定・ポリゴンカット：切り欠きの真ん中の向き（芯の面のまわりの角度。芯 W-Y なら SphereGeometry の経度：x ＝ −cosφ、z ＝ sinφ）が、今こちらを向いているか
+            let ph = st.cutRef == 2 ? st.cutPhi : st.cutAngDeg * .pi / 180, v = xf(st.spineDir(ph))
             return simd_dot(SIMD3(v.x, v.y, v.z), camBasis().3) > 0
         case 1:
-            if st.planeDir == 0 { return true }
-            guard st.planeDir >= 3 else { return false }
-            var a = SIMD3<Double>(0, 0, 0); a[st.planeDir - 3] = 1
-            return simd_dot(a, camBasis().3) > 0.5
+            switch st.cutRef {
+            case 0: return st.planeDir == 0
+            case 1: var a = SIMD3<Double>(0, 0, 0); a[max(0, min(2, st.planeAx))] = 1; return simd_dot(a, camBasis().3) > 0.5
+            default: return simd_dot(st.planeN, camBasis().3) > 0.5
+            }
         default: return false
         }
     }
     func viewerPhi() -> Double {
         let m = simd_double4x4(columns: (xf(SIMD4(1, 0, 0, 0)), xf(SIMD4(0, 1, 0, 0)), xf(SIMD4(0, 0, 1, 0)), xf(SIMD4(0, 0, 0, 1))))
         let (eye, _, _, _) = camBasis(), o = m.transpose * SIMD4(eye, 0)
-        if (o.x * o.x + o.z * o.z).squareRoot() < 1e-3 { return st.cutPhi }   // 真上・真下から見ている時は前のまま
-        var a = atan2(o.z, -o.x); if a < 0 { a += 2 * .pi }
+        guard var a = st.spineAngle(o) else { return st.cutPhi }          // 芯の向きから見ている時（芯 W-Y なら真上・真下）は前のまま
+        if a < 0 { a += 2 * .pi }
         return a
     }
     /// ナイフで切る殻：w 一定の殻のうち、画面の上でいちばん大きいもの（中心と半径。S³ の半径を 1 とした 4D）
@@ -870,7 +914,9 @@ extension HyperLabRenderer {
                 if !moved { break }
             }
         }
-        let a = b.ph.truncatingRemainder(dividingBy: 2 * .pi)
+        // 芯の面のまわりの角度へ（芯 W-Y なら φ そのもの）。芯に w が入らない時は、いちばん外の殻（w ＝ 0）の上では角度が決まらないので切らない
+        guard st.spineHasW, var a = st.spineAngle(Self.knifePoint(c, rr, b.th, b.ph) - c) else { return nil }
+        a = a.truncatingRemainder(dividingBy: 2 * .pi)
         return a < 0 ? a + 2 * .pi : a
     }
     /// ナイフモード：指している経度を読み、押している間は切り欠き（ポリゴンカットの経度・開き具合）をリアルタイムに動かす。大きな超球の係だけ、毎コマ
@@ -962,7 +1008,9 @@ extension HyperLabRenderer {
         let c = ks.c, rr = ks.r, (eye, _, _, _) = camBasis(), ctr = walkPlace(c).0
         var v: [HLCometVert] = []; v.reserveCapacity(64 * 6)
         func vert(_ a: SIMD3<Double>, _ q: SIMD4<Float>, _ c: SIMD4<Float>) -> HLCometVert { let f = SIMD3<Float>(a); return HLCometVert(p: SIMD4<Float>(f.x, f.y, f.z, 1), q: q, c: c) }
-        func at(_ t: Double) -> SIMD3<Double> { walkPlace(Self.knifePoint(c, rr * 1.012, t, ph)).0 }
+        //   刃は芯の軸（芯 W-X・W-Y・W-Z の x・y・z）の＋から−まで、芯のまわりの角度 ph の向きを通る半円（芯 W-Y なら北極から南極までの経線）
+        var ax = SIMD4<Double>(); ax[min(2, st.cutSpine)] = 1; let dv = st.spineDir(ph)
+        func at(_ t: Double) -> SIMD3<Double> { walkPlace(c + (ax * cos(t) + dv * sin(t)) * (rr * 1.012)).0 }
         let M = 64, kq = SIMD4<Float>(1, 0, 17, 1)
         var prev: (SIMD3<Double>, SIMD3<Double>, SIMD4<Float>)?
         for i in 0...M {

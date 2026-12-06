@@ -92,11 +92,11 @@ extension HyperLabView {
                     }
             }
             HLRow(title: "4D の向き") {
-                slider("前後傾き W-Y", Binding(get: { st.wyDeg }, set: { st.wyDeg = $0; st.bump() }), -180, 180).hlw(170)
-                    .help("W-Y の傾き。＋で w（アナ）が y の＋（北）の方へ倒れる")
-                slider("左右傾き W-X", Binding(get: { st.wxDeg }, set: { st.wxDeg = $0; st.bump() }), -180, 180).hlw(170)
+                slider("左右傾き W-X", Binding(get: { st.wxDeg }, set: { st.wxDeg = $0; st.bump() }), -180, 180, axis: 0).hlw(170)
                     .help("W-X の傾き。＋で w（アナ）が x の＋（東）の方へ倒れる")
-                slider("W-Z 傾き", Binding(get: { st.wzDeg }, set: { st.wzDeg = $0; st.bump() }), -180, 180).hlw(170)
+                slider("前後傾き W-Y", Binding(get: { st.wyDeg }, set: { st.wyDeg = $0; st.bump() }), -180, 180, axis: 1).hlw(170)
+                    .help("W-Y の傾き。＋で w（アナ）が y の＋（北）の方へ倒れる")
+                slider("W-Z 傾き", Binding(get: { st.wzDeg }, set: { st.wzDeg = $0; st.bump() }), -180, 180, axis: 2).hlw(170)
                     .help("W-Z の傾き。＋で w（アナ）が z の＋（天）の方へ倒れる")
             }
         }
@@ -136,6 +136,11 @@ extension HyperLabView {
     /// 左の球：見せ方を 1 つ選ぶと、その見せ方のスイッチだけが出る
     var panelTab2: some View {
         VStack(alignment: .leading, spacing: 6) {
+            HLLine {
+                Toggle("3D球アナロジー", isOn: Binding(get: { st.analogyOn }, set: { st.setAnalogy($0) })).hlToggle()
+                    .help("入：左の 3D 球（x・y・縦 w）を右の超球のたとえにする（右の超球では w が 4 次元の奥＝真ん中へつぶれる）。切：初めから右の超球の z を消して、アナ極（w の＋）を z の先へ出した形で始める（初期位置もこの形。覚える）。右の z の札を押すと一時的に入れかえ。見せ方が 断面・影・両方・投影（回転）か、投影（新）・輪郭で z を捨てている時に効く")
+                    .disabled(!st.zSwapOK)
+            }
             HLLine {
                 Text("見せ方").font(.caption).foregroundStyle(.secondary)
                 Picker("", selection: Binding(get: { st.lzw }, set: { if st.roundView { if st.lzw == 8 && $0 != 8 { st.roundEnd() } else if st.lzw != 8 && $0 == 8 { st.roundBegin() } }; st.lzw = $0; if $0 != 4 { st.zwMorph = 0 }; if $0 != 5 { st.d5CamOn = false; st.extraR = matrix_identity_double4x4 }; st.zwEyeOn = false; if $0 == 3 || $0 == 8 { st.p3Capture() }; st.bump() })) { Text("断面").tag(0); Text("影（投影）").tag(1); Text("両方").tag(2); Text("投影（新）").tag(3); Text("投影（回転）").tag(4); Text("4D 変身").tag(5); Text("両方（新）").tag(6); Text("軸入れかえ").tag(7); Text("輪郭").tag(8) }
@@ -186,11 +191,11 @@ extension HyperLabView {
             if st.lzw == 5 {                                                // 4 軸（斜め）：4 次元らしい回転は w を使う 3 つ。3D の回転（x-y・x-z・y-z）は右の超球のドラッグで
                 HLLine {
                     Text("4D の回転（w を使う 3 つ）").font(.caption).foregroundStyle(.secondary)
-                    slider("前後 W-Y", Binding(get: { st.wyDeg }, set: { st.wyDeg = $0; st.bump() }), -180, 180).hlw(190)
-                        .help("y と w の面で回す（左の球の上下ドラッグと同じ）")
-                    slider("左右 W-X", Binding(get: { st.wxDeg }, set: { st.wxDeg = $0; st.bump() }), -180, 180).hlw(190)
+                    slider("左右 W-X", Binding(get: { st.wxDeg }, set: { st.wxDeg = $0; st.bump() }), -180, 180, axis: 0).hlw(190)
                         .help("x と w の面で回す（左の球の左右ドラッグと同じ）")
-                    slider("W-Z", Binding(get: { st.wzDeg }, set: { st.wzDeg = $0; st.bump() }), -180, 180).hlw(170)
+                    slider("前後 W-Y", Binding(get: { st.wyDeg }, set: { st.wyDeg = $0; st.bump() }), -180, 180, axis: 1).hlw(190)
+                        .help("y と w の面で回す（左の球の上下ドラッグと同じ）")
+                    slider("W-Z", Binding(get: { st.wzDeg }, set: { st.wzDeg = $0; st.bump() }), -180, 180, axis: 2).hlw(170)
                         .help("z と w の面で回す（⇧＋横ドラッグと同じ）")
                     Text("3D の回転は右の超球をドラッグ").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -204,44 +209,81 @@ extension HyperLabView {
             }
         }
     }
+    /// 芯の面の名前：「芯 W-Y」の軸の文字を軸の色で（W 紫・X 赤・Y 緑・Z 青）。つないだ 1 つの Text
+    func spineLabel(_ k: Int) -> Text {
+        var t = Text("芯 ").foregroundColor(.secondary)
+        for ch in HyperLabState.spineNames[max(0, min(5, k))] {
+            let i = "XYZW".firstIndex(of: ch).map { "XYZW".distance(from: "XYZW".startIndex, to: $0) }
+            t = t + Text(String(ch)).foregroundColor(i.map { HLSlider.axisColor($0) } ?? .secondary).bold()
+        }
+        return t.font(.caption)
+    }
     /// 切る：断面カット・ナイフ
+    ///   くさびと平面は、どちらも「画面に固定・物体に固定・ポリゴンカット」から選ぶ（1 段目）。2 段目はその形の中身
     var panelTab3: some View {
         VStack(alignment: .leading, spacing: 6) {
             HLLine {
-                Toggle("断面カット", isOn: Binding(get: { st.cutOn }, set: { on in
-                    st.cutOn = on; if on && st.cutKind == 0 && st.cutRef == 2 { st.polyArm &+= 1 }; st.bump() })).hlToggle()
+                Toggle("断面カット", isOn: Binding(get: { st.cutOn }, set: { on in st.cutOn = on; st.armPoly(); st.bump() })).hlToggle()
                     .help("超球を切って中をのぞく。くさび（キャベツを切るように）・平面（輪切り）・4D（超平面で切った 3D の切り口）")
-                Picker("", selection: Binding(get: { st.cutKind }, set: { k in st.cutKind = k; st.cutOn = true; if k == 0 && st.cutRef == 2 { st.polyArm &+= 1 }; st.bump() })) {
+                Picker("", selection: Binding(get: { st.cutKind }, set: { k in st.cutKind = k; st.cutOn = true; st.armPoly(); st.bump() })) {
                     Text("くさび").tag(0); Text("平面").tag(1); Text("4D").tag(2) }
                     .pickerStyle(.segmented).hlw(170).labelsHidden()
-                    .help("くさび：くさび形に切り欠く。平面：1 枚の平面より手前を消す（輪切り）。4D：見る人に固定の超平面 w′ ＝ 一定で切った 3D の切り口だけを見る（左は平面 z′ ＝ 一定と、輪がそれを貫く点）")
-                if st.cutKind == 0 {
+                    .help("くさび：くさび形に切り欠く。平面：1 枚の平面より手前を消す（輪切り）。くさびと平面は、画面に固定・物体に固定・ポリゴンカットから選ぶ。4D：見る人に固定の超平面 w′ ＝ 一定で切った 3D の切り口だけを見る（左は平面 z′ ＝ 一定と、輪がそれを貫く点）")
+                if st.cutKind != 2 {
                     Picker("", selection: Binding(get: { st.cutRef }, set: { r in
-                        st.cutRef = r; if r == 2 { st.polyArm &+= 1; st.cutOn = true; st.cutWDeg = 90 }; st.bump() })) { Text("画面に固定").tag(0); Text("物体に固定").tag(1); Text("ポリゴンカット").tag(2) }
+                        st.cutRef = r; if r == 2 { st.cutOn = true; if st.cutKind == 0 { st.cutWDeg = 90 } }; st.armPoly(); st.bump() })) { Text("画面に固定").tag(0); Text("物体に固定").tag(1); Text("ポリゴンカット").tag(2) }
                         .hlSeg(300).labelsHidden()
-                        .help("画面に固定：見る人から見て同じ側を切る。物体に固定：超球の経度で切る（回すと切り口も動く）。ポリゴンカット：すいかを切るように、殻ごとの経度（y 軸のまわり）で、押した時に手前を向いている経度を中心に 90°（開き具合）ぶん切り取る。どの殻も同じ経度で切る（次に押すまで超球に固定。4D で回しても同じ 1 切れ）")
+                        .help("画面に固定：見る人から見て同じ側を切る（回しても切り口は画面の同じ所）。物体に固定：超球に付いた向きで切る（回すと切り口も動く）。ポリゴンカット：押した時に手前を向いている所を切って、そのあとは超球に固定（もう一度押すと今の手前で切り直す）。くさびは芯の面のまわりの角度で、どの殻も同じ経度を切る（すいかの 1 切れ）。平面は押した時の手前を向いた平面")
+                }
+            }
+            HLLine {
+                switch st.cutKind {
+                case 0:
+                    // 芯の面（物体に固定・ポリゴンカット・ナイフ）：小さな選び窓 1 つで。軸の色の名前
+                    Menu {
+                        Picker("", selection: Binding(get: { st.cutSpine }, set: { v in st.cutSpine = v; st.armPoly(); st.bump() })) {
+                            Section("3D の軸のまわり（芯に w）") { ForEach(0..<3, id: \.self) { k in Text("芯 " + HyperLabState.spineNames[k] + "　（" + ["x", "y", "z"][k] + " 軸のまわり）").tag(k) } }
+                            Section("4D らしい切り方（層ごとにずれる）") { ForEach(3..<6, id: \.self) { k in Text("芯 " + HyperLabState.spineNames[k]).tag(k) } }
+                        }.pickerStyle(.inline).labelsHidden()
+                    } label: { spineLabel(st.cutSpine) }                 // 選び窓のラベルは Text 1 つだけ描かれるので、つないだ 1 つの Text で
+                    .menuStyle(.borderlessButton).fixedSize().disabled(st.cutRef == 0)
+                    .help("くさびの芯（2 枚の切り口が合わさる面）。3D の「y 軸のまわり」は、4D では芯 W-Y。芯 W-X・W-Z は x・z 軸のまわりで殻をむく。芯 X-Y・X-Z・Y-Z は角度の面に w が入るので、アナ側とカタ側の殻で切れる所がずれる（ナイフは芯に w がある 3 つだけ）。画面に固定では使わない")
                     slider("切り欠きの位置", Binding(get: { st.cutRef == 2 ? (st.cutPhi * 180 / .pi).truncatingRemainder(dividingBy: 360) + (st.cutPhi < 0 ? 360 : 0) : st.cutAngDeg },
                                                    set: { if st.cutRef == 2 { st.cutPhi = $0 * .pi / 180; st.bump() } else { st.cutAngDeg = $0 } }), 0, 360, fmt: "%.0f°").disabled(!st.cutOn)   // ポリゴンカットは中心の経度
                     slider("開き具合", Binding(get: { st.cutWDeg }, set: { st.cutWDeg = $0.rounded() }), 10, 300, fmt: "%.0f°").disabled(!st.cutOn)
-                } else {
-                    if st.cutKind == 1 {
-                        Picker("", selection: $st.planeDir) { Text("手前").tag(0); Text("右").tag(1); Text("上").tag(2); Text("x").tag(3); Text("y").tag(4); Text("z").tag(5) }
-                            .pickerStyle(.segmented).hlw(250).labelsHidden()
-                            .help("切る平面の向き。手前・右・上：画面に固定（見る人から見て、その側を消す）。x・y・z：物体に固定（その軸のプラス側を消す。左は球と一緒に傾く）")
+                case 1:
+                    if st.cutRef == 0 {
+                        HLAxisSeg(items: [("手前", nil), ("右", nil), ("上", nil)], sel: Binding(get: { st.planeDir }, set: { st.planeDir = $0; st.cutOn = true; st.bump() }))
+                            .help("切る平面の向き（画面に固定）：見る人から見て、その側を消す")
+                    } else if st.cutRef == 1 {
+                        HLAxisSeg(items: [("x", 0), ("y", 1), ("z", 2)], sel: Binding(get: { st.planeAx }, set: { st.planeAx = $0; st.cutOn = true; st.bump() }))
+                            .help("切る平面の向き（物体に固定）：その軸のプラス側を消す（左は球と一緒に傾く）")
                     }
-                    if st.cutKind == 2 {
-                        Picker("", selection: $st.cut4Axis) { Text("x′").tag(0); Text("y′").tag(1); Text("z′").tag(2); Text("w′").tag(3) }
-                            .pickerStyle(.segmented).hlw(150).labelsHidden()
-                            .help("4D で切る向き（超平面に垂直な軸）。w′：見る人の 4 次元の奥行きの向き。x′・y′・z′：層を積んだ向きと直角に切るので、殻が円になって積み重なる（左の輪を積んだ球のアナロジー）。4D で回すと斜めの切断にも")
-                    }
-                    slider(st.cutKind == 1 ? "切り口の位置" : ["x′", "y′", "z′", "w′"][st.cut4Axis] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f")
+                    slider("切り口の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cutRef == 1 ? st.planeAx : nil)
+                    Toggle("自動で動かす", isOn: $st.cutSweep).hlToggle()
+                        .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
+                default:
+                    HLAxisSeg(items: [("x′", 0), ("y′", 1), ("z′", 2), ("w′", 3)], sel: Binding(get: { st.cut4Axis }, set: { st.cut4Axis = $0; st.cutOn = true; st.bump() }))
+                        .help("4D で切る向き（超平面に垂直な軸）。w′：見る人の 4 次元の奥行きの向き。x′・y′・z′：層を積んだ向きと直角に切るので、殻が円になって積み重なる（左の輪を積んだ球のアナロジー）。4D で回すと斜めの切断にも")
+                    slider(["x′", "y′", "z′", "w′"][max(0, min(3, st.cut4Axis))] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cut4Axis)
                     Toggle("自動で動かす", isOn: $st.cutSweep).hlToggle()
                         .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
                 }
             }
+            if st.cutKind == 2 {
+                HLLine {
+                    Toggle("立体の球", isOn: Binding(get: { st.cut4Solid }, set: { st.cut4Solid = $0; st.bump() })).hlToggle()
+                        .help("4D の超球を超平面で切った切り口は、本当に球。中身のつまった立体の球で描き、殻の所は殻の色の帯、殻と殻のあいだは黒いつやつやに塗り分ける。右の画面をドラッグすると、球をつまんで 3D にぐるぐる回せる（はなすと勢いで回り続ける）。切ると線だけの前の描き方")
+                    Toggle("くるくる", isOn: Binding(get: { st.sliceSpin }, set: { st.sliceSpin = $0; st.bump() })).hlToggle().disabled(!st.cut4Solid)
+                        .help("切り口の球が、ひとりでにゆっくり回り続ける")
+                    Picker("", selection: Binding(get: { st.sliceGap }, set: { st.sliceGap = $0; st.bump() })) { Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2) }
+                        .hlSeg(150).labelsHidden().disabled(!st.cut4Solid)
+                        .help("殻と殻のすき間：黒（つやつやの黒でふさいだ球）・ガラス（すける光の玉。奥の面のしまも見える）・帯だけ（すき間もふちも描かない。殻が切り口を通る所だけなので、いちばん本物に近い。球の形は目と脳がおぎなう）")
+                }
+            }
             HLLine {
                 Toggle("ナイフ（K）", isOn: Binding(get: { st.knifeOn }, set: { st.knifeOn = $0; if !$0 { st.knifeLon = nil; st.knifeDown = false }; st.bump() })).hlToggle()
-                    .help("ナイフモード：右の超球をドラッグすると、y 軸のまわりにその経度から切れていく（ポリゴンカットと同じ、どの殻も同じ経度）。その間ドラッグで見る向きは回さない。もう一度 K で戻る")
+                    .help("ナイフモード：右の超球をドラッグすると、芯の面のまわり（ふだんは y 軸のまわり）にその角度から切れていく（ポリゴンカットと同じ、どの殻も同じ経度）。その間ドラッグで見る向きは回さない。もう一度 K で戻る")
                 Picker("", selection: $st.knifeMove) { Text("引いて広げる").tag(false); Text("付いてくる").tag(true) }
                     .pickerStyle(.segmented).hlw(190).labelsHidden().disabled(!st.knifeOn)
                     .help("引いて広げる：押した所からドラッグした所までが切れていく。付いてくる：開き具合ぶんの切り欠きがナイフと一緒に動く")
@@ -630,7 +672,7 @@ extension HyperLabView {
         .background(Color(red: 0.05, green: 0.08, blue: 0.14).opacity(0.94), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
     }
-    func slider(_ name: String, _ v: Binding<Double>, _ lo: Double, _ hi: Double, fmt: String = "%+.0f°") -> some View {
-        HLSlider(name: name, value: v, lo: lo, hi: hi, fmt: fmt)
+    func slider(_ name: String, _ v: Binding<Double>, _ lo: Double, _ hi: Double, fmt: String = "%+.0f°", axis: Int? = nil) -> some View {
+        HLSlider(name: name, value: v, lo: lo, hi: hi, fmt: fmt, tint: axis.map { HLSlider.axisColor($0) })   // axis：W-X なら 0（x の赤）
     }
 }
