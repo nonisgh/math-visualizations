@@ -203,6 +203,13 @@ final class HyperLabState: ObservableObject {
     @Published var cutRef = 0
     @Published var cutAngDeg = 0.0                                    // 切り欠きの位置（画面に固定：0° 手前・90° 右／物体に固定：経度）
     @Published var cutWDeg = 120.0                                    // 開き具合
+    @Published var cutPull = 0.8                                      // 分ける距離（1 で半径の 1.3 倍ぶん、画面の上で外へ）
+    @Published var cutSplit = false                                   // 分ける：くさびの 1 切れ・ばっさりの反対の半分を、消さずに外へずらす（アニメーションで）
+    var pullNow = 0.0                                                 // 今ずらしている量（分ける・もどすのアニメーションの途中も）
+    private var pullFrom = 0.0, pullTo = 0.0, pullT = 1.0
+    /// 分ける距離のスライダー：分けている間は、動かした分がすぐ見えるように
+    func setPull(_ v: Double) { cutPull = v; if cutSplit { pullNow = v; pullFrom = v; pullTo = v; pullT = 1 }; bump() }
+    func setSplit(_ on: Bool) { cutSplit = on; if on && cutPull < 0.05 { cutPull = 0.8 }; bump() }
     // くさびの芯の面（物体に固定・ポリゴンカット・ナイフ）：3D の「y 軸のまわり」は、4D では 2 枚の切り口が合わさる面（芯）が Y-W 面。
     //   0 W-X・1 W-Y（ふだん）・2 W-Z・3 X-Y・4 X-Z・5 Y-Z。角度は残りの 2 本の面ではかる（芯 W-Y なら X-Z 面＝殻の経度）。
     //   芯に w が入らない 3 つは角度の面に w が入るので、アナ側とカタ側の殻で切れる所がずれる（4D らしい切り方）
@@ -232,7 +239,9 @@ final class HyperLabState: ObservableObject {
     private var cutPhase = 0.0
     // 4D で切った切り口を、本当の球（中身のつまった立体）で描く。殻の所は殻の色の帯、殻と殻のあいだは黒っぽいつやつや
     @Published var cut4Solid = true
-    @Published var sliceGap = 0                                       // 切り口の球の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）
+    @Published var cut4Keep = 0                                       // 4D で切った時の見せ方：0 切り口だけ・1 ばっさり（4D の超平面で玉全体をまっぷたつにして、半分を残す）
+    @Published var sliceGap = 0                                       // 切り口の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）・3 殻のまま（ばっさりだけ。面を描かず切れ目のふちを光らせる）
+    @Published var sliceThick = 0.0                                   // 宇宙のまま：切り口の厚さ（R に対する割合）。0 は本物の超平面（殻は輪・線は点）、厚くすると殻は帯・線は短い棒・星も厚みのぶん
     @Published var sliceSpin = true                                   // くるくる：切り口の球がゆっくり回り続ける
     var sliceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                // 切り口の球の向き（右の 3D の座標。はじめは軸にそろう）
     var slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)             // まだ球に足していない回し（画面の向きで。右・上・手前）。描く係がカメラの向きで sliceQ へ
@@ -255,9 +264,15 @@ final class HyperLabState: ObservableObject {
         if CACurrentMediaTime() - sliceDragT > 0.12 { sliceVel = .zero }    // 止めてからはなした
         let l = simd_length(sliceVel); if l > 8 { sliceVel *= 8 / l }
     }
-    var sliceSolidNow: Bool { cutOn && cutKind == 2 && cut4Solid }
+    var sliceSolidNow: Bool { cutOn && cutKind == 2 && cut4Keep == 0 && cut4Solid }
     /// 切り口を自動で動かす・切り口の球を回す（左の画面が毎コマ呼ぶ）
     func tickCut(_ dt: Double) {
+        let tgt = cutOn && cutSplit ? cutPull : 0                        // 分ける・もどす：1.1 秒で、ゆっくり始まってゆっくり止まる
+        if tgt != pullTo { pullFrom = pullNow; pullTo = tgt; pullT = 0 }
+        if pullT < 1 {
+            pullT = min(1, pullT + dt / 1.1); let k = pullT * pullT * (3 - 2 * pullT)
+            pullNow = pullFrom + (pullTo - pullFrom) * k; version &+= 1
+        }
         if sliceSolidNow && !sliceHeld {
             sliceVel *= exp(-dt * 0.45)                                   // 勢いはゆっくり弱まる
             let w = sliceVel + (sliceSpin ? SIMD2(0.32, 0.11) : .zero)
@@ -927,8 +942,8 @@ final class HyperLabState: ObservableObject {
     static let savedKeys: [Saved] = [
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
-        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
+        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .d("sliceThick", \.sliceThick), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
@@ -988,8 +1003,19 @@ final class HyperLabState: ObservableObject {
     }
     /// 変わっていれば覚える（左の画面が 1 秒ごとに呼ぶ）
     func saveIfChanged() {
+        guard !noSave else { return }                                     // さんぽの窓の地図の写しは覚えない（超球の窓の設定を上書きしない）
         let s = snapshot, k = "\(s)"
         if k != lastSaved { lastSaved = k; UserDefaults.standard.set(s, forKey: Self.saveKey) }
+    }
+    /// さんぽの窓の地図の写し：覚えない
+    var noSave = false
+    /// さんぽの窓の地図にする：超球の窓の見た目（覚えた設定）を借りて、地図に要らない動き（ダイブ・切る・デモ・自動の回転）は止める。
+    ///   球層の色・向きと層の数は、さんぽと同じに（さんぽの「球層」のレインボー・4 方向・軸の色が、そのまま地図にも）。覚えない
+    func setupAsMap() {
+        noSave = true
+        diveOn = false; diveT = 0; paneDive = false; cutOn = false; demoOn = false; shotOn = false
+        auto = false; rot2On = false; spin3D = false; followOn = false; freeCam = false
+        walk = true; shellMode = 3; layersLink = true
     }
     /// 確かめ（--verify・--hyperpng など）の時は、覚えた設定を読まない（いつも同じ初めの状態で）
     init() { if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) || CommandLine.arguments.contains("--userset") { load() } }

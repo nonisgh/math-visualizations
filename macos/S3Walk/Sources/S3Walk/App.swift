@@ -94,6 +94,10 @@ final class AppModel: ObservableObject {
     lazy var mapRenderer = MapRenderer(world: r, slot: 0)
     lazy var mapRenderer2 = MapRenderer(world: r, slot: 1)
     lazy var s2Renderer = MapRenderer(world: r, slot: 2)
+    /// 超球の描き方の地図の写し（S³ の地図・地図 2 で別々の向き）。超球の窓の覚えた見た目を借りる。覚えない
+    lazy var mapHyperSt0: HyperLabState = { let s = HyperLabState(); s.setupAsMap(); return s }()
+    lazy var mapHyperSt1: HyperLabState = { let s = HyperLabState(); s.setupAsMap(); return s }()
+    func mapSt(_ slot: Int) -> HyperLabState { slot == 1 ? mapHyperSt1 : mapHyperSt0 }
     func renderer(_ slot: Int) -> MapRenderer { slot == 0 ? mapRenderer : slot == 1 ? mapRenderer2 : s2Renderer }
     private var mapPanel: NSPanel?
     private var noticeT = 0.0
@@ -395,7 +399,7 @@ struct ContentView: View {
                 HUDView(model: model)
                 if model.mapMode == .corner {
                     CornerMap(corner: model.b(\.mapCorner), size: model.b(\.mapMini), home: { model.mapRenderer.home() }, dock: { model.setMap(.docked) }) {
-                        MapPane(model: model, slot: 0)
+                        MapSurface(model: model, slot: 0)
                     }
                 }
                 if model.showPad {
@@ -616,7 +620,7 @@ struct OneMap: View {
         let follow = slot == 1 ? model.b(\.map2Follow) : model.b(\.mapFollow)
         let range = slot == 1 ? model.b(\.map2Range) : model.b(\.mapRange)
         // 札やボタンは地図の上に重ねるだけ（地図の大きさを決めない。地図を低くしても、地図の窓が境目のつまみの上にはみ出さない）
-        MapPane(model: model, slot: slot).overlay {
+        MapSurface(model: model, slot: slot).overlay {
             VStack {
                 HStack {
                     // ウェブ版の地図の札：S³ の地図はすみれ色、S² の仲間は水色
@@ -627,9 +631,14 @@ struct OneMap: View {
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(bc.opacity(0.3)))
                     Spacer()
                     HStack(spacing: 6) {
-                        Button { model.renderer(slot).home() } label: { Image(systemName: "scope") }.help("地図を元の向きに（ダブルクリックでも）")
-                        if slot == 0 { MapBrightButton(model: model) }
+                        let hyper = slot != 2 && model.r.set.mapHyper
+                        Button { if hyper { model.mapSt(slot).mapHome() } else { model.renderer(slot).home() } } label: { Image(systemName: "scope") }.help("地図を元の向きに（ダブルクリックでも）")
                         if slot != 2 {
+                            Button { model.r.set.mapHyper.toggle(); model.changed() } label: { Image(systemName: hyper ? "sparkles" : "map") }
+                                .help(hyper ? "いまは超球の窓と同じ描き方（光る殻・宇宙・4D の遠近）。押すと前の地図に（自分中心・照らす範囲・明るさ・傾きの入れかえは前の地図だけ）" : "いまは前の地図。押すと超球の窓と同じ描き方に")
+                        }
+                        if slot == 0 && !hyper { MapBrightButton(model: model) }
+                        if slot != 2 && !hyper {
                             let s = model.r.set, alt = slot == 0 ? [s.mapAltXW, s.mapAltYW, s.mapAltZW] : [s.map2AltXW, s.map2AltYW, s.map2AltZW]
                             Button { if model.renderer(slot).swapTilt() { model.changed() } else { model.say("自分中心の時は傾きを入れかえられない（ふつうの見方で）") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                                 .help(String(format: "傾き（W-X・W-Y・W-Z）を、もう一つの組（%.0f°・%.0f°・%.0f°）と入れかえる。もう一度押すと戻る", 0 - alt[0], 0 - alt[1], 0 - alt[2]))
@@ -666,12 +675,12 @@ struct OneMap: View {
                 HStack {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 4) {
-                        if slot != 2 && model.r.set.mapAxes { AxisLengths(map: model.renderer(slot), model: model).fixedSize() }
+                        if slot != 2 && model.r.set.mapAxes && !model.r.set.mapHyper { AxisLengths(map: model.renderer(slot), model: model).fixedSize() }
                         if slot == 0 { PosReadout(r: model.r).fixedSize(); AngleReadout(r: model.r).fixedSize() }
                     }
                 }
                 Spacer()
-                if slot != 2 { HStack {
+                if slot != 2 && !model.r.set.mapHyper { HStack {
                     Spacer()
                     Picker("見方", selection: follow) { Text("ふつう").tag(false); Text("自分中心").tag(true) }
                         .pickerStyle(.segmented).labelsHidden().fixedSize().help("ふつう：4 次元の向きを決めて写す／自分中心：自分を真ん中に、体の向きのまま写す")
@@ -820,7 +829,7 @@ struct WalkModeArea: View {
                     HUDView(model: model)
                     if model.mapMode == .corner {
                         CornerMap(corner: model.b(\.mapCorner), size: model.b(\.mapMini), home: { model.mapRenderer.home() }, dock: { model.setMap(.docked) }) {
-                            MapPane(model: model, slot: 0)
+                            MapSurface(model: model, slot: 0)
                         }
                     }
                 }

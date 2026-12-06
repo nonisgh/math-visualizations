@@ -560,7 +560,7 @@ extension HyperLabRenderer {
             u.cut = SIMD4(3, 0, 0, 0); u.cutN = SIMD4(SIMD3<Float>(simd_normalize(cn)), Float((1 - ovCutK) * rad))
             return
         }
-        guard st.cutOn && st.cutKind == 1 else { return }
+        guard st.cutOn && st.cutKind == 1 && dvT == 0 else { return }   // ダイブ中（ダイブ画面も）は切らない
         let (_, Rv, Uv, Bv) = camBasis()
         var n: SIMD3<Double>
         switch st.cutRef {
@@ -626,6 +626,10 @@ extension HyperLabRenderer {
     ///   右の「殻（球）∩ 超平面 ＝ 円」に当たるのが、左の「輪（円）∩ 平面 ＝ 2 点」
     /// 4D の切り口の本当の球：超平面 v[ax] ＝ c で切った超球面は、半径 √(R² − c²) の球面。それを中身のつまった立体の球で描き、
     ///   表面の 1 点ずつ、どの殻（w の緯度）の上かで塗り分ける（シェーダーの slf）。球の向きは sliceQ（つまんで 3D にぐるぐる回せる）
+    /// ステンドグラスの鉛の枠：殻の網目（経度・緯度）の続き。経度の数・緯度の数
+    static let stainedGrid = (16, 8)
+    /// 殻の網目の線の本数（buildRight の MESH0 と同じ）：緯線・経線がこの本数、升目ごとに斜めの線
+    static func meshM0(_ n: Int) -> Int { n > 61 ? 12 : n > 31 ? 16 : 24 }
     func drawSliceBall(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4) {
         let R = Self.R, c = st.cutPos * R, (_, Rv, Uv, _) = camBasis()
         if !overview {                                                   // 画面の向きでためた回しを、今のカメラの向きで球へ
@@ -654,18 +658,110 @@ extension HyperLabRenderer {
         sl.loc = f4(simd_double4x4(st.sliceQ.inverse))
         sl.a = SIMD4(Float(R), Float(c), Float(st.cut4Axis), Float(n))
         sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
+        if st.sliceGap == 3 { sl.b.z = Float(st.sliceThick * R) }         // 宇宙のまま：切り口の厚さ（4D の長さ）
         var u = u0; let k = Float(rho * Self.SCALE)
         u.model = simd_float4x4(diagonal: SIMD4(k, k, k, 1)); u.g.z = 1; u.g.w = 1; u.cut = .zero
-        let gap = max(0, min(2, st.sliceGap)), see = gap > 0             // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）。すける時は奥の面のしまも見える
+        let gap = st.sliceGap == 4 ? 4 : st.sliceGap == 3 ? 5 : max(0, min(2, st.sliceGap)), see = gap > 0   // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）・ステンドグラス・宇宙のまま。すける時は奥の面のしまも見える
+        let kz = Float(gap == 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(gap == 5 ? 0 : Self.stainedGrid.1)
         e.setRenderPipelineState(see ? sliceSeePipe : slicePipe); e.setDepthStencilState(see ? depthRead : depthWrite)
         e.setVertexBuffer(mesh, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         cols.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 3) }
         for pass in see ? [0, 1] : [1] {
-            sl.k = SIMD4(Float(gap), Float(pass), 0, 0)
+            sl.k = SIMD4(Float(gap), Float(pass), kz, kw)
             e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: sliceMeshCount)
         }
+    }
+    /// 分ける：ずらす量（右の 3D）。くさびは 1 切れの真ん中の向き、ばっさりは超平面の向こう側の向きを、画面の上に写した向きへ
+    ///   （手前や奥へずらすと、手前なら切り口の中をふさぎ、奥なら本体にかくれる。真正面・真後ろの時は右へ）。分けていなければ nil
+    func pullShift() -> SIMD3<Float>? {
+        guard !overview && dvT == 0 && st.cutOn && st.pullNow > 0.005 else { return nil }
+        let (_, Rv, Uv, _) = camBasis()
+        var dir: SIMD3<Double>
+        if st.cutKind == 0 {
+            guard st.cutWDeg > 1 else { return nil }
+            if st.cutRef == 0 { let y = st.cutAngDeg * .pi / 180; dir = simd_cross(Rv, Uv) * cos(y) + Rv * sin(y) }   // 画面に固定：0° ＝ 手前
+            else { let ph = st.cutRef == 2 ? st.cutPhi : st.cutAngDeg * .pi / 180; dir = walkPlace(st.spineDir(ph) * Self.R).0 - walkPlace(SIMD4<Double>(0, 0, 0, 0)).0 }
+        } else if st.cutKind == 2 && st.cut4Keep == 1 {
+            var e4 = SIMD4<Double>(0, 0, 0, 0); e4[max(0, min(3, st.cut4Axis))] = 1
+            dir = walkPlace(effM.inverse * e4).0 - walkPlace(SIMD4<Double>(0, 0, 0, 0)).0
+        } else { return nil }
+        let Bv = simd_cross(Rv, Uv); var sd = dir - Bv * simd_dot(dir, Bv)
+        if simd_length(sd) < 0.25 * max(1e-9, simd_length(dir)) { sd = Rv }
+        return SIMD3<Float>(simd_normalize(sd) * (st.pullNow * Self.R * Self.SCALE * 1.3))
+    }
+    /// 4D ばっさりの切り口の面：超平面 v[軸] ＝ c（v ＝ 回した後の 4D）の上の球面（半径 √(R² − c²)）を、殻と同じ写し方で 3D へ。
+    ///   面の上の 1 点ずつ、どの殻の上かで塗り分ける（切り口の球と同じ sliceShade）。shift：分けた半分の面はずらして
+    ///   beads：面は描かず、殻の網目の線が刃を貫く所の光る粒だけ（殻のまま）
+    func drawCutFace4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, _ shift: SIMD3<Float>, beads: Bool = false) {
+        let R = Self.R, c = st.cutPos * R, rho = max(0, R * R - c * c).squareRoot(), ax = max(0, min(3, st.cut4Axis))
+        guard rho > 1e-3 else { return }
+        let oth = [0, 1, 2, 3].filter { $0 != ax }, mi = m.inverse
+        let na = 48, nb = 96
+        var P = [SIMD3<Double>](repeating: .zero, count: (na + 1) * (nb + 1)), W = [Double](repeating: 0, count: P.count), Q = P   // Q：物体の 4D の点の x・y・z（ステンドグラスの網目に）
+        for i in 0...na { for j in 0...nb {
+            let th = Double(i) / Double(na) * .pi, ph = Double(j) / Double(nb) * 2 * .pi
+            var v = SIMD4<Double>(0, 0, 0, 0); v[ax] = c
+            v[oth[0]] = rho * sin(th) * cos(ph); v[oth[1]] = rho * sin(th) * sin(ph); v[oth[2]] = rho * cos(th)
+            let p = mi * v                                               // 物体の 4D の点（殻と同じ、半径 R の大きさ）
+            P[i * (nb + 1) + j] = walkPlace(p / R).0; W[i * (nb + 1) + j] = p.w; Q[i * (nb + 1) + j] = SIMD3(p.x, p.y, p.z)
+        } }
+        let ctr = walkPlace(mi * SIMD4<Double>(ax == 0 ? c : 0, ax == 1 ? c : 0, ax == 2 ? c : 0, ax == 3 ? c : 0) / R).0
+        func vert(_ i: Int, _ j: Int) -> HLVert {
+            let k = i * (nb + 1) + j
+            let a = P[min(na, i + 1) * (nb + 1) + j] - P[max(0, i - 1) * (nb + 1) + j], b = P[i * (nb + 1) + (j + 1) % (nb + 1)] - P[i * (nb + 1) + (j + nb - 1) % (nb + 1)]
+            var n = simd_cross(a, b); if simd_length(n) < 1e-9 { n = P[k] - ctr }
+            return HLVert(p: SIMD4(SIMD3<Float>(P[k]), 1), n: SIMD4(SIMD3<Float>(simd_normalize(n)), Float(W[k])), c: SIMD4(SIMD3<Float>(Q[k]), 1))
+        }
+        var tri: [HLVert] = []; tri.reserveCapacity(na * nb * 6)
+        for i in 0..<na { for j in 0..<nb { tri += [vert(i, j), vert(i + 1, j), vert(i + 1, j + 1), vert(i, j), vert(i + 1, j + 1), vert(i, j + 1)] } }
+        let n = max(2, st.layers)
+        var cols: [SIMD4<Float>] = []
+        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), 1)) } }
+        var sl = HLSlice()
+        sl.a = SIMD4(Float(R), Float(c), Float(ax), Float(n))
+        sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
+        if beads { sl.b.z = 0 }                                          // 粒だけ：厚さなし
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 1; u.g.w = 1; u.cut = .zero
+        if shift != .zero { u.mvp = u0.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(shift, 1))) }
+        let gap = beads ? 5 : st.sliceGap == 4 ? 4 : max(0, min(2, st.sliceGap)), see = gap > 0
+        let kz = Float(gap == 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(gap == 5 ? 1 : Self.stainedGrid.1)
+        guard let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        e.setRenderPipelineState(see ? faceSeePipe : facePipe); e.setDepthStencilState(see ? depthRead : depthWrite)
+        e.setVertexBuffer(buf, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        cols.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 3) }
+        for pass in see ? [0, 1] : [1] {
+            sl.k = SIMD4(Float(gap), Float(pass), kz, kw)
+            e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+    }
+    /// 4D ばっさり「殻のまま」：切り口の面は描かない（殻は厚さのない膜なので、本当は面ができない）。殻が刃の所でぷつっと終わる、
+    ///   その切れ目のふち（殻 ∩ 超平面 ＝ 円）を、殻の色で光らせる（宇宙モードでは少し太く）
+    func drawCutRims4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, _ shift: SIMD3<Float>) {
+        let R = Self.R, c = st.cutPos * R, ax = max(0, min(3, st.cut4Axis)), eye = camBasis().0
+        // 超平面 v[ax] ＝ c（v ＝ m・p）。殻の点 p ＝ (u, w) では v[ax] ＝ a·u ＋ b·w
+        let a = SIMD3(m.columns.0[ax], m.columns.1[ax], m.columns.2[ax]), b = m.columns.3[ax], la = simd_length(a)
+        let sp = st.spaceNow
+        var tri: [HLVert] = []
+        for (r, w, col) in layerList() {
+            let cc = SIMD4(simd_min(col * 1.3, SIMD3(repeating: 1)), 1)
+            guard la > 1e-6 else { continue }                          // 超平面が殻と平行：殻はまるごと残るか消えるか（切れ目はない）
+            let ah = a / la, d = (c - b * w) / la
+            guard abs(d) < r else { continue }                         // この殻は刃にかからない
+            let rho = (r * r - d * d).squareRoot(), uc = ah * d
+            let e1 = simd_normalize(simd_cross(ah, abs(ah.y) < 0.9 ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(1, 0, 0))), e2 = simd_cross(ah, e1)
+            let pts = (0...120).map { (j: Int) -> SIMD3<Double> in let f: Double = Double(j) / 120 * 2 * .pi; let q: SIMD3<Double> = uc + cosSin(e1, e2, f) * rho; return walkPlace(SIMD4<Double>(q, w) / R).0 + SIMD3<Double>(shift) }
+            tri += Self.ribbon(pts, cc, w: sp ? 0.014 : 0.008, eye: eye)
+        }
+        guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero
+        e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)   // 宇宙の明るい殻の上でも色が白く飛ばないよう、足し合わせにしない
+        e.setVertexBuffer(buf, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     func drawSlicePlane2(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         let R = Self.R, c = st.cutPos * R, lr = leftRot(), (eye, Rv, Uv, _) = camBasis()
@@ -735,7 +831,7 @@ extension HyperLabRenderer {
         if (st.shellModeNow == 1 || st.shellModeNow == 2) && !slice { k.w *= 1.8 + 0.8 * z; tz.y = max(tz.y, 0.1) * 2.2; hh.e.z = 1 }   // ダイブで寄るほど、さらに明るく
         else if !slice && z > 0.02 { k.w *= 1 + 1.4 * z; tz.y = max(tz.y, 0.1) * 1.6; hh.e.z = Float(smoothstep(0.2, 0.8, Double(z))) }   // ふつうのレインボーも、ダイブでは星屑を遠近つきの小さな点で多めに（牡丹雪にはしない）
         e.setVertexBytes(&tz, length: 16, index: 4); e.setFragmentBytes(&tz, length: 16, index: 4)
-        uu.cut = .zero
+        if uu.cut.x < 4.5 { uu.cut = .zero }                            // 星を切るのは 4D ばっさりだけ
         if slice { k.y = 2; k.w = 2.2; k.z = 1 }                       // 4D の切り口：そばの星だけ（間引かず、明るく）
         e.setRenderPipelineState(starPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&uu, length: MemoryLayout<HLUni>.stride, index: 1)
@@ -846,7 +942,7 @@ extension HyperLabRenderer {
     /// 断面カットが手前を切っているか：手前を切ると、見えるのは残った殻のお椀の内側（奥の半分）なので、殻を外から順に重ねる
     ///   （ふだんの順のままだと、いちばん外の殻の奥の面が最後に全部の上へ重なって、切る前の丸い球に見える）
     func cutFacesViewer() -> Bool {
-        guard st.cutOn else { return false }
+        guard st.cutOn && dvT == 0 else { return false }              // ダイブ中は切らないので、殻の重ね順もふだんのまま
         switch st.cutKind {
         case 0:
             if st.cutRef == 0 { return cos(st.cutAngDeg * .pi / 180) > 0 }   // 画面に固定：0° ＝ 手前

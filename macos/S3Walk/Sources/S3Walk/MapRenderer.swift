@@ -144,6 +144,40 @@ fragment BFrag ballF(BOut in [[stage_in]], constant MapUni& u [[buffer(1)]]) {
     BFrag o; o.col = float4(col, in.col.a * edge); o.depth = cp.z / cp.w;
     return o;
 }
+// ---- 宇宙の背景（さんぽの景色が宇宙の時）：深い紺のグラデーション・星（地図と一緒に回る）・うっすらした星雲 ----
+struct BgOut { float4 pos [[position]]; float2 ndc; };
+vertex BgOut bgV(uint vid [[vertex_id]]) { float2 p = float2((vid << 1) & 2, vid & 2); BgOut o; o.ndc = p * 2.0 - 1.0; o.pos = float4(o.ndc, 1.0, 1.0); return o; }
+inline float bgH(float3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+inline float bgNoise(float3 p) {
+    float3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    float a = mix(bgH(i), bgH(i + float3(1, 0, 0)), f.x), b = mix(bgH(i + float3(0, 1, 0)), bgH(i + float3(1, 1, 0)), f.x);
+    float c = mix(bgH(i + float3(0, 0, 1)), bgH(i + float3(1, 0, 1)), f.x), d = mix(bgH(i + float3(0, 1, 1)), bgH(i + float3(1, 1, 1)), f.x);
+    return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+// 星の層：向き d を K の細かさの升に分け、升ごとに 1 つ（dens の割合で）星を置く。pix は 1 画素の角度、sz は星の半径（画素）
+inline float3 bgStars(float3 d, float K, float dens, float pix, float sz) {
+    float3 c = floor(d * K);
+    if (bgH(c) > dens) return float3(0.0);
+    float3 j = float3(bgH(c + 7.1), bgH(c + 13.7), bgH(c + 29.3));
+    float3 sp = normalize((c + 0.25 + 0.5 * j) / K);
+    float a = length(d - sp) / (pix * sz), b = 0.3 + 0.7 * j.x * j.x;
+    float3 tint = mix(float3(0.7, 0.82, 1.0), float3(1.0, 0.88, 0.72), j.y);   // 青白い星と、少し黄色い星
+    return tint * b * exp(-a * a);
+}
+fragment float4 bgF(BgOut in [[stage_in]], constant MapUni& u [[buffer(1)]], constant float4& k [[buffer(2)]]) {
+    // k.x 星の明るさ・k.y 星雲の濃さ。画面の 1 点から、地図の世界の向きへ（地図を回すと星も一緒に回る）
+    float3 e = normalize(float3(in.ndc.x / u.proj[0][0], in.ndc.y / u.proj[1][1], -1.0));
+    float3x3 R = float3x3(normalize(u.view[0].xyz), normalize(u.view[1].xyz), normalize(u.view[2].xyz));
+    float3 d = normalize(transpose(R) * e);
+    float pix = 2.0 / (u.proj[1][1] * u.res.y), sz = max(1.0, u.feather * 0.5);
+    float3 st = bgStars(d, 150.0, 0.16, pix, 1.0 * sz) * 0.8 + bgStars(d, 70.0, 0.18, pix, 1.3 * sz) + bgStars(d, 30.0, 0.10, pix, 1.9 * sz) * 1.5;
+    float n = bgNoise(d * 2.3) * 0.6 + bgNoise(d * 5.3) * 0.28 + bgNoise(d * 12.0) * 0.12;
+    float neb = smoothstep(0.48, 0.86, n);
+    float3 nc = mix(float3(0.32, 0.1, 0.52), float3(0.04, 0.3, 0.42), bgNoise(d * 1.4 + 9.0));
+    float3 base = mix(float3(0.004, 0.008, 0.026), float3(0.016, 0.01, 0.034), 0.5 + 0.5 * in.ndc.y);
+    float vig = 1.0 - 0.22 * dot(in.ndc, in.ndc);
+    return float4(base * vig + nc * neb * 0.11 * k.y + st * k.x, 1.0);
+}
 """#
 
 final class MapRenderer: NSObject, MTKViewDelegate {
@@ -151,6 +185,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
     let slot: Int                // 0：1 枚目の地図、1：2 枚目の地図（ウェブ版の左上）、2：S² の仲間（ウェブ版の左）
     let device: MTLDevice
     private let queue: MTLCommandQueue
+    private var bgPipe: MTLRenderPipelineState!
     private var lineAdd: MTLRenderPipelineState!, lineAlpha: MTLRenderPipelineState!, lineMax: MTLRenderPipelineState!, ballPipe: MTLRenderPipelineState!, ballSoft: MTLRenderPipelineState!, meshPipe: MTLRenderPipelineState!
     private var depthOn: MTLDepthStencilState!, depthRead: MTLDepthStencilState!, depthOff: MTLDepthStencilState!
     private var builtFmt: MTLPixelFormat = .invalid, builtSamples = 0
@@ -242,6 +277,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         ballPipe = pipe("ballV", "ballF", additive: false)
         meshPipe = pipe("meshV", "meshF", additive: false)
         ballSoft = ballPipe
+        bgPipe = pipe("bgV", "bgF", additive: false)
         func ds(_ test: Bool, _ write: Bool) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = test ? .lessEqual : .always; d.isDepthWriteEnabled = write
             return device.makeDepthStencilState(descriptor: d)!
@@ -358,9 +394,26 @@ final class MapRenderer: NSObject, MTKViewDelegate {
     }()
     /// 球の網目を w ＝ wc・半径 sn の殻へ
     /// GM：網目の枠 → 世界（網目の傾き・自転。球層の殻だけ。nil ならそのまま）
-    static func shellPairs(_ wc: Double, _ sn: Double, _ GM: [[Double]]? = nil) -> [(V4, V4)] {
+    /// サーチライト（照らす所だけ）の細かい網目：緯線 11 本（72 区切り）・経線 24 本（半円 36 区切り）。前の網目の線はそのまま、間に 1 本ずつ増える
+    static let eqPairsFine: [(SIMD3<Double>, SIMD3<Double>)] = {
+        var out: [(SIMD3<Double>, SIMD3<Double>)] = []
+        let nlat = 11, nlon = 24, seg = 72, TAU = 2 * Double.pi
+        for i in 1...nlat {
+            let th = Double.pi * Double(i) / Double(nlat + 1), z = cos(th), rr = sin(th)
+            for s in 0..<seg { let a = TAU * Double(s) / Double(seg), b = TAU * Double(s + 1) / Double(seg); out.append(([rr * cos(a), rr * sin(a), z], [rr * cos(b), rr * sin(b), z])) }
+        }
+        for j in 0..<nlon {
+            let a = TAU * Double(j) / Double(nlon)
+            for s in 0..<(seg / 2) {
+                let t1 = Double.pi * Double(s) / Double(seg / 2), t2 = Double.pi * Double(s + 1) / Double(seg / 2)
+                out.append(([sin(t1) * cos(a), sin(t1) * sin(a), cos(t1)], [sin(t2) * cos(a), sin(t2) * sin(a), cos(t2)]))
+            }
+        }
+        return out
+    }()
+    static func shellPairs(_ wc: Double, _ sn: Double, _ GM: [[Double]]? = nil, fine: Bool = false) -> [(V4, V4)] {
         func g(_ A: SIMD3<Double>) -> SIMD3<Double> { guard let M = GM else { return A }; return SIMD3(M[0][0] * A.x + M[0][1] * A.y + M[0][2] * A.z, M[1][0] * A.x + M[1][1] * A.y + M[1][2] * A.z, M[2][0] * A.x + M[2][1] * A.y + M[2][2] * A.z) }
-        return eqPairs.map { (A0, B0) in let A = g(A0), B = g(B0); return (V4(A.x * sn, A.y * sn, A.z * sn, wc), V4(B.x * sn, B.y * sn, B.z * sn, wc)) }
+        return (fine ? eqPairsFine : eqPairs).map { (A0, B0) in let A = g(A0), B = g(B0); return (V4(A.x * sn, A.y * sn, A.z * sn, wc), V4(B.x * sn, B.y * sn, B.z * sn, wc)) }
     }
 
     /// 景色で、もやの向こうに消えるまでの角度（光が e^−3 ≈ 5% になる所）。宇宙の大きさ R 倍でもやも R 倍なので、角度では 1/R に
@@ -412,10 +465,13 @@ final class MapRenderer: NSObject, MTKViewDelegate {
     /// 宇宙の大きさの段（×1・×10・×100・×1000 → 0〜3）。段ごとに線を細く・少し暗く（殻は間引かない＝ユーザー「端折らないほうが雰囲気が出る」）
     static func uniLevel(_ s: Settings) -> Int { min(3, max(0, Int(floor(s.uniL + 1e-6)))) }
     static let levelStride = [1, 1, 1, 1], levelWidth: [Float] = [1, 0.75, 0.55, 0.42], levelBright = [1.0, 0.9, 0.8, 0.72]
-    func shellSet(_ n: Int) -> [(V4, V4, SIMD3<Float>, Double, Int)] {
+    private var shellCacheFine: (String, [(V4, V4, SIMD3<Float>, Double, Int)]) = ("", [])
+    /// fine：サーチライトの細かい網目
+    func shellSet(_ n: Int, fine: Bool = false) -> [(V4, V4, SIMD3<Float>, Double, Int)] {
         let lv = MapRenderer.uniLevel(world.set), kst = MapRenderer.levelStride[lv]
         let fams = shellFams, axis = world.set.shAxis, key = "\(n)|\(world.shellMinTheta)|\(axis)|\(fams)|\(kst)|\(world.gridKey)"
-        if shellCache.0 == key { return shellCache.1 }
+        if fine && shellCacheFine.0 == key { return shellCacheFine.1 }
+        if !fine && shellCache.0 == key { return shellCache.1 }
         let m0 = world.shellMinTheta, GM = world.gridM()
         var out: [(V4, V4, SIMD3<Float>, Double, Int)] = []
         for ax in fams {
@@ -424,10 +480,11 @@ final class MapRenderer: NSObject, MTKViewDelegate {
                 if (n - 1 - j) % kst != 0 { continue }                    // 宇宙が大きい段では殻を間引く（赤道の殻はいつも残す）
                 let th = m0 + t * (Double.pi / 2 - m0), wc = (i < n ? 1 : -1) * cos(th)
                 let col = axis ? MapRenderer.axisShellRGB(ax, i, n) : MapRenderer.rainbowShell(i, n, t)
-                for (A, B) in MapRenderer.shellPairs(wc, sin(th), GM) { out.append((MapRenderer.axSwap(A, ax), MapRenderer.axSwap(B, ax), col, i < n ? th : Double.pi - th, ax)) }
+                for (A, B) in MapRenderer.shellPairs(wc, sin(th), GM, fine: fine) { out.append((MapRenderer.axSwap(A, ax), MapRenderer.axSwap(B, ax), col, i < n ? th : Double.pi - th, ax)) }
             }
         }
-        shellCache = (key, out); return out
+        if fine { shellCacheFine = (key, out) } else { shellCache = (key, out) }
+        return out
     }
     /// レインボーの殻の色（ウェブ版：北は赤 → 水色、南は紫 → 青）。地図は細い線を足し合わせるので、アナ極のそばの小さな殻（赤・朱・橙）が重なってオレンジに見えやすい。
     ///   そこで北の色の進みを少しだけ遅らせて（t^1.25）、極のそばを赤く保つ。色は濁らせず（彩度 1・明るさ 0.5）
@@ -442,7 +499,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         let n = max(2, min(21, s.shellNEff))
         var out: [Seg] = []
         if s.shell && c.range != 0 {                              // 今いる所・写る所：歩くたびに作り直す
-            let W = world.cam.w.p, shells = shellSet(n), sfk = shellFk.squareRoot()
+            let W = world.cam.w.p, shells = shellSet(n, fine: true), sfk = shellFk.squareRoot()
             if c.range == 1 {
                 // 自分がいる層は殻の軸ごと（その軸の成分の角度）
                 //   照らす範囲は、景色でもやの向こうに消えるまでの距離（宇宙が大きいほど角度では小さい。サーチライトのように）
@@ -451,9 +508,10 @@ final class MapRenderer: NSObject, MTKViewDelegate {
                 let cand = shells.filter { abs($0.3 - thAx[$0.4]) < 2.2 * gap && (dot4($0.0, W) > cW || dot4($0.1, W) > cW) }
                 let sub = MapRenderer.fine(cand, Rf).filter { dot4($0.0, W) > cR || dot4($0.1, W) > cR }
                 addPairs(&out, sub.map { ($0.0, $0.1) }, R) { d, i, e in
-                    let P = sub[i], lay = max(0, 1 - abs(P.3 - thAx[P.4]) / (2.2 * gap)), q = e == 0 ? P.0 : P.1
-                    let dg = acos(max(-1, min(1, dot4(q, W)))), near = 1 - min(1, max(0, (dg - 0.6 * Rf) / (0.4 * Rf)))
-                    return MapRenderer.vivid(P.2, (0.35 + 0.65 * lay * lay) * near * (0.75 + 0.25 * (d + 1) / 2) * 1.3 * sfk)
+                    // 光の当たり方はなめらかに：層は自分の層から離れるほどガウスで、照らす所は真ん中が明るく、ふちへ smoothstep で消える
+                    let P = sub[i], dl = abs(P.3 - thAx[P.4]) / (1.1 * gap), lay = exp(-dl * dl), q = e == 0 ? P.0 : P.1
+                    let dg = acos(max(-1, min(1, dot4(q, W)))), x = min(1, dg / Rf), near = 1 - x * x * (3 - 2 * x)
+                    return MapRenderer.vivid(P.2, (0.28 + 0.72 * lay) * near * (0.8 + 0.2 * (d + 1) / 2) * 1.3 * sfk)
                 }
             } else {
                 let F = world.cam.viewFrame(), Rl = min(s.shellRange, s.maxD, Double.pi, MapRenderer.visAngle(s)), cl = cos(Rl), cW = cos(min(Double.pi, Rl + 0.2))
@@ -462,7 +520,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
                 let lit = MapRenderer.fine(cand, Rl).filter { vis($0.0) || vis($0.1) }
                 addPairs(&out, lit.map { ($0.0, $0.1) }, R) { d, i, e in
                     let q = e == 0 ? lit[i].0 : lit[i].1, dg = acos(max(-1, min(1, dot4(q, W))))
-                    let k = vis(q) ? (1 - min(1, max(0, (dg - 0.6 * Rl) / (0.4 * Rl)))) * (0.75 + 0.25 * (d + 1) / 2) * 1.3 : 0
+                    let x = min(1, dg / Rl), k = vis(q) ? (1 - x * x * (3 - 2 * x)) * (0.8 + 0.2 * (d + 1) / 2) * 1.35 : 0   // 真ん中が明るく、ふちへなめらかに
                     return MapRenderer.vivid(lit[i].2, k * sfk)
                 }
             }
@@ -621,15 +679,21 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         let R = rot4()
         let px = Float(backingScale)
         guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return [] }
+        if world.set.space {                                             // さんぽの景色が宇宙の時：地図の後ろも宇宙（星と星雲）
+            var bk = SIMD4<Float>(Float(min(1.5, world.set.stars)), Float(world.set.nebula ? world.set.nebK : 0), 0, 0)
+            enc.setRenderPipelineState(bgPipe); enc.setDepthStencilState(depthOff)
+            enc.setFragmentBytes(&u, length: MemoryLayout<MapUni>.stride, index: 1); enc.setFragmentBytes(&bk, length: 16, index: 2)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
         /// GPU に置いたままの線を描く（動かない線は作り直した時だけ送る）
-        func linesBuf(_ buf: MTLBuffer, _ count: Int, _ width: Float, additive: Bool, depth: MTLDepthStencilState, cmul: Float, amul: Float) {
+        func linesBuf(_ buf: MTLBuffer, _ count: Int, _ width: Float, additive: Bool, depth: MTLDepthStencilState, cmul: Float, amul: Float, round: Float = 0) {
             guard count > 0 else { return }
-            u.width = width * px; u.cmul = cmul; u.amul = amul
+            u.width = width * px; u.cmul = cmul; u.amul = amul; u.round = round
             enc.setRenderPipelineState(additive ? lineAdd : lineAlpha); enc.setDepthStencilState(depth)
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<MapUni>.stride, index: 1); enc.setFragmentBytes(&u, length: MemoryLayout<MapUni>.stride, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
-            u.cmul = 1; u.amul = 1
+            u.cmul = 1; u.amul = 1; u.round = 0
         }
         /// round：1 丸い管・2 丸いにじみ（どちらも重なりは大きい方を残す）
         func lines(_ segs: [Seg], _ width: Float, additive: Bool, depth: MTLDepthStencilState, round: Float = 0) {
@@ -841,7 +905,13 @@ final class MapRenderer: NSObject, MTKViewDelegate {
             // 宇宙の時は、レインボーの殻を少し暗く（雰囲気。軸色はそのまま）。深海の時は、もやの明るさに合わせて殻を暗く（景色の暗いもやと調和。もやの明るさ 1 ならウェブ版と同じ）
             // 宇宙のレインボーは 0.6 → 0.82 倍に（前は暗すぎて、鮮やかさが落ちて見えた。宇宙の暗さは邪魔しない明るさ）
             let mood: Float = s.space ? (s.shAxis ? 1 : 0.82) : Float(0.3 + 0.7 * s.hazeK)
-            linesBuf(buf, staticCount, MapRenderer.levelWidth[MapRenderer.uniLevel(s)], additive: true, depth: depthRead, cmul: boost * mood * Float(s.mapBright), amul: 1)   // 宇宙が大きい段ほど細い線
+            let lw = MapRenderer.levelWidth[MapRenderer.uniLevel(s)] * (s.space ? 0.75 : 1)   // 宇宙の時は少し細い線（にじみで光って見えるので、芯は細く）
+            // 光のにじみ：宇宙の時と、照らす所だけの時（サーチライト）は、線のまわりに太く淡い光（線が光って見える。芯はその上に）
+            if s.space || config.range != 0 {
+                let haze: Float = (config.range != 0 ? 0.36 : 0.2) * (s.space ? 1 : 0.6)
+                linesBuf(buf, staticCount, lw * 6, additive: true, depth: depthRead, cmul: boost * mood * Float(s.mapBright) * haze, amul: 1, round: 2)
+            }
+            linesBuf(buf, staticCount, lw, additive: true, depth: depthRead, cmul: boost * mood * Float(s.mapBright), amul: 1)   // 宇宙が大きい段ほど細い線
         }
 
         // 3. 軌跡（虹色、古いほど暗く）・進む向き・見ている向き・軸

@@ -272,13 +272,32 @@ extension HyperLabView {
             }
             if st.cutKind == 2 {
                 HLLine {
-                    Toggle("立体の球", isOn: Binding(get: { st.cut4Solid }, set: { st.cut4Solid = $0; st.bump() })).hlToggle()
-                        .help("4D の超球を超平面で切った切り口は、本当に球。中身のつまった立体の球で描き、殻の所は殻の色の帯、殻と殻のあいだは黒いつやつやに塗り分ける。右の画面をドラッグすると、球をつまんで 3D にぐるぐる回せる（はなすと勢いで回り続ける）。切ると線だけの前の描き方")
-                    Toggle("くるくる", isOn: Binding(get: { st.sliceSpin }, set: { st.sliceSpin = $0; st.bump() })).hlToggle().disabled(!st.cut4Solid)
-                        .help("切り口の球が、ひとりでにゆっくり回り続ける")
-                    Picker("", selection: Binding(get: { st.sliceGap }, set: { st.sliceGap = $0; st.bump() })) { Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2) }
-                        .hlSeg(150).labelsHidden().disabled(!st.cut4Solid)
-                        .help("殻と殻のすき間：黒（つやつやの黒でふさいだ球）・ガラス（すける光の玉。奥の面のしまも見える）・帯だけ（すき間もふちも描かない。殻が切り口を通る所だけなので、いちばん本物に近い。球の形は目と脳がおぎなう）")
+                    Picker("", selection: Binding(get: { st.cut4Keep }, set: { st.cut4Keep = $0; st.cutOn = true; st.bump() })) { Text("切り口だけ").tag(0); Text("ばっさり").tag(1) }
+                        .hlSeg(170).labelsHidden()
+                        .help("切り口だけ：超平面で切った切り口（球）だけを見る。ばっさり：4D の超平面で玉全体をまっぷたつにして、半分（超平面の手前の側を消して、残りの側）を見る。切り口の面は、切り口の球と同じしまで塗り分ける。4D で回すと、斜めにばっさり")
+                    if st.cut4Keep == 0 {
+                        Toggle("立体の球", isOn: Binding(get: { st.cut4Solid }, set: { st.cut4Solid = $0; st.bump() })).hlToggle()
+                            .help("4D の超球を超平面で切った切り口は、本当に球。中身のつまった立体の球で描き、殻の所は殻の色の帯、殻と殻のあいだは黒いつやつやに塗り分ける。右の画面をドラッグすると、球をつまんで 3D にぐるぐる回せる（はなすと勢いで回り続ける）。切ると線だけの前の描き方")
+                        Toggle("くるくる", isOn: Binding(get: { st.sliceSpin }, set: { st.sliceSpin = $0; st.bump() })).hlToggle().disabled(!st.cut4Solid)
+                            .help("切り口の球が、ひとりでにゆっくり回り続ける")
+                    }
+                    Picker("", selection: Binding(get: { st.sliceGap }, set: { st.sliceGap = $0; st.bump() })) {
+                        Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text(st.cut4Keep == 1 ? "殻のまま" : "宇宙のまま").tag(3); Text("ステンド").tag(4) }
+                        .hlSeg(310).labelsHidden().disabled(st.cut4Keep == 0 && !st.cut4Solid)
+                        .help("切り口の殻と殻のすき間：黒（つやつやの黒でふさぐ）・ガラス（すける光。奥の面のしまも見える）・帯だけ（すき間もふちも描かない。殻が切り口を通る所だけなので、いちばん本物に近い。形は目と脳がおぎなう）・殻のまま（ばっさりの時。殻は厚さのない膜なので本当は切り口の面はできない。面を描かず、殻が刃で終わる切れ目のふち（円）だけを殻の色で光らせる。宇宙モードのままで切った本当の姿。網目の線は刃を貫く所が光る粒に）・宇宙のまま（切り口だけの時。殻は輪、網目の線は点になる。殻の輪の上に、線が刺さった光る粒がならぶ）・ステンド（ステンドグラスの球。殻ごとの色ガラスを、殻の網目（経度・緯度）の続きの鉛の枠で区切る。本当の殻の切れ目は光る線。宇宙モードで星といっしょに）")
+                }
+            }
+            if st.cutKind == 2 && st.cut4Keep == 0 && st.sliceGap == 3 && st.cut4Solid {
+                HLLine {
+                    slider("切り口の厚さ", Binding(get: { st.sliceThick * 100 }, set: { st.sliceThick = $0 / 100; st.bump() }), 0, 30, fmt: "%.0f%%")
+                        .help("刃を 1 枚の超平面ではなく、うすい板にする（超球の半径に対する割合）。0 ％ が本物の切り口：殻（膜）は輪、網目の線は点。厚くすると、殻は帯に、線は短い棒に、星も厚みのぶん入る")
+                }
+            }
+            if st.cutKind == 0 || (st.cutKind == 2 && st.cut4Keep == 1) {
+                HLLine {
+                    Toggle("分ける", isOn: Binding(get: { st.cutSplit }, set: { st.setSplit($0) })).hlToggle().disabled(!st.cutOn)
+                        .help(st.cutKind == 0 ? "切った 1 切れを消さずに、するっと外へ引き出す（すいかの 1 切れを引き出すように）。切ると、するっと元へもどる。本体の切り口と 1 切れの切り口は同じ形" : "ばっさり切った反対の半分を消さずに、するっと外へずらす（りんごを半分に切って、両方の切り口を見るように）。切ると、するっと元へもどる")
+                    slider("分ける距離", Binding(get: { st.cutPull * 100 }, set: { st.setPull($0 / 100) }), 0, 100, fmt: "%.0f%%").disabled(!st.cutOn)
                 }
             }
             HLLine {

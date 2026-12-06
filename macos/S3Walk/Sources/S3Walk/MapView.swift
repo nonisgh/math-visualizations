@@ -47,6 +47,63 @@ final class MapMTKView: MTKView {
     func zoom(_ f: Double) { guard let m = map else { return }; m.dist = max(2, min(60, m.dist * f)) }
 }
 
+/// 地図の窓（超球の描き方）：超球の窓の右の画面と同じ描き方で、さんぽの地図を描く。
+///   ドラッグ・右ドラッグ・2 本指で回す、ピンチ・ホイールで寄る・引く、ダブルクリックで元の向き
+final class HyperMapMTKView: MTKView {
+    var st: HyperLabState?
+    private var last: NSPoint?
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with e: NSEvent) { if e.clickCount == 2 { home(); return }; last = e.locationInWindow }
+    override func rightMouseDown(with e: NSEvent) { last = e.locationInWindow }
+    override func mouseUp(with e: NSEvent) { last = nil }
+    override func rightMouseUp(with e: NSEvent) { last = nil }
+    override func mouseDragged(with e: NSEvent) { drag(e) }
+    override func rightMouseDragged(with e: NSEvent) { drag(e) }
+    private func drag(_ e: NSEvent) {
+        guard let l = last else { return }
+        let p = e.locationInWindow; last = p
+        orbit(Double(p.x - l.x), Double(p.y - l.y))
+    }
+    func orbit(_ dx: Double, _ dy: Double) {
+        guard let st else { return }
+        st.viewYaw -= dx * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch - dy * 0.008)); st.bump()
+    }
+    override func scrollWheel(with e: NSEvent) {
+        if e.hasPreciseScrollingDeltas { orbit(Double(e.scrollingDeltaX), -Double(e.scrollingDeltaY)) }   // トラックパッドの 2 本指：回す
+        else { zoom(1 - Double(e.scrollingDeltaY) * 0.05) }                                                // マウスのホイール：寄る・引く
+    }
+    override func magnify(with e: NSEvent) { zoom(1 - Double(e.magnification)) }   // ピンチ
+    func zoom(_ f: Double) { guard let st else { return }; st.viewDist = max(2.2, min(30, st.viewDist * f)); st.bump() }
+    func home() { st?.mapHome() }
+}
+extension HyperLabState {
+    /// 地図の元の向き（超球の窓の初めと同じ：正面から）
+    func mapHome() { viewYaw = 0; viewPitch = 0; viewDist = 7.5; bump() }
+}
+struct HyperMapPane: NSViewRepresentable {
+    let st: HyperLabState
+    final class Holder { var r: HyperLabRenderer? }
+    func makeCoordinator() -> Holder { Holder() }
+    func makeNSView(context: Context) -> MTKView {
+        let v = HyperMapMTKView(); v.st = st
+        let r = HyperLabRenderer(side: .right, state: st, view: v); r?.mapOnly = true
+        context.coordinator.r = r
+        v.delegate = r                                                    // 描く係をつなぐ（つながないと一度も描かれない）
+        return v
+    }
+    func updateNSView(_ v: MTKView, context: Context) {}
+}
+/// 地図の窓：S³ の地図（0）と地図 2（1）は、設定で超球の描き方か前の地図か。S² の仲間（2）はいつも前の描き方
+struct MapSurface: View {
+    @ObservedObject var model: AppModel
+    let slot: Int
+    var body: some View {
+        if slot < 2 && model.r.set.mapHyper { HyperMapPane(st: model.mapSt(slot)).id("hyperMap\(slot)") }
+        else { MapPane(model: model, slot: slot).id("oldMap\(slot)") }
+    }
+}
+
 /// 地図の窓の中身（SwiftUI から使う）
 struct MapPane: NSViewRepresentable {
     let model: AppModel
