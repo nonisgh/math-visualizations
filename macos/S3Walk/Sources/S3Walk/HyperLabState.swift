@@ -47,6 +47,11 @@ final class HyperLabState: ObservableObject {
     func roundEnd() { let s = roundSaved ?? (0, 0); roundSaved = nil; alignViews(right: (viewYaw, viewPitch), left: s) }   // おぼえていない時（開き直した時など）は正面へ
     var roundFollow = true                                             // 正円の向きを追いかけるか：⇧＋ドラッグ（形が変わる回転）で追いかけ、ふつうのドラッグ・⌥ ドラッグでやめる（かたまりの回転が見えるように）
     @Published var hintFixed = true                                  // 投影（新）・輪郭：ずらす向きを止める（X-Y・Y-W・X-W で回しても、ずらす向きは画面の中で動かない。捨てた z は 3 つの回転で変わらないので、こちらが 4D の本当の動き）
+    /// 投影（新）・輪郭：潰した時の遠近（玉ねぎ）。左の影を、捨てた軸（ふだん z）の向きから 4D の目と同じ遠近で見る（その向きの深さで殻ごと camW／(camW − 深さ) 倍）。
+    ///   潰していない時は殻の中心が捨てた向きに出ないので変わらない。潰すと、重なっていたアナ側とカタ側の殻が大きさで分かれる。
+    ///   アナロジーを捨てるモードでは、捨てた z がちょうど右の 4D の目の向き（w′ ＝ −z）なので、向きを反対にして右とまったく同じ写し方に
+    @Published var lPersp = false
+    func lPerspK() -> Double { lPersp && p3 ? 1 : 0 }
     @Published var outlineRound = true                               // 輪郭：外側の輪をいつも正円に（画面に平行な短い向きだけをのばす。中の輪も正円になり、中心の位置がその分ずれる）
     @Published var roundView = false                                  // 輪郭：左のカメラを、輪が正円に見える向き（パンケーキの厚みの向き）へ自動で向ける
     @Published var zwFace = false                                     // 両方（新）の右の見方で、球殻をうすいガラスの面でも描く（右の超球とそっくりに。左の見方へ戻ると面が消えて輪郭だけ）
@@ -660,7 +665,7 @@ final class HyperLabState: ObservableObject {
     /// 右の 3D の画面での進む向き（4D の遠近も入れて、今いる所から少し進んだ所との差）。進んでいない・向きがない時は nil
     func moveDir3(_ w: Walk) -> SIMD3<Double>? {
         guard simd_length(w.fwd) > 1e-6 else { return nil }
-        let cw = camW / max(0.002, 1 - zwSwapK())
+        let cw = camW
         func P(_ p: SIMD4<Double>) -> SIMD3<Double> { let v = rot4(p); return SIMD3(v.x, v.y, v.z) * (cw / max(0.6, cw - v.w)) }
         let a = P(w.pos), b = P(simd_normalize(w.pos + w.fwd * 1e-3)), d = b - a
         return simd_length(d) > 1e-7 ? simd_normalize(d) : nil
@@ -758,7 +763,7 @@ final class HyperLabState: ObservableObject {
     static let savedKeys: [Saved] = [
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .i("cutKind", \.cutKind),
         .i("planeDir", \.planeDir), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),

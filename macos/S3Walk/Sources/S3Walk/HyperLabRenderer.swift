@@ -526,7 +526,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var p = simd_cross(g, SIMD3<Double>(1, 0, 0)); if simd_length(p) < 1e-6 { p = simd_cross(g, SIMD3<Double>(0, 1, 0)) }
             p = simd_normalize(p); let q = simd_cross(g, p)
             let hid = simd_dot(hh, xyz(C4)), dirW = hint3Dir()
-            let cen = toL3(C4) + dirW * (hid * hintShift())
+            let sP = leftPerspS(hid)                                    // 潰した時の遠近（玉ねぎ）：捨てた軸の向きの深さ hid で、殻の影ごと大きく・小さく
+            let cen = toL3(C4) * sP + dirW * (hid * hintShift())
             var E1 = toL3(Uu(p)) * r, E2 = toL3(Uu(q)) * r
             if lzw == 8 {                                               // 輪郭：影（パンケーキ＝だ円体 cen ＋ A·u）を正面から見た外側の線。0° でだ円、90° で正円
                 let A = simd_double3x3(columns: (toL3(U1) * r, toL3(U2) * r, toL3(U3) * r))
@@ -536,6 +537,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 s1 = simd_normalize(s1); let s2 = simd_cross(qv, s1)
                 E1 = A * s1; E2 = A * s2
             }
+            E1 *= sP; E2 *= sP
             let litD: Double = simd_dot(dirW, leftEye()) * hid / max(Rk, 1e-9); let lit = Float(0.72 + 0.28 * max(-1, min(1, litD)))   // 手前ほど明るく
             rings.append(HLRing(a: SIMD4(SIMD3<Float>(E1), -100), c: SIMD4(col * lit, 1), b: SIMD4(SIMD3<Float>(cen), 0), d: SIMD4(SIMD3<Float>(E2), Float(tube))))
         }
@@ -1480,7 +1482,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if hypot(ob.x, ob.z) > 1e-3 { st.cutPhi = atan2(ob.z, -ob.x) }
         }
         let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
-        let key = (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
+        let key = (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
             if side == .left { buildLeft() } else { buildRight() }
@@ -1563,7 +1565,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if side == .right && !overview && dvT > 0 && (Self.hzForce || (HyperLabState.walkRendererGet?()?.set.horizon ?? false)), let w = wsrc?() {
                 hzK = Self.diveEase(dvT).1; hzPos = w.pos
             }
-            hg.bc = SIMD4(Float(hzK), groundNow ? Float(groundK) : 0, Float(Self.groundH), side == .right && !overview && dvT <= 0 ? Float(st.zwSwapK()) : 0);   // w：アナロジーを捨てるモードで裏の半分を隠す（ダイブ中はしない） hg.hp = SIMD4<Float>(hzPos); hg.gf = SIMD4<Float>(gF); hg.tr = SIMD4<Float>(effTr)
+            hg.bc = SIMD4(Float(hzK), groundNow ? Float(groundK) : 0, Float(Self.groundH), 0); hg.hp = SIMD4<Float>(hzPos); hg.gf = SIMD4<Float>(gF); hg.tr = SIMD4<Float>(effTr)
             hl.bc = hg.bc; hl.hp = hg.hp; hl.gf = hg.gf; hl.tr = hg.tr
             if groundNow { let k = Float(1 - groundK); hg.e.x *= k; hg.e.y *= k; hl.e.x *= k; hl.e.y *= k }   // 4D の地上：4D の奥行きのかすみ・ぼかしは使わない（奥行きの向きがちがう）
             // 自分のいる所の近くの殻・網目を濃く（さんぽの跡を出している時。4 方向・4 軸は強め、ほかは控えめ）
@@ -1813,6 +1815,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func wPlace(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) { walkPlace(p * walkK) }
     /// 投影（新）・輪郭：S³ の点（長さ 1）を左の球へ（半径 1 の大きさ。輪郭の外側を円にもどす outK はかけない）。
     ///   歩いた跡・極・円錐の線で同じ写し方：4D で回して捨てる軸の向きから影を落とし、その点の球殻（w の高さ）のずれ（演出）を足す
+    /// 潰した時の遠近（玉ねぎ）の倍率：捨てた軸（ふだん z）の向きの深さ hid（左の球の大きさ R の単位）で camW／(camW − hid)。
+    ///   左の影は捨てた軸の向きから見ているので、その目に近い側（＋）の殻ほど大きく。z を 4D の目と同じ遠近で見る
+    ///   アナロジーを捨てるモード：右は最後に Z-W −90° を足すので、右の 4D の目の深さは w′ ＝ −z（捨てた z の反対）。入れかえの進みで向きを反対へ
+    func leftPerspS(_ hid: Double) -> Double {
+        let k = st.lPerspK(); guard k > 0 else { return 1 }
+        let d = hid * (1 - 2 * st.zwSwapK())
+        return 1 + (st.camW / max(0.6, st.camW - d) - 1) * k
+    }
     func p3Place(_ p: SIMD4<Double>) -> SIMD3<Double> {
         let (_, _, hh) = f3(), c = st.rot4(SIMD4<Double>(0, 0, 0, p.w))
         var v = st.rot4(p)
@@ -1826,7 +1836,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             v = c + Ux * u.x + Uy * u.y + Uz * u.z
         }
         let hid = simd_dot(hh, SIMD3(c.x, c.y, c.z))
-        let pl = toL3(v) + hint3Dir() * (hid * hintShift())
+        let pl = toL3(v) * leftPerspS(hid * Self.R) + hint3Dir() * (hid * hintShift())
         return pl
     }
     func walkPlace(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) {

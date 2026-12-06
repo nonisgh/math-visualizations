@@ -283,12 +283,9 @@ extension HyperLabRenderer {
         // 回り込み（e1）と近づき（e2）を重ねて同時に：超球が回って自分の背中が正面に来ながら、カメラがそのまま寄っていく
         return (sm(t / 0.5), sm((t - 0.08) / 0.84))
     }
-    /// アナロジーを捨てるモード：右の 4D の遠近を弱めて、左と同じ影（平行）へ。遠近の強さ 1／camW を、入れかえの進みに合わせて 0 へ
-    ///   （左は遠近のない影なので、殻の包み合い・色がそろう）。地図・左はそのまま
-    func camWBase() -> Double {
-        let k = side == .right && !overview ? st.zwSwapK() : 0
-        return st.camW / max(0.002, 1 - k)
-    }
+    /// 右の 4D の目の距離（遠近の強さ 1／camW）。アナロジーを捨てるモードでも、いつもと同じ遠近のまま
+    ///   （アナ極・カタ極は w′ ＝ 0 にいるので、遠近をつけても z の ± から動かない）
+    func camWBase() -> Double { st.camW }
     /// 毎コマ：右の超球を写す 4D の回転・カメラの位置・遠近の下限を決める（ダイブしていなければ、ふだんの傾きのまま）
     func diveSetup() {
         tickOvShot(); tickNavi()

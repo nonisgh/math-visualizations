@@ -149,6 +149,8 @@ extension HyperLabView {
             }
             if st.p3 {
             HLLine {
+                Toggle("潰した時の遠近", isOn: Binding(get: { st.lPersp }, set: { st.lPersp = $0; st.bump() })).hlToggle().disabled(!st.p3)
+                    .help("⇧ で潰した時（Z-W ±90°）、左の影は捨てた z の向きから見ているので、アナ側とカタ側の殻がぴったり重なる。その z の向きにも 4D と同じ遠近をつけて、z の＋側の殻を大きく・−側を小さくし、右の超球の玉ねぎを左でも見えるようにする。潰していない時は変わらない。z(w) の札で z を出している時（アナロジーを捨てるモード）は、捨てた z が右の 4D の目の向きなので、左が右の超球とまったく同じ写し方になる")
                 Toggle("輪郭の外側をいつも円に", isOn: Binding(get: { st.outlineRound }, set: { st.outlineRound = $0; st.bump() })).hlToggle().disabled(st.lzw != 8)
                     .help("輪郭モードで、全部の輪を合わせた外側の形を、画面の上でのばしたり縮めたりしていつも正円（超球の影の大きさ）にする。ずらす演出がなければ外側はもともと正円なので、つぶれるのはずらした分。そのかわり中の輪が少しゆがむ。のばし・縮めは 0.5〜2 倍まで")
                 Toggle("ずらす向きを止める", isOn: Binding(get: { st.hintFixed }, set: { st.hintFixed = $0; st.bump() })).hlToggle().disabled(!st.p3)

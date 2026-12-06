@@ -212,12 +212,46 @@ enum Verify {
                     drift = max(drift, hypot(hypot(a.x, a.y), a.z), simd_distance(a, b), abs(abs(a.w) - 1))
                 } }
                 st.zw = 0; st.yaw = 0; st.pitch = 0; st.roll = 0
-                // 入れかえ中は右の 4D の遠近を弱めて影へ（目の距離 camW が遠くへ。アナ側とカタ側の殻が同じ大きさに）。押す前・左はそのまま
+                // 入れかえ中も右の 4D の遠近はいつもどおり（目の距離 camW のまま）。左もそのまま
                 rr.diveSetup(); let cwOn = rr.effCamW; let cwLeft = r.camWBase()
                 st.toggleWHide(); st.wHideT0 -= 1; let back = st.zwSwapK(), a0 = ana()
                 rr.diveSetup(); let cwOff = rr.effCamW
-                check(n0 > 3 && mid < 0.01 && abs(k1 - 1) < 1e-9 && simd_distance(a1, SIMD4(0, 0, 1, 0)) < 1e-9 && abs(s1 - s0) < 1e-12 && zwKept == 0 && named && abs(k1b - 1) < 1e-9 && k6 == 0 && back == 0 && simd_distance(a0, SIMD4(0, 0, 0, 1)) < 1e-9 && drift < 1e-9 && cwOn > 1000 && abs(cwOff - st.camW) < 1e-9 && abs(cwLeft - st.camW) < 1e-9,
-                      String(format: "z(w) の札（アナロジーを捨てる）：右だけ Z-W −90°（押した瞬間 %.3f → 0.6 秒で 1）・アナ極が (%.0f, %.0f, %.0f, %.0f)＝z の＋ へ・左の輪 %d 本の形はそのまま（ずれ %.1e）・保存する Z-W は %.1f のまま・影でも・両方（新）はしない・潰してどう回してもアナ極は真ん中（ずれ %.1e）・右の遠近は弱めて影へ（目の距離 %.1f → %.0f）・戻すと元どおり", mid, a1.x, a1.y, a1.z, a1.w, n0, abs(s1 - s0), zwKept, drift, cwOff, cwOn))
+                check(n0 > 3 && mid < 0.01 && abs(k1 - 1) < 1e-9 && simd_distance(a1, SIMD4(0, 0, 1, 0)) < 1e-9 && abs(s1 - s0) < 1e-12 && zwKept == 0 && named && abs(k1b - 1) < 1e-9 && k6 == 0 && back == 0 && simd_distance(a0, SIMD4(0, 0, 0, 1)) < 1e-9 && drift < 1e-9 && abs(cwOn - st.camW) < 1e-9 && abs(cwOff - st.camW) < 1e-9 && abs(cwLeft - st.camW) < 1e-9,
+                      String(format: "z(w) の札（アナロジーを捨てる）：右だけ Z-W −90°（押した瞬間 %.3f → 0.6 秒で 1）・アナ極が (%.0f, %.0f, %.0f, %.0f)＝z の＋ へ・左の輪 %d 本の形はそのまま（ずれ %.1e）・保存する Z-W は %.1f のまま・影でも・両方（新）はしない・潰してどう回してもアナ極は真ん中（ずれ %.1e）・右の遠近はいつもどおり（目の距離 %.1f のまま、戻しても %.1f）・戻すと元どおり", mid, a1.x, a1.y, a1.z, a1.w, n0, abs(s1 - s0), zwKept, drift, cwOn, cwOff))
+            }
+        }
+        do {                                                             // 潰した時の遠近（玉ねぎ）：潰すと、捨てた z の向きの深さで殻ごと camW／(camW − 深さ) 倍。潰していない時・アナロジーを捨てるモードでは変わらない
+            let st = HyperLabState(); st.lzw = 3; st.hide3 = 2
+            if let r = HyperLabRenderer(side: .left, state: st, view: nil) {
+                let th = 50.0 * .pi / 180
+                let pts: [SIMD4<Double>] = [SIMD4(sin(th), 0, 0, cos(th)), SIMD4(sin(th), 0, 0, -cos(th)), SIMD4(0, sin(th), 0, cos(th)), SIMD4(0, -sin(th), 0, -cos(th))]
+                func place(_ on: Bool) -> [SIMD3<Double>] { st.lPersp = on; return pts.map { r.p3Place($0) } }
+                func radii(_ on: Bool) -> [Double] { st.lPersp = on; r.buildLeftForBench(); return r.rings.map { Double(simd_length(SIMD3<Float>($0.a.x, $0.a.y, $0.a.z))) } }
+                st.zw = 0; let flat0 = zip(place(false), place(true)).map { simd_distance($0, $1) }.max() ?? 9
+                st.zw = .pi / 2                                          // ⇧ で潰した所（Z-W ＋90°）
+                let off = place(false), on = place(true)
+                var err = 0.0, ss: [Double] = []
+                for (i, p) in pts.enumerated() {
+                    let c = st.rot4(SIMD4<Double>(0, 0, 0, p.w)), hh: SIMD3<Double> = r.f3().2
+                    let hid: Double = simd_dot(hh, SIMD3<Double>(c.x, c.y, c.z)), shK: Double = hid * r.hintShift()
+                    let sh: SIMD3<Double> = r.hint3Dir() * shK, s: Double = st.camW / max(0.6, st.camW - hid * HyperLabRenderer.R)
+                    err = max(err, simd_distance(on[i] - sh, (off[i] - sh) * s)); ss.append(s)
+                }
+                let r0 = radii(false), r1 = radii(true)
+                let ratios = zip(r1, r0).filter { $0.1 > 1e-6 }.map { $0.0 / $0.1 }
+                // アナロジーを捨てるモード：捨てた z が右の 4D の目の向き（w′ ＝ −z）なので、左（輪郭）の点が右の超球の写し方とまったく同じ（大きさ R）
+                st.lzw = 8; st.yaw = 0.4; st.pitch = -0.3; st.lPersp = true
+                st.toggleWHide(); st.wHideT0 -= 1
+                var lr = 0.0
+                for p in [SIMD4<Double>(0.3, 0.5, 0.2, 0.787), SIMD4<Double>(-0.6, 0.1, 0.5, -0.62), SIMD4<Double>(0.2, -0.7, -0.4, 0.557)].map({ simd_normalize($0) }) {
+                    let L = r.p3Place(p) * HyperLabRenderer.R
+                    st.zwOut = st.zwRightAdd(); let v = st.rot4(p); st.zwOut = 0
+                    let s = st.camW / max(0.6, st.camW - v.w * HyperLabRenderer.R)
+                    lr = max(lr, simd_distance(L, SIMD3<Double>(v.x, v.y, v.z) * (s * HyperLabRenderer.R)))
+                }
+                st.toggleWHide(); st.wHideT0 -= 1; st.yaw = 0; st.pitch = 0; st.lzw = 3
+                check(flat0 < 1e-12 && err < 1e-9 && max(ss[0], ss[1]) > 1.05 && min(ss[0], ss[1]) < 0.95 && abs(ss[0] * ss[1] - 1) > 0 && abs(ss[0] - ss[2]) < 1e-9 && r0.count == r1.count && (ratios.max() ?? 0) > 1.1 && (ratios.min() ?? 9) < 0.9 && lr < 1e-9,
+                      String(format: "潰した時の遠近（玉ねぎ）：潰していない時は変わらない（ずれ %.1e）・Z-W 90° に潰すとアナ側の殻 %.2f 倍・カタ側 %.2f 倍（式とのずれ %.1e）・左の輪 %d 本も %.2f〜%.2f 倍・アナロジーを捨てるモードでは左が右の超球と同じ写し方（ずれ %.1e）", flat0, ss[0], ss[1], err, r1.count, ratios.min() ?? 0, ratios.max() ?? 0, lr))
             }
         }
         do {                                                             // オートカメラのダイナミック：きついカーブで真上近くへ展開し、まっすぐに戻るとゆっくり戻る
