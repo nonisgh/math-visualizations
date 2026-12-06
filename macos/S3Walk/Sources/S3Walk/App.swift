@@ -49,6 +49,7 @@ struct Main {
         if let i = args.firstIndex(of: "--mappng"), i + 1 < args.count { Verify.mapPNG(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--turndump"), i + 5 < args.count { Verify.turnDump(args[i + 1], args[i + 2] == "sharp", Int(args[i + 3])!, Double(args[i + 4])!, Int(args[i + 5])!); exit(0) }
         if let i = args.firstIndex(of: "--icon"), i + 1 < args.count { Verify.icon(args[i + 1]); exit(0) }
+        if let i = args.firstIndex(of: "--iconpop"), i + 4 < args.count { Verify.iconPop(args[i + 1], thick: Double(args[i + 2]) ?? 3, shells: Int(args[i + 3]) ?? 5, bright: Double(args[i + 4]) ?? 1.5); exit(0) }
         if let i = args.firstIndex(of: "--ref"), i + 2 < args.count { Verify.ref(args[i + 1], args[i + 2]); exit(0) }
         S3WalkApp.main()
     }

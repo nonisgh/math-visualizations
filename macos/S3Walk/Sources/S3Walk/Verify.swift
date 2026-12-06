@@ -2080,6 +2080,53 @@ enum Verify {
     }
 
     /// アプリのアイコン（`--icon 保存先.png`、1024×1024）：アプリ自身の S³ の地図（軸色の殻を重ねたもの・光る軌跡）を、宇宙の背景の角丸の板に
+    /// アイコンの案（--iconpop 出力 線の太さ 殻の数 明るさ）：今のアイコン（地図の球）を、線を太く・明るくして、光の彗星を足す。設定は読まず・書かない
+    static func iconPop(_ path: String, thick: Double, shells: Int, bright: Double) {
+        guard let dev = MTLCreateSystemDefaultDevice(), let r = Renderer(device: dev) else { return }
+        let m = MapRenderer(world: r); m.backingScale = thick
+        r.set = .plain; r.set.shellN = shells; r.set.mapAxes = false; r.set.poles = false; r.set.trailLight = false; r.set.selfBall = false; r.set.mapBright = bright
+        r.startPath(.spiral); for _ in 0..<520 { r.step(1.0 / 60) }; r.pathMode = .none
+        r.journey.trail = []; r.journey.foot = []
+        m.home()
+        let S = 1024, mapS = 1200
+        let (px0, _) = m.renderOffscreen(width: mapS, height: mapS)
+        var px = px0
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let mapCtx = CGContext(data: &px, width: mapS, height: mapS, bitsPerComponent: 8, bytesPerRow: mapS * 4, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        guard let mapImg = mapCtx.makeImage(), let ctx = CGContext(data: nil, width: S, height: S, bitsPerComponent: 8, bytesPerRow: S * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        // Mac の決まりの大きさ（1024 の中の 824 の角丸。次元おりがみと同じ）
+        let inset = CGFloat(S) * 100 / 1024, rect = CGRect(x: inset, y: inset, width: CGFloat(S) - 2 * inset, height: CGFloat(S) - 2 * inset)
+        let shape = CGPath(roundedRect: rect, cornerWidth: CGFloat(S) * 185 / 1024, cornerHeight: CGFloat(S) * 185 / 1024, transform: nil)
+        ctx.addPath(shape); ctx.clip()
+        let grad = CGGradient(colorsSpace: cs, colors: [CGColor(srgbRed: 0.20, green: 0.10, blue: 0.42, alpha: 1), CGColor(srgbRed: 0.03, green: 0.03, blue: 0.12, alpha: 1)] as CFArray, locations: [0, 1])!
+        ctx.drawRadialGradient(grad, startCenter: CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.12), startRadius: 0, endCenter: CGPoint(x: rect.midX, y: rect.midY), endRadius: rect.width * 0.75, options: [.drawsAfterEndLocation])
+        var x: UInt64 = 0x9E3779B97F4A7C15
+        func rnd() -> CGFloat { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return CGFloat(x % 100_000) / 100_000 }
+        for _ in 0..<160 { let p = CGPoint(x: rect.minX + rnd() * rect.width, y: rect.minY + rnd() * rect.height), b = rnd(), rr = b > 0.95 ? 3.5 : b > 0.8 ? 2.2 : 1.3
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.25 + 0.6 * b * b)); ctx.fillEllipse(in: CGRect(x: p.x - rr, y: p.y - rr, width: 2 * rr, height: 2 * rr)) }
+        ctx.setBlendMode(.screen)
+        let ms = rect.width * 1.12
+        for _ in 0..<3 { ctx.draw(mapImg, in: CGRect(x: rect.midX - ms / 2, y: rect.midY - ms / 2, width: ms, height: ms)) }   // 重ねて明るく（ポップに）
+        // 光の彗星：左上から弧を描いて球の前を横切り、右下の手前で頭が光る
+        let a = CGPoint(x: rect.minX + rect.width * 0.12, y: rect.minY + rect.height * 0.70), cP = CGPoint(x: rect.midX - rect.width * 0.05, y: rect.minY + rect.height * 0.40), h = CGPoint(x: rect.minX + rect.width * 0.74, y: rect.minY + rect.height * 0.36)
+        func bez(_ t: CGFloat) -> CGPoint { let u = 1 - t; return CGPoint(x: u * u * a.x + 2 * u * t * cP.x + t * t * h.x, y: u * u * a.y + 2 * u * t * cP.y + t * t * h.y) }
+        let n = 120, W = CGFloat(S)
+        for pass in 0..<2 {                                               // 1 回目：色のにじみ（太く水色）、2 回目：白い芯
+            for i in 0..<n {
+                let t0 = CGFloat(i) / CGFloat(n), t1 = CGFloat(i + 1) / CGFloat(n), k = pow(t1, 1.7)
+                let w = pass == 0 ? W * (0.008 + 0.06 * k) : W * (0.003 + 0.022 * k)
+                ctx.setStrokeColor(pass == 0 ? CGColor(srgbRed: 0.45, green: 0.85, blue: 1, alpha: 0.10 + 0.35 * k) : CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.15 + 0.85 * k))
+                ctx.setLineWidth(w); ctx.setLineCap(.round); ctx.move(to: bez(t0)); ctx.addLine(to: bez(t1)); ctx.strokePath()
+            }
+        }
+        let glow = CGGradient(colorsSpace: cs, colors: [CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), CGColor(srgbRed: 0.75, green: 0.95, blue: 1, alpha: 0.9), CGColor(srgbRed: 0.35, green: 0.7, blue: 1, alpha: 0.35), CGColor(srgbRed: 0.3, green: 0.5, blue: 1, alpha: 0)] as CFArray, locations: [0, 0.18, 0.45, 1])!
+        ctx.drawRadialGradient(glow, startCenter: h, startRadius: 0, endCenter: h, endRadius: W * 0.13, options: [])
+        ctx.setBlendMode(.normal)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); ctx.fillEllipse(in: CGRect(x: h.x - W * 0.022, y: h.y - W * 0.022, width: W * 0.044, height: W * 0.044))
+        guard let img = ctx.makeImage(), let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)
+        print("アイコン：\(path)")
+    }
     static func icon(_ path: String) {
         guard let dev = MTLCreateSystemDefaultDevice(), let r = Renderer(device: dev) else { return }
         let m = MapRenderer(world: r); m.backingScale = 1
