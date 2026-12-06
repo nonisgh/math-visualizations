@@ -111,7 +111,7 @@ final class RouteStore: ObservableObject {
         return rt
     }
     /// 丸い大円のプリセット：座標軸 2 本の面の大円は 6 本。4 点は poles の番号（その面の地図で、まん丸に見える）
-    static let circles: [(String, [Int])] = [("X-W", [0, 2, 1, 3]), ("Y-W", [0, 4, 1, 5]), ("Z-W", [0, 6, 1, 7]), ("X-Y", [2, 4, 3, 5]), ("X-Z", [2, 6, 3, 7]), ("Y-Z", [4, 6, 5, 7])]
+    static let circles: [(String, [Int])] = [("W-X", [0, 2, 1, 3]), ("W-Y", [0, 4, 1, 5]), ("W-Z", [0, 6, 1, 7]), ("X-Y", [2, 4, 3, 5]), ("X-Z", [2, 6, 3, 7]), ("Y-Z", [4, 6, 5, 7])]
     @discardableResult func addCircle(_ k: Int) -> CustomRoute {
         let c = Self.circles[k], name = "大円 " + c.0
         var rt = CustomRoute(name: name, pts: c.1.map { RoutePoint(p: Self.poles[$0].1, name: Self.poles[$0].0) })

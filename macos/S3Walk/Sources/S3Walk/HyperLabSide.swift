@@ -268,6 +268,39 @@ struct HLSpaceButton<C: View>: View {
     }
 }
 
+// MARK: - カメラのボタン（下の帯）：押すとフリー ⇄ オート（または定点）。右クリック・長押しで、オートか定点かとカメラの設定
+struct HLCamButton<C: View>: View {
+    @ObservedObject var st: HyperLabState
+    @ViewBuilder let content: () -> C
+    @State private var open = false
+    @State private var hover = false
+    var body: some View {
+        // 切るボタン・宇宙ボタンと同じ形（Mac のボタンは長押しを受けにくいので、軽く押す・長押しを分けて受ける）
+        let on = !st.freeCam, blue = Color(red: 0.45, green: 0.7, blue: 1.0)   // 色つき＝オート・定点（カメラが自分で決まった所へ動く）、色なし＝フリー
+        Image(systemName: on ? "video.fill" : "video")
+            .font(.system(size: 11.5, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .overlay(alignment: .bottomTrailing) {                       // 定点の時は小さなピン（オートの時は何もなし）
+                if on && !st.autoCam { Image(systemName: "pin.fill").font(.system(size: 6.5, weight: .bold)).foregroundStyle(Color(red: 1, green: 0.75, blue: 0.3)).offset(x: 4, y: 3) }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5).fill(on ? blue.opacity(0.55) : Color.white.opacity(hover ? 0.2 : 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(on ? blue : Color.clear, lineWidth: 1))
+            .opacity(st.diveThird ? 1 : 0.5)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .onTapGesture { st.setCamMode(on ? 0 : (st.autoCam ? 1 : 2)) }
+            .onLongPressGesture(minimumDuration: 0.45) { open = true }
+            .hlOnRightClick { open = true }
+            .help("三人称のダイブのカメラ。押す：オート（よく見える角度へ自動で。青く光る）または定点（後ろ・見下ろす・斜め の角度に止める。青に小さなピン）⇄ フリー（ドラッグで回すとそこに止まる・スクロール・ピンチで寄る・引く。色なし）。右クリック・長押し：オートか定点かを選ぶ・ショーカメラ・角度。一人称の間は薄く表示（三人称で効く。一人称｜三人称もこのメニューで切りかえる）")
+            .popover(isPresented: $open, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 9) { content() }
+                    .environment(\.hlVertical, true)
+                    .padding(12).frame(width: 320, alignment: .leading)
+            }
+    }
+}
+
 /// 右クリックを受ける（Mac）。左クリック・長押しはそのまま下のものへ通す。iPad では何もしない（長押しで開く）
 extension View {
     func hlOnRightClick(_ f: @escaping () -> Void) -> some View {
@@ -449,7 +482,7 @@ extension HyperLabView {
                     Button(st.demoOn ? "■ デモを止める" : "▶ 超球デモ") { st.toggleDemo() }.disabled(st.diveOn)
                         .help("W 消失の真正面で、超球の中に閉じ込められた赤玉を見せ、4D の回転で表へ出す約 1 分のデモ。終わると元の向きへ戻る")
                     Button(st.shotOn ? "■ 視点切りかえを止める" : "▶ 視点切りかえ") { st.shotOn.toggle() }.disabled(st.diveOn || st.demoOn)
-                        .help("左下の地図のように、Y・X・Z・W の消失の見え方へ、ぱっ、ぱっと切りかえるデモ。「回転」の 2 重回転や Z-W 回転と一緒に使える。Z-W を回している間は Z 消失を飛ばす")
+                        .help("左下の地図のように、Y・X・Z・W の消失の見え方へ、ぱっ、ぱっと切りかえるデモ。「回転」の 2 重回転や W-Z 回転と一緒に使える。W-Z を回している間は Z 消失を飛ばす")
     }
     @ViewBuilder var hlShotExtras: some View {
                     if st.shotOn {
@@ -476,8 +509,8 @@ extension HyperLabView {
                 Menu {
                     Toggle("4D 回転（w のからむ回転で、超球の姿を変え続ける）", isOn: $st.auto)
                     Toggle("3D 回転（今の 4D の姿のまま、3D でぐるぐる回す）", isOn: $st.spin3D)
-                    Toggle("2 重回転（X-Y と Z-W の 2 つの面を同時に回す）", isOn: $st.rot2Both)
-                    Toggle("Z-W 回転だけ（Z-W を回し続けて、ほかは自分で動かす）", isOn: $st.rot2ZWOnly)
+                    Toggle("2 重回転（X-Y と W-Z の 2 つの面を同時に回す）", isOn: $st.rot2Both)
+                    Toggle("W-Z 回転だけ（W-Z を回し続けて、ほかは自分で動かす）", isOn: $st.rot2ZWOnly)
                     Toggle("止まっている間ゆらゆら（3D のカメラを少しゆらす）", isOn: $st.idleSway)
                     Divider()
                     Picker("自分を追う", selection: Binding(get: { st.followKind }, set: { st.followKind = $0 })) {
@@ -486,28 +519,28 @@ extension HyperLabView {
                     Divider()
                     Button("全部止める") { st.auto = false; st.spin3D = false; st.rot2On = false; st.followKind = 0 }
                 } label: { Text(st.auto || st.spin3D || st.rot2On || st.followKind != 0 ? "回転中" : "回転") }.menuIndicator(.hidden).fixedSize()
-                    .help("自動の回転は 4 つ：4D 回転（w のからむ回転。左の 3D の球の傾きと同じ角度）・3D 回転（4D の角度はそのままで、右の 3D のカメラを回す）・2 重回転（X-Y と Z-W の面を同時に回す。下の欄で速さを変えられる）・自分を追う（xyz のみ：超球の姿はそのままで、カメラが自分の見える側へ回り込む。xyzw：w もからめて超球を回す）。動画に撮る時は「全部止める」")
+                    .help("自動の回転は 4 つ：4D 回転（w のからむ回転。左の 3D の球の傾きと同じ角度）・3D 回転（4D の角度はそのままで、右の 3D のカメラを回す）・2 重回転（X-Y と W-Z の面を同時に回す。下の欄で速さを変えられる）・自分を追う（xyz のみ：超球の姿はそのままで、カメラが自分の見える側へ回り込む。xyzw：w もからめて超球を回す）。動画に撮る時は「全部止める」")
     }
     @ViewBuilder var hlRot2Extras: some View {
                 if st.rot2On {
                     slider("X-Y の速さ", $st.rot2XY, -90, 90, fmt: "%+.0f°/秒").hlw(190)
-                    slider("Z-W の速さ", $st.rot2ZW, -90, 90, fmt: "%+.0f°/秒").hlw(190)
+                    slider("W-Z の速さ", Binding(get: { 0 - st.rot2ZW }, set: { st.rot2ZW = -$0 }), -90, 90, fmt: "%+.0f°/秒").hlw(190)
                     HStack(spacing: 2) {
-                        Button("1 : 1") { st.rot2Ratio(1) }.help("同じ速さ：クリフォード回転。全部の点が同じ速さで大円を回る")
-                        Button("1 : −1") { st.rot2Ratio(-1) }.help("同じ速さで逆向き：クリフォード回転のもう一方のねじれ")
-                        Button("1 : 2") { st.rot2Ratio(2) }.help("Z-W が 2 倍：X-Y が 1 周する間に Z-W が 2 周して、元の姿に戻る")
-                        Button("1 : φ") { st.rot2Ratio((1 + 5.0.squareRoot()) / 2) }.help("黄金比：いつまでたっても元の姿に戻らない")
-                        Button("1 : 0") { st.rot2Ratio(0) }.help("Z-W を止める：ふつうの回転。Z-W の円は動かない")
-                        Button("0 : 1") { st.rot2ZWOnly = true }.help("X-Y を止める：Z-W だけを回し続ける。ほかは左の球のドラッグ（前後・左右）と面内のスライダーで動かす")
+                        Button("1 : 1") { st.rot2Ratio(-1) }.help("同じ速さ：クリフォード回転。全部の点が同じ速さで大円を回る")
+                        Button("1 : −1") { st.rot2Ratio(1) }.help("同じ速さで逆向き：クリフォード回転のもう一方のねじれ")
+                        Button("1 : 2") { st.rot2Ratio(-2) }.help("W-Z が 2 倍：X-Y が 1 周する間に W-Z が 2 周して、元の姿に戻る")
+                        Button("1 : φ") { st.rot2Ratio(-(1 + 5.0.squareRoot()) / 2) }.help("黄金比：いつまでたっても元の姿に戻らない")
+                        Button("1 : 0") { st.rot2Ratio(0) }.help("W-Z を止める：ふつうの回転。W-Z の円は動かない")
+                        Button("0 : 1") { st.rot2ZWOnly = true }.help("X-Y を止める：W-Z だけを回し続ける。ほかは左の球のドラッグ（前後・左右）と面内のスライダーで動かす")
                     }
                     Picker("", selection: $st.rot2Swing) { Text("回す").tag(false); Text("ゆらす").tag(true) }
                         .pickerStyle(.segmented).hlw(110).labelsHidden()
-                        .help("ゆらす：単振動。面内と Z-W の角度を sin で行ったり来たりさせる（真ん中は始めた時の角度。1 往復は 360 ÷ 速さ 秒、30°/秒なら 12 秒）")
+                        .help("ゆらす：単振動。面内と W-Z の角度を sin で行ったり来たりさせる（真ん中は始めた時の角度。1 往復は 360 ÷ 速さ 秒、30°/秒なら 12 秒）")
                     if st.rot2Swing { slider("ゆれ幅", $st.rot2Amp, 10, 180, fmt: "%.0f°").hlw(170) }
                     Toggle("3D 回転", isOn: $st.spin3D).hlToggle()
                         .help("今の 4D の姿のまま、3D のカメラをろくろのように回す。2 重回転と一緒に使える")
                     Toggle("2 つの円", isOn: $st.rot2Rings).hlToggle()
-                        .help("回る 2 つの面の円。だいだいが X-Y（東・北・西・南）、桃色が Z-W（アナ・天・カタ・地）。円の形は動かず、点線が円に沿って流れる")
+                        .help("回る 2 つの面の円。だいだいが X-Y（東・北・西・南）、桃色が W-Z（アナ・天・カタ・地）。円の形は動かず、点線が円に沿って流れる")
                     if st.rot2ZWOnly {
                         slider("面内", Binding(get: { st.yaw * 180 / .pi }, set: { st.yaw = $0 * .pi / 180; st.bump() }), -180, 180).hlw(170)
                     }
@@ -532,10 +565,10 @@ extension HyperLabView {
             .help("w のからむ回転。左の 3D の球の傾きと同じ角度で回し続ける")
         Toggle("3D 回転（3D でぐるぐる）", isOn: $st.spin3D).hlToggle()
             .help("今の 4D の姿のまま、3D のカメラをろくろのように回す")
-        Toggle("2 重回転（X-Y と Z-W）", isOn: $st.rot2Both).hlToggle()
-            .help("X-Y と Z-W の 2 つの面を同時に回す")
-        Toggle("Z-W 回転だけ", isOn: $st.rot2ZWOnly).hlToggle()
-            .help("Z-W を回し続けて、ほかは自分で動かす")
+        Toggle("2 重回転（X-Y と W-Z）", isOn: $st.rot2Both).hlToggle()
+            .help("X-Y と W-Z の 2 つの面を同時に回す")
+        Toggle("W-Z 回転だけ", isOn: $st.rot2ZWOnly).hlToggle()
+            .help("W-Z を回し続けて、ほかは自分で動かす")
         Toggle("止まっている間ゆらゆら", isOn: $st.idleSway).hlToggle()
             .help("歩いていない間（2.5 秒たったら）、3D のカメラを右も左もゆっくり少しゆらす。4D の角度は変えない。歩き出すと、なめらかに元の向きへ戻る")
         Picker("自分を追う", selection: Binding(get: { st.followKind }, set: { st.followKind = $0 })) {
@@ -647,6 +680,32 @@ extension HyperLabView {
             panelTab0
         }
     }
+    /// カメラの設定（下の帯のカメラを右クリック・長押し）
+    @ViewBuilder var hlCamSettings: some View {
+        Text("カメラ").font(.headline)
+        Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
+            .pickerStyle(.segmented).frame(width: 140).labelsHidden()
+            .help("ダイブの行き先。一人称：自分の目へ。三人称：走る自分（彗星）を斜め後ろから追う（下のフリー・オート・定点は三人称の時に効く）")
+        Divider()
+        Text("ボタンを押すと、フリー ⇄ ここで選んだ方").font(.caption).foregroundStyle(.secondary)
+        Picker("", selection: Binding(get: { st.autoCam }, set: { st.setCamMode($0 ? 1 : 2) })) { Text("オート").tag(true); Text("定点").tag(false) }
+            .pickerStyle(.segmented).frame(width: 160).labelsHidden()
+            .help("オート：よく見える角度へ自動で（曲がる時は外側へ回り込む）。定点：下の 後ろ・見下ろす・斜め の角度に止める。選ぶとフリーは切れて、そのカメラになる")
+        Toggle("赤道の霧（裏側を隠す）", isOn: Binding(get: { HyperLabState.walkRendererGet?()?.set.horizon ?? false }, set: { HyperLabState.walkRendererGet?()?.set.horizon = $0; st.bump() }))
+            .hlToggle().disabled(HyperLabState.walkRendererGet?() == nil)
+            .help("自分から 90°（自分の赤道）より先を霧で隠す。光の回り込みを止めて、手前の半分だけを映す。殻・極・跡は 90° の内側に入ると霧から現れる（本当の S³ では裏まで見える）。右のパネルの「赤道の霧」と同じ")
+        Divider()
+        Toggle("ショーカメラ", isOn: $st.camShow).hlToggle().disabled(!st.autoCam)
+            .help("オートの仲間：カーブでは真後ろの低い所から、まっすぐな所はいろいろな角度へ切りかえて見せる（オートの時だけ）")
+        Picker("", selection: $st.showMode) { Text("A：いろいろな構図").tag(0); Text("B：先回り").tag(1) }
+            .pickerStyle(.segmented).frame(width: 200).labelsHidden().disabled(!st.autoCam || !st.camShow)
+        Divider()
+        Text("定点の角度（オートの時は基本の角度）").font(.caption).foregroundStyle(.secondary)
+        slider("後ろ", Binding(get: { st.chaseDist }, set: { st.chaseDist = $0; st.bump() }), 0.1, 2, fmt: "%.2f")
+        slider("見下ろす", Binding(get: { st.chasePitch }, set: { st.chasePitch = $0; st.bump() }), -70, 80, fmt: "%+.0f°")
+        slider("斜め", Binding(get: { st.chaseYaw }, set: { st.chaseYaw = $0; st.bump() }), -90, 90)
+        Button("角度を元に戻す（0.50・+25°・+20°）") { st.chaseDist = 0.5; st.chasePitch = 25; st.chaseYaw = 20; st.bump() }
+    }
     /// 下の基本操作の帯（いつも見える）
     var basicBar: some View {
         HLScaled(s: CGFloat(st.uiScale), maxH: 80) {
@@ -663,8 +722,7 @@ extension HyperLabView {
                 Rectangle().fill(Color(red: 0.2, green: 0.25, blue: 0.33)).frame(width: 1, height: 18)
                 if !st.walkMode {                                        // 超球の画面だけの操作（さんぽの画面の間はしまう）
                     hlDiveButton
-                    Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
-                        .pickerStyle(.segmented).frame(width: 110).labelsHidden().help("ダイブの行き先。一人称：自分の目へ。三人称：走る自分（彗星）を斜め後ろから追う")
+                    HLCamButton(st: st) { hlCamSettings }
                     hlRotateMenu
                 }
                 HLWalkPopButton(st: st)

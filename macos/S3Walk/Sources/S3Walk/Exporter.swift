@@ -685,7 +685,7 @@ final class VideoExport: ObservableObject {
         }
         if tq - hudLapT >= 0.5 || tq < hudLapT {
             hudLapT = tq
-            hudAngles = String(format: "前後（Y-W）%+.0f°　左右（X-W）%+.0f°　面内（X-Y）%+.0f°　Z-W %+.0f°", s2.pitch * 180 / .pi, -s2.roll * 180 / .pi, s2.yaw * 180 / .pi, s2.zw * 180 / .pi)
+            hudAngles = String(format: "前後（W-Y）%+.0f°　左右（W-X）%+.0f°　面内（X-Y）%+.0f°　W-Z %+.0f°", s2.wyDeg, s2.wxDeg, s2.yaw * 180 / .pi, s2.wzDeg)
             hudLap = (s2.marksOn && w.marks.count >= 2) || (w.marks.count < 2 && s2.polesMode > 0) || w.lap > 1 ? (en ? "Lap \(w.lap)" : "\(w.lap) 周目") : ""
         }
         hud.begin()

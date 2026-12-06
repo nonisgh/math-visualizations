@@ -598,7 +598,7 @@ struct AxisLengths: View {
                 }
             }
             .font(.caption).padding(.horizontal, 8).padding(.vertical, 3).background(.black.opacity(0.35), in: Capsule())
-            .help("軸が地図に写る長さ（4 次元の軸のうち、3 次元に見えている割合）。数字をクリックして % を打ち込むと、その長さになるよう地図の傾きを決める（x・y・z は X-W・Y-W・Z-W、w は 3 つの傾きを同じ割合で）。自分中心では、今いる所の向きの軸ほど自分の方（奥行き）を向いて短くなる")
+            .help("軸が地図に写る長さ（4 次元の軸のうち、3 次元に見えている割合）。数字をクリックして % を打ち込むと、その長さになるよう地図の傾きを決める（x・y・z は W-X・W-Y・W-Z、w は 3 つの傾きを同じ割合で）。自分中心では、今いる所の向きの軸ほど自分の方（奥行き）を向いて短くなる")
         }
     }
     func commit(_ i: Int) {
@@ -632,7 +632,7 @@ struct OneMap: View {
                         if slot != 2 {
                             let s = model.r.set, alt = slot == 0 ? [s.mapAltXW, s.mapAltYW, s.mapAltZW] : [s.map2AltXW, s.map2AltYW, s.map2AltZW]
                             Button { if model.renderer(slot).swapTilt() { model.changed() } else { model.say("自分中心の時は傾きを入れかえられない（ふつうの見方で）") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                                .help(String(format: "傾き（X-W・Y-W・Z-W）を、もう一つの組（%.0f°・%.0f°・%.0f°）と入れかえる。もう一度押すと戻る", alt[0], alt[1], alt[2]))
+                                .help(String(format: "傾き（W-X・W-Y・W-Z）を、もう一つの組（%.0f°・%.0f°・%.0f°）と入れかえる。もう一度押すと戻る", 0 - alt[0], 0 - alt[1], 0 - alt[2]))
                         }
                         if slot == 0 {
                             if model.mapMode == .docked {

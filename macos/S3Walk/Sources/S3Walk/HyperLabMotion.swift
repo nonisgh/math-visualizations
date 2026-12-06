@@ -158,9 +158,9 @@ extension HyperLabState {
     var rot2Kind: String {
         let a = abs(rot2XY), b = abs(rot2ZW)
         if a < 0.5 && b < 0.5 { return "止まっている" }
-        if rot2Swing { return a < 0.5 ? "Z-W だけをゆらす" : b < 0.5 ? "X-Y だけをゆらす" : abs(a - b) < 0.5 ? "クリフォード回転でゆらす" : "2 重回転でゆらす" }
-        if a < 0.5 { return "Z-W だけの回転（X-Y の円は動かない）" }
-        if b < 0.5 { return "X-Y だけの回転（Z-W の円は動かない）" }
+        if rot2Swing { return a < 0.5 ? "W-Z だけをゆらす" : b < 0.5 ? "X-Y だけをゆらす" : abs(a - b) < 0.5 ? "クリフォード回転でゆらす" : "2 重回転でゆらす" }
+        if a < 0.5 { return "W-Z だけの回転（X-Y の円は動かない）" }
+        if b < 0.5 { return "X-Y だけの回転（W-Z の円は動かない）" }
         return abs(a - b) < 0.5 ? "クリフォード回転（全部の点が同じ速さ）" : "2 重回転（動かない点はない）"
     }
     /// Z-W 回転だけ：Z-W を回し続けて、ほかの角度（前後・左右・面内）は手で動かす
@@ -177,6 +177,7 @@ extension HyperLabState {
     func rot2Ratio(_ k: Double) { if abs(rot2XY) < 0.5 { rot2XY = 30 }; rot2ZW = rot2XY * k }
     /// 毎コマ（受け持ちの画面が呼ぶ）：視点切りかえ・3D 回転・2 重回転・4D 回転（ウェブ版の「複合」：前後と左右を 1 : 0.67 の速さで）の順に角度を進める
     func tick(_ dt: Double) {
+        swapStep()                                                     // 右の札で入れかえた x・y の角度を動かす
         if demoOn { return }                                           // デモは大きな画面の 1 コマごとに進める（tickDive）
         if shotOn { tickShot(dt) }
         if spin3D && !followXYZ { viewYaw = Self.norm(viewYaw + 0.3 * dt); version &+= 1 }   // 3D 回転：3D のカメラだけ回す（1 周 約 21 秒）。xyz のみで追う間はカメラをそちらに任せて休む

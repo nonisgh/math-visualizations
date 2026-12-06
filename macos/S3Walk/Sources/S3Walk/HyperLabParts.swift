@@ -28,8 +28,18 @@ struct HLSlider: View {
         let s = step(fmt)
         return min(hi, max(lo, ((v + k * s) / s).rounded() * s))
     }
-    /// 表示の書式：「+50」の「+」は付けない（マイナスの「-」は残す）
-    private var shown: String { String(format: fmt.replacingOccurrences(of: "%+", with: "%"), value) }
+    /// 書式を「前の記号（× など）」「数字の書式」「単位（°・%・°/秒・秒 など）」に分ける。記号と単位は数字の欄の外に出す（打ちこむ時に邪魔にならないように）
+    static func split(_ fmt: String) -> (pre: String, num: String, unit: String) {
+        guard let r = fmt.range(of: #"%[-+ 0#]*[0-9]*(\.[0-9]+)?[fgde]"#, options: .regularExpression) else { return ("", fmt, "") }
+        func plain(_ s: Substring) -> String { s.replacingOccurrences(of: "%%", with: "%").trimmingCharacters(in: .whitespaces) }
+        return (plain(fmt[..<r.lowerBound]), String(fmt[r]), plain(fmt[r.upperBound...]))
+    }
+    /// 数字だけ（記号・単位なし）。「+50」の「+」は付けない（マイナスの「-」は残す）。0 に丸まった時の「-0」は「0」に
+    static func number(_ fmt: String, _ v: Double) -> String {
+        let s = String(format: split(fmt).num.replacingOccurrences(of: "%+", with: "%"), v)
+        return s.hasPrefix("-") && s.dropFirst().allSatisfy({ $0 == "0" || $0 == "." }) ? String(s.dropFirst()) : s
+    }
+    private var shown: String { Self.number(fmt, value) }
     private func commit() {
         if let x = Self.parse(text, lo, hi) { value = x }
         text = shown
@@ -42,6 +52,8 @@ struct HLSlider: View {
             HStack(spacing: 4) {
                 Text(name).font(.caption)
                 Spacer(minLength: 2)
+                let parts = Self.split(fmt)
+                if !parts.pre.isEmpty { Text(parts.pre).font(.caption).foregroundStyle(.secondary) }
                 if typing {
                     TextField("", text: $text)
                         .font(.caption.monospacedDigit()).multilineTextAlignment(.trailing)
@@ -74,6 +86,7 @@ struct HLSlider: View {
                         #endif
                         .help("左右にドラッグで値を変える（Shift で細かく）。クリックで数字を打つ")
                 }
+                if !parts.unit.isEmpty { Text(parts.unit).font(.caption).foregroundStyle(.secondary).padding(.leading, -3) }   // 単位は欄の外（数字にくっつけて）
             }
             HLBarSlider(value: $value, lo: lo, hi: hi, onTouch: { if !focused { focused = true } })
                 .focusable().focused($focused).focusEffectDisabled()

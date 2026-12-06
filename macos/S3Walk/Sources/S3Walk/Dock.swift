@@ -303,7 +303,16 @@ struct ScrubRow: View {
             .onTapGesture { if ScrubRow.option(), let def { value = def } else { select() } }
             .help("左右にドラッグで値を変える（⇧ 粗く・⌥ 細かく）。クリックで選ぶと ← → で動かせ、数字を打つと直接入力。⌥クリックで初めの値に")
     }
+    /// 数字の欄と、その外の記号（× など）・単位（°・%・秒 など）。単位は欄に入れない（打ちこむ時に邪魔にならないように）
     @ViewBuilder var valueBox: some View {
+        let parts = HLSlider.split(fmt)
+        HStack(spacing: 2) {
+            if !parts.pre.isEmpty { Text(parts.pre).foregroundStyle(.secondary) }
+            valueField
+            Text(parts.unit).foregroundStyle(.secondary).frame(minWidth: 12, alignment: .leading)
+        }
+    }
+    @ViewBuilder var valueField: some View {
         if editing {
             TextField("", text: $text)
                 .textFieldStyle(.roundedBorder).frame(width: 52).focused($focused)
@@ -313,7 +322,7 @@ struct ScrubRow: View {
                 .onExitCommand { editing = false }
                 #endif
         } else {
-            Text(String(format: fmt, value)).monospacedDigit().foregroundStyle(Space.sky.opacity(0.9))
+            Text(HLSlider.number(fmt, value)).monospacedDigit().foregroundStyle(Space.sky.opacity(0.9))
                 .frame(width: 52, alignment: .trailing)
                 .contentShape(Rectangle())
                 .onTapGesture { select(); text = String(format: "%g", value); editing = true; DispatchQueue.main.async { focused = true } }
@@ -716,8 +725,8 @@ struct PanelContent: View {
                     model.changed() })) { Text("ふつう").tag(0); Text("魚眼").tag(1); Text("360°").tag(2) }.walkSeg()
                 if r.set.lens != 2 { row("視野角", \.fov, 30, r.set.lens == 1 ? 360 : 150, "%.0f°") }
                 row("光の距離", \.maxD, 1, 6.4)
-                Toggle("地平球：90° より先を隠す（近い半分だけを映す）", isOn: model.b(\.horizon))
-                if r.set.horizon { note("自分から 90°（π/2）より遠い所を隠す表示。遠くの物は地平球を越えた所で小さく薄く現れ、近づくほど大きくなる。本当の S³ では光が裏まで回り込むので、裏まで見えるのが正しい見え方（これは見やすさのための表示）。超球の窓のダイブにも効く") }
+                Toggle("赤道の霧：90° より先（裏側）を隠す（近い半分だけを映す）", isOn: model.b(\.horizon))
+                if r.set.horizon { note("自分から 90°（π/2）より遠い所を隠す表示。遠くの物は90° の赤道を越えた所で小さく薄く現れ、近づくほど大きくなる。本当の S³ では光が裏まで回り込むので、裏まで見えるのが正しい見え方（これは見やすさのための表示）。超球の窓のダイブにも効く") }
                 row("宇宙の大きさ（log₁₀ R）", \.uniL, 0, 3)
                 Toggle("速さを宇宙に合わせる（×17 より大きくしても 1 周の時間はそのまま。景色の細かさだけ広く）", isOn: model.b(\.uniSpeed))
                 Toggle("殻を宇宙に合わせる（実験：×17 より大きい分だけ球層を増やす。層数 × R ÷ 17、最大 61。超球の窓も 61 まで、地図は 21 まで）", isOn: model.b(\.shellUni))
@@ -755,9 +764,9 @@ struct PanelContent: View {
                 Picker("自分の矢印の形", selection: model.b(\.cursorShape)) { Text("三角錐").tag(0); Text("五角錐").tag(1) }.walkSeg()
                 if r.set.mapFollow { Toggle("自分の矢印は立体（オフで平たい形）", isOn: model.b(\.cursor3D)).padding(.leading, 14) }
                 Group {
-                    row("X-W", \.mapXW, -180, 180, "%.0f°", step: 1)
-                    row("Y-W", \.mapYW, -180, 180, "%.0f°", step: 1)
-                    row("Z-W", \.mapZW, -180, 180, "%.0f°", step: 1)
+                    row("W-X", \.mapWX, -180, 180, "%.0f°", step: 1)
+                    row("W-Y", \.mapWY, -180, 180, "%.0f°", step: 1)
+                    row("W-Z", \.mapWZ, -180, 180, "%.0f°", step: 1)
                 }.disabled(r.set.mapFollow)
                 row("遠近 D", \.mapD, 1.2, 6, "%.1f")
                 row("殻の線の明るさ", \.mapBright, 0.2, 2)
@@ -776,9 +785,9 @@ struct PanelContent: View {
             case .map2:
                 Toggle("自分を真ん中に", isOn: model.b(\.map2Follow))
                 Group {
-                    row("X-W", \.map2XW, -180, 180, "%.0f°", step: 1)
-                    row("Y-W", \.map2YW, -180, 180, "%.0f°", step: 1)
-                    row("Z-W", \.map2ZW, -180, 180, "%.0f°", step: 1)
+                    row("W-X", \.map2WX, -180, 180, "%.0f°", step: 1)
+                    row("W-Y", \.map2WY, -180, 180, "%.0f°", step: 1)
+                    row("W-Z", \.map2WZ, -180, 180, "%.0f°", step: 1)
                 }.disabled(r.set.map2Follow)
             case .mac:
                 Toggle("トラックパッドの触覚（赤道・極で「コツン」、殻ごとに「カチ」）", isOn: model.b(\.haptics))

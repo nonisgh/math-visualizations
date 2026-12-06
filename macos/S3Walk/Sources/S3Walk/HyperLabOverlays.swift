@@ -385,9 +385,15 @@ extension HyperLabRenderer {
         }
         // 8 つの極（さんぽの地図と同じ色・名前）：通った極は塗りつぶしと ✓、まだの極（いつも出す時）は輪
         let wt = MapRenderer.worldTag(st.worldR), rTag = wt.isEmpty ? "" : " " + wt   // R の世界の極：その S³ の上に描き、札に R0.2 などを添える（アナ極 +w R0.2）
-        for k in poles {
-            let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float((0.5 + 0.5 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
+        // 奥の極から描く（手前の極の玉・札がいちばん上に）。同じ所に重なった札は、いちばん手前の極のだけを出す
+        let poleD = Dictionary(uniqueKeysWithValues: poles.map { ($0, simd_length(eye - wPlace(FIXED[$0].c).0)) })
+        var poleTags: [(tag: (String, SIMD3<Float>, SIMD3<Double>, Bool, Bool), c: SIMD3<Double>, d: Double)] = []
+        for k in poles.sorted(by: { poleD[$0]! > poleD[$1]! }) {
+            // 4D の裏側（w′ が地平より小さい：赤道の極はふだんここ）でも 0.7 は残す（0.5 だと明るい殻の上で埋もれた）
+            let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float((0.7 + 0.3 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
             let fl = flashOf(pole: k)
+            // 光る星は足し算なので、明るい殻（黄緑・黄）の上では色が白く飛んで埋もれる：下に暗い丸を敷いて浮かせる
+            if !overview && !(ovMotion && st.ovView == 3 && k < 2) { disc(c, 0, 0.12, SIMD4(0.02, 0.03, 0.08, 0.6 * vis)) }
             flash(c, col, fl, 0.3)                                         // 当たった瞬間：ピカッ
             if ovMotion && st.ovView == 3 && k < 2 {                       // W 消失地図の真ん中：光は足さず、紫の点の上に赤の点を、そのままの場所に（2 つは同じ点に重なる）
                 if k == 0 { disc(c, 0, 0.07, SIMD4(poleColor(1), 1)); disc(c, 0, 0.04, SIMD4(poleColor(0), 1)) }
@@ -401,7 +407,13 @@ extension HyperLabRenderer {
             else if hit { disc(c, 0, 0.11, SIMD4(col, 0.25 * vis)); disc(c, 0, 0.06, SIMD4(col, vis)); disc(c, 0.06, 0.072, SIMD4(1, 1, 1, 0.9 * vis)) }
             else { disc(c, 0, 0.06, SIMD4(col, 0.14 * vis)); disc(c, 0.045, 0.062, SIMD4(col, 0.9 * vis)) }
             let pn = (st.poleEN ? MapRenderer.poleNameEN(FIXED[k]) : MapRenderer.poleName(FIXED[k])) + " " + MapRenderer.poleAxis(FIXED[k]) + rTag
-            if hzVis(FIXED[k].c) > 0.5 { tags.append((hit ? "✓" + pn : pn, col, c + Uv * 0.15, st.poleEN, true)) }   // 名前は極の色、✓ だけ蛍光（labelTexture）。地平球の先は札も出さない
+            if hzVis(FIXED[k].c) > 0.5 { poleTags.append(((hit ? "✓" + pn : pn, col, c + Uv * 0.15, st.poleEN, true), c, poleD[k]!)) }   // 名前は極の色、✓ だけ蛍光（labelTexture）。地平球の先は札も出さない
+        }
+        // 軸がこちらを向くと、その軸の上の極（W-Z 90° ならアナ・カタ・天・地）が画面の同じ所に重なり、札が読めなくなる：より手前の極と目から見て同じ向き（約 2°）の札は出さない
+        for (i, p) in poleTags.enumerated() {
+            let dir = simd_normalize(p.c - eye)
+            let hidden = poleTags.indices.contains { j in j != i && poleTags[j].d < p.d - 1e-6 && simd_dot(simd_normalize(poleTags[j].c - eye), dir) > cos(0.035) }
+            if !hidden { tags.append(p.tag) }
         }
         for (i, m) in wk.marks.enumerated() where st.marksOn {
             let (c, f) = wPlace(m), col = Journey.markColor(i), vis = Float((0.5 + 0.5 * f) * hzVis(m))
@@ -444,12 +456,15 @@ extension HyperLabRenderer {
         var items: [(String, SIMD3<Float>, SIMD3<Double>)] = []
         var itemAxis: [Int] = []                                         // 投影（新）：札ごとの軸（クリック用）
         var glowIdx = Set<Int>()                                         // 光らせる札（マウスを乗せた札）
-        var zwItem = -1                                                  // 投影（新）以外：縦の札（z(w)／z）の番号（クリックで入れかえ）
+        var zwItem = -1                                                  // 投影（新）以外：縦の札（z(w)／z）の番号（右の札とつながる。入れかえると光る）
+        var rightItem: [Int: Int] = [:]                                  // 右の札の番号 → 軸（押して w と入れかえる）
+        let pairV = st.rightHover == 2 || st.rightHover == 3 || st.swapFlash()   // 左の縦の札を光らせる：右の z・w を指している・入れかえた直後
         if sinkRightView() {                                             // 両方（新）の右の見方：4 本の札（w は目が半分までは z(w)、z は半分から）
             let kk = st.zwEyeNow()
             for k in 0..<4 {
                 if k == 2 && kk < 0.3 { continue }
                 let b = sinkAxisDir(k); guard simd_length(b) > 0.05 else { continue }
+                rightItem[items.count] = k
                 items.append((k == 3 && kk < 0.3 ? "z(w)" : Self.axisName[k], Self.axisCol[k], b * Self.AXL + simd_normalize(b) * 0.2))
             }
         } else if side == .left && st.p3 {                        // 投影（新）の札（クリックで、その軸へつぶれを移す。指している札は【 】で）
@@ -458,7 +473,7 @@ extension HyperLabRenderer {
                 var e4 = SIMD4<Double>(0, 0, 0, 0); e4[k] = 1
                 let b = toL3(st.rot4(e4)); guard simd_length(b) > 0.1 else { continue }
                 let nm = k == 3 ? (st.hide3 == 2 ? (swZ ? "z" : "z(w)") : "w") : Self.axisName[k]
-                if k == st.hoverAxis { glowIdx.insert(items.count) }          // 指している札は光らせる
+                if k == st.hoverAxis || k == st.rightHover || (k == 3 && st.hide3 == 2 && pairV) { glowIdx.insert(items.count) }   // 指している札・右で指している軸の札・入れかえた縦の札は光らせる
                 items.append((nm, Self.axisCol[k == 3 && swZ ? 2 : k], b * Self.AXL + simd_normalize(b) * 0.2)); itemAxis.append(k)
             }
             if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append((Self.axisName[st.hide3], Self.axisCol[st.hide3], zb + simd_normalize(zb) * 0.2)); itemAxis.append(-1) }
@@ -486,16 +501,19 @@ extension HyperLabRenderer {
             if let zb = zHintTip(), st.zwEyeNow() > 0.4 { items.append(("z", Self.axisCol[2], zb + simd_normalize(zb) * 0.2)) }   // 斜めの z の札
             for k in 0..<3 {
                 let d = leftAxisDir(k) * ((Self.AXL + 0.2) * (st.lzw == 6 && k == zk ? st.zwSign : 1)), vz = thirdIsZ() || swZ
-                if k == 2 { zwItem = items.count }
+                if k == 2 { zwItem = items.count } else if k == st.rightHover && k != zk { glowIdx.insert(items.count) }   // 右で x・y を指している：左の同じ札も光らせる
                 items.append((k == 2 ? (vz ? "z" : "z(w)") : (k == zk ? "z" : Self.axisName[k]), Self.axisCol[k == 2 ? (vz ? 2 : 3) : (k == zk ? 2 : k)], lr * d))
             }
         }
-        else { for k in 0..<4 { let tip = axis4(k, 1), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
-        if zwItem >= 0 && st.hoverAxis == 2 && side == .left && !overview { glowIdx.insert(zwItem) }   // 縦の札を指している：光らせる
+        else { for k in 0..<4 { let tip = axis4(k, 1), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); if side == .right { rightItem[items.count] = k }; items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
+        if zwItem >= 0 && pairV && side == .left && !overview { glowIdx.insert(zwItem) }   // 右の z・w を指している・入れかえた直後：縦の札を光らせる
+        if side == .right && !overview { for (ii, k) in rightItem where k == st.rightHover { glowIdx.insert(ii) } }   // 右で指している札
+
         var u = u0; u.model = matrix_identity_float4x4
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         if side == .left && !overview { HyperLabState.leftAxisHit = [:] }
+        if side == .right && !overview { HyperLabState.rightAxisHit = [:] }
         for (ii, (s, col0, c0)) in items.enumerated() {
             let glow = glowIdx.contains(ii), col = glow ? simd_mix(col0, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: 0.55)) : col0   // 光らせる札は白っぽく明るく
             guard let tex = labelTexture(s, col) else { continue }
@@ -512,6 +530,10 @@ extension HyperLabRenderer {
                     if abs(sx) > 1e-9 { c += rx * ((nx - n0.x) / sx) }
                     if abs(sy) > 1e-9 { c += uy * ((ny - n0.y) / sy) }
                 }
+            }
+            if side == .right && !overview && dvT <= 0, let k = rightItem[ii] {   // 右の札の画面の位置（押して w と入れかえる。ダイブ中は押せない）
+                let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(c), 1)
+                if q.w > 1e-4 { HyperLabState.rightAxisHit[k] = CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) }
             }
             let hitKey = st.p3 ? (ii < itemAxis.count ? itemAxis[ii] : -1) : ii == zwItem ? 2 : ii
             if side == .left && !overview && hitKey >= 0 && (ii < 2 || ii == zwItem || st.lzw == 5 || st.p3) {   // 札の画面の位置（クリックで軸を化けさせる・斜めにする・つぶれを移す）

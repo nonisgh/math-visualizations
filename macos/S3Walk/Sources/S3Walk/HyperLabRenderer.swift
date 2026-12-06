@@ -1328,7 +1328,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         guard now - liveT >= 0.5 else { return }
         liveT = now
-        let s = String(format: "前後（Y-W）%+.0f°　左右（X-W）%+.0f°　面内（X-Y）%+.0f°　Z-W %+.0f°", st.pitch * 180 / .pi, -st.roll * 180 / .pi, st.yaw * 180 / .pi, st.zw * 180 / .pi)
+        let s = String(format: "前後（W-Y）%+.0f°　左右（W-X）%+.0f°　面内（X-Y）%+.0f°　W-Z %+.0f°", st.wyDeg, st.wxDeg, st.yaw * 180 / .pi, st.wzDeg)
         if s != st.live.angles { st.live.angles = s }
         // 周回：目印が 2 つ以上ある時は目印で、なければ 8 つの極で数える（英語モードは Lap n）
         var lp = ""
@@ -1368,6 +1368,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         } else if s.zwEyeOn && !shiftNow { s.zwEyeOn = false }             // ⇧ を離した：元の目（x・y・w）へ戻り始める
         #endif
         if side == .left && !overview { HyperLabState.leftViewSize = view.bounds.size }   // クリックで軸を化けさせる時の、画面の大きさ
+        if side == .right && !overview { HyperLabState.rightViewSize = view.bounds.size }   // 右の札を押して w と入れかえる時の、画面の大きさ
         #if os(macOS)
         #endif
         s.alignStep()
@@ -1376,7 +1377,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                              Double(s.layers), Double(s.mode), Double(s.hemi), Double(s.lzw), s.cutOn ? 1 : 0, Double(s.cutRef), s.cutAngDeg, s.cutWDeg, s.cutPhi, Double(s.cutKind), Double(s.planeDir), s.cutPos, s.cutSweep ? 1 : 0, Double(s.cut4Axis), s.wireW, s.wireWMap, s.wireT, s.wireAuto ? 1 : 0, s.followOn ? 1 : 0, s.followSlack, s.followDrift, s.diveT,
                              s.axes ? 1 : 0, s.axPlus ? 1 : 0, s.axThin ? 1 : 0, s.walk ? 1 : 0, s.marksOn ? 1 : 0, Double(s.cursor), Double(s.ovCursor), s.starDepth, s.autoYaw, s.autoPitch, s.diveYawOff, s.divePitchOff, s.thirdK, s.chaseDistS, s.chasePitchS, s.chaseYawS, Double(s.depth4), s.depth4K, s.depth4On ? 1 : 0, s.symGlow ? 1 : 0, s.trailW, Double(s.trailCol), s.clearAhead ? 1 : 0, s.poleEN ? 1 : 0, s.diveThird ? 1 : 0, s.chaseDist, s.chasePitch, s.chaseYaw, Double(s.shellModeNow), Double(s.polesMode), Double(s.spaceMode), s.starsPct, s.spaceNow ? 1 : 0, s.auto ? 1 : 0,
                              Double(view.drawableSize.width), Double(view.drawableSize.height),
-                             s.worldR, s.drillK, s.rOnly ? s.rOnlyR : -1, s.knifeLon ?? -9, s.knifeOn ? 1 : 0, s.chaosOn ? 1 : 0, s.outlineRound ? 1 : 0, s.hintFixed ? 1 : 0, s.zwSwapK(), Double(s.hoverAxis)]   // R の世界・ドリル・この R だけ・ナイフ・内核の演出
+                             s.worldR, s.drillK, s.rOnly ? s.rOnlyR : -1, s.knifeLon ?? -9, s.knifeOn ? 1 : 0, s.chaosOn ? 1 : 0, s.outlineRound ? 1 : 0, s.hintFixed ? 1 : 0, s.zwSwapK(), Double(s.hoverAxis), Double(s.rightHover), s.swapFlash() ? 1 : 0]   // R の世界・ドリル・この R だけ・ナイフ・内核の演出
         if (s.walk || s.marksOn), let src = wsrc {
             let w = src(); let nHit: Int = w.hit.filter { $0 }.count
             let sigW: [Double] = [Double(w.trail.count), w.pos.x, w.pos.y, w.pos.z, w.pos.w, Double(w.marks.count), Double(nHit), Double(w.poles.count)]; sig += sigW
@@ -1737,7 +1738,18 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 // 半透明なので、重ねる順番がそのまま奥行きになる：カメラから面までがいちばん遠い殻から順に、面と線を重ねる（線は奥行きを書かない。書くと、あとの面が線の形に抜けて黒い線になる）
                 func gap(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) -> Double {
                     let c = walkPlace(r.c).0, rho = simd_length(walkPlace(r.e).0 - c)
-                    return abs(simd_length(eye - c) - rho)
+                    guard !st.lonOn && dvT == 0 && !overview else { return abs(simd_length(eye - c) - rho) }
+                    // 緯度の殻（w 一定）は 4D で回すと、ふだんは玉ねぎ（入れ子の球）、アナ極の行った軸をこちらへ向けるとおせんべい（手前から奥へ並ぶ）になる。
+                    //   中心と半径だけの球として測ると、おせんべいの時に順番をまちがえて、手前の赤い殻の上に奥の緑の殻が重なった（W-Y・W-Z の軸を真正面に。
+                    //   W-X は半径を測る点が 4D の奥へ回るので、たまたま合っていた）。殻の上の 26 の向きの点を本当に写して、目にいちばん近い所までの距離で比べる
+                    //   （玉ねぎの時は、どの殻も同じ向きの点がいちばん近いので、前と同じ順番）
+                    let rr = simd_length(r.e - r.c)
+                    var best = Double.infinity
+                    for i in -1...1 { for j in -1...1 { for k in -1...1 where i != 0 || j != 0 || k != 0 {
+                        let u = simd_normalize(SIMD3<Double>(Double(i), Double(j), Double(k)))
+                        best = min(best, simd_length(eye - walkPlace(r.c + SIMD4(u.x, u.y, u.z, 0) * rr).0))
+                    } } }
+                    return best
                 }
                 // W 消失地図で手前を切った時は、お椀の内側を見ることになるので、外の殻（いちばん奥）から順に重ねる
                 let bowl = (overview && st.ovView == 3 && max(ovCutK, ovWedgeK) > 0.3) || (!overview && cutFacesViewer())   // 大きな超球の断面カットで手前を切った時も同じ
@@ -1764,11 +1776,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             drawLightWrap(e, u)
             drawKnife(e, u)
             drawDrill(e, u)
-            drawWalk(e, u); drawMarks(e, u)                               // ダイブの間も、跡をたどって背中へ寄る（玉は画面の上で大きくなりすぎないよう縮める）
-            if st.spaceNow && st.shellModeNow == 1 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
             if dvT == 0 && !overview && st.rot2On && st.rot2Rings && !st.demoOn { drawRot2Rings(e, u) }
             if dvT == 0 && !overview && st.expandOn { drawExpand(e, u) }
+            // 軸の名前は極より先に：軸がこちらを向くと札が真ん中に来て、同じ所にいる極（W-Z 90° のアナ極など）を隠していた
             if (dvT == 0 || st.axesDive) && !groundNow { drawAxisLabels(e, u) }   // 4D の地上では軸の名前も出さない
+            drawWalk(e, u); drawMarks(e, u)                               // ダイブの間も、跡をたどって背中へ寄る（玉は画面の上で大きくなりすぎないよう縮める）
+            if st.spaceNow && st.shellModeNow == 1 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
             return
         }
         if let b = glassBuf {
@@ -1804,7 +1817,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         drawAxes3(e, u)
         if st.cutOn && st.cutKind == 2 { drawSlicePlane2(e, u) }
         var hL = HLRight(); hL.r = SIMD4(Float(Self.R), 0, 0, 0); drawStars(e, u, hL)
-        drawWalk(e, u); drawMarks(e, u); drawAxisLabels(e, u)
+        drawAxisLabels(e, u); drawWalk(e, u); drawMarks(e, u)        // 軸の名前は極より先に（同じ所に重なった時、極を隠さない）
     }
     // ---- 座標の矢印（さんぽの地図と同じ色：x 赤・y 緑・z 青・w 紫）----
     static let AXL = 1.35 * 1.32                                      // 矢印の長さ（球の半径の 1.32 倍）

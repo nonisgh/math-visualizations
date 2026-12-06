@@ -171,6 +171,13 @@ struct Settings {
     var map2XW = 0.0, map2YW = 90.0, map2ZW = 0.0
     // 地図の傾きの「もう一つの組」（地図の上の ⇄ ボタンで今の傾きと入れかえる。初めは初めの傾き）
     var mapAltXW = 0.0, mapAltYW = 90.0, mapAltZW = 0.0, map2AltXW = 0.0, map2AltYW = 90.0, map2AltZW = 0.0
+    // 地図の傾きの表示（W-X・W-Y・W-Z）：＋で w（アナ）が地図の軸の＋の方へ。保存する値（mapXW など）は逆向きのまま
+    var mapWX: Double { get { 0 - mapXW } set { mapXW = -newValue } }
+    var mapWY: Double { get { 0 - mapYW } set { mapYW = -newValue } }
+    var mapWZ: Double { get { 0 - mapZW } set { mapZW = -newValue } }
+    var map2WX: Double { get { 0 - map2XW } set { map2XW = -newValue } }
+    var map2WY: Double { get { 0 - map2YW } set { map2YW = -newValue } }
+    var map2WZ: Double { get { 0 - map2ZW } set { map2ZW = -newValue } }
 }
 
 final class Renderer: NSObject, MTKViewDelegate {

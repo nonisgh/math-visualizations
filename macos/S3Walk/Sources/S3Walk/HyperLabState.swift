@@ -66,6 +66,46 @@ final class HyperLabState: ObservableObject {
     func d5CamK() -> Double { let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - d5CamT0) / 0.35)), e = u * u * (3 - 2 * u); return d5CamFrom + ((d5CamOn ? 1 : 0) - d5CamFrom) * e }
     var h3From = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), h3T0 = -9.0
     var hoverAxis = -1                                               // 左の球で指している札の軸（−1 なし）
+    var rightHover = -1                                              // 右の超球で指している札の軸（0 x・1 y・2 z・3 w、−1 なし）。左の対応する札も光らせる
+    // 右の札で w と入れかえる：押した軸 k へ W-k を ＋90°（アナが +k の所へ）。もう一度押すと戻す。ほかの札を押すと、前を戻してから入れかえる
+    //   x・y は全体の W-X・W-Y（左の球も一緒に倒れる）。z は右だけ（アナロジーを捨てる見せ方。左の縦の札が z(w) → z）
+    var swapAxis = -1, swapKeep = 0.0                                // 入れかえ中の軸（x・y の時は押す前の角度、度）
+    struct SwapTween { var axis: Int; var from: Double; var to: Double; var t0: Double }
+    var swapTw: [SwapTween] = []
+    /// z の入れかえができる見せ方か（右だけ W-Z を回す見せ方。ほかの見せ方では z の札は押せない）
+    var zSwapOK: Bool { [0, 1, 2, 4].contains(lzw) || (p3 && hide3 == 2) }
+    func pressRightAxis(_ k: Int) {
+        guard (0...2).contains(k), k != 2 || zSwapOK else { return }
+        if swapAxis == 2 && !wHide { swapAxis = -1 }                    // ほかの所で z の入れかえが切れていた
+        let prev = swapAxis
+        if prev >= 0 {                                                   // 前の入れかえを戻す
+            if prev == 2 { if wHide { toggleWHide() } } else { swapTween(prev, swapKeep) }
+            swapAxis = -1
+        }
+        if prev != k {
+            swapAxis = k
+            if k == 2 { if !wHide { toggleWHide() } } else { swapKeep = k == 0 ? wxDeg : wyDeg; swapTween(k, 90) }
+        }
+        bump()
+    }
+    func swapTween(_ k: Int, _ to: Double) {
+        swapTw.removeAll { $0.axis == k }
+        swapTw.append(SwapTween(axis: k, from: k == 0 ? wxDeg : wyDeg, to: to, t0: CACurrentMediaTime()))
+    }
+    /// 毎コマ：x・y の入れかえを 0.6 秒でなめらかに（近い回り方で）
+    func swapStep() {
+        guard !swapTw.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        swapTw = swapTw.filter { tw in
+            let u = min(1, max(0, (now - tw.t0) / 0.6)), e = u * u * (3 - 2 * u)
+            let v = remainder(tw.from + remainder(tw.to - tw.from, 360) * e, 360)
+            if tw.axis == 0 { wxDeg = v } else { wyDeg = v }
+            return u < 1
+        }
+        version &+= 1
+    }
+    /// 入れかえた直後（0.8 秒）：左の縦の札を光らせる
+    func swapFlash() -> Bool { CACurrentMediaTime() - wHideT0 < 0.8 }
     /// アナロジーを捨てるモード（z(w) の札をクリック）：右の超球だけ Z-W を −90° 回して、アナ極（w の＋）を z 軸の先へ。
     ///   左の 3D 球の形はそのまま、縦の札が z(w) → z になる（左の縦の w が、右の z の所に来るので）。0.6 秒でなめらかに
     var wHide = false, wHideFrom = 0.0, wHideT0 = -9.0
@@ -143,6 +183,8 @@ final class HyperLabState: ObservableObject {
     /// 左の球の x・y の札の画面の位置（0〜1、左上が 0）と、左の画面の大きさ（クリックで軸を化けさせる）
     static var leftAxisHit: [Int: CGPoint] = [:]
     static var leftViewSize = CGSize.zero
+    static var rightAxisHit: [Int: CGPoint] = [:]                    // 右の超球の札の画面の位置（0〜1。押して w と入れかえる）
+    static var rightViewSize = CGSize.zero
     @Published var lzw = 0                                            // Z-W 傾きを左の球でどう見せる：0 断面（z′＝0 で切る）・1 影（投影）・2 両方・4 投影（回転）（輪の束ごと傾ける）・3 投影（新）（まっすぐの影＋見えない z を等角の斜めへ少しずらす）
     // 断面カット（くさび形に切り欠いて中をのぞく。ウェブ版の「断面カット」）：基準 0 画面に固定・1 物体に固定（超球の経度）・2 ポリゴンカット
     //   （押した時に画面の手前を向いている 90° ぶんの網目を作らない。次に押すまで超球に固定）
@@ -444,6 +486,17 @@ final class HyperLabState: ObservableObject {
     var surgeMix = 1.0                                                // 彗星が迫る動きの強さ（オートの入り切りでなめらかに）
     /// フリーカメラの距離の倍率を、後ろの長さが 0.06〜4 に収まるように
     func setFreeDist(_ x: Double) { let c = max(1e-6, chaseDist); freeDist = max(0.06 / c, min(4 / c, x)) }
+    /// 下の帯のカメラの切りかえ（三人称のダイブで効く）：0 フリー・1 オート・2 定点（後ろ・見下ろす・斜め の角度に止める）
+    var camMode: Int { freeCam ? 0 : (autoCam ? 1 : 2) }
+    func setCamMode(_ m: Int) {
+        switch m {
+        case 0:
+            if !freeCam { freeCam = true; setFreeDist(chaseDistS / max(1e-6, chaseDist)); freeArm = true }   // パネルのフリーカメラと同じ入れ方（今の見え方から始める）
+        case 1: freeCam = false; autoCam = true
+        default: freeCam = false; autoCam = false
+        }
+        bump()
+    }
     @Published var padCam = false                                     // ダイブのカメラをコントローラーのスティックで回す
     @Published var padCamStick = 1                                    // そのスティック：0 左・1 右・2 両方
     /// オートカメラの角度（ラジアン、なめらかに追う）と時刻
@@ -530,6 +583,12 @@ final class HyperLabState: ObservableObject {
         if abs(f - diveFade) > 0.01 || (f == 0 && diveFade != 0) || (f == 1 && diveFade != 1) { diveFade = f; live.fade = f }
     }
     @Published var followDrift = 0.3                                  // ゆるく回す：遊びの中でも、弱い力で少しずつ自分の方へ回り続ける（止まって見えないように。奥へ縮む距離が分かる）
+    /// 見せる角度（度）は w が主役：＋で w（アナ）が軸の＋の方へ倒れる（W-X・W-Y・W-Z）。中の roll・pitch・zw はそのまま
+    ///   （W-X は roll と同じ向き、W-Y・W-Z は pitch・zw の逆向き。パネル・下の表示・書き出しの文字はこれを使う）
+    //   0 − x と書くのは、0 の時に −0（「-0°」と出る）にしないため
+    var wxDeg: Double { get { roll * 180 / .pi } set { roll = newValue * .pi / 180 } }
+    var wyDeg: Double { get { 0 - pitch * 180 / .pi } set { pitch = -newValue * .pi / 180 } }
+    var wzDeg: Double { get { 0 - zw * 180 / .pi } set { zw = -newValue * .pi / 180 } }
     /// 4D の回転（描く側の xf と同じ順：Z-W → 面内 X-Y → 前後 Y-W → 左右 X-W、向きは逆）
     func rot4(_ v0: SIMD4<Double>, _ a: SIMD4<Double>? = nil) -> SIMD4<Double> {
         let g = a ?? SIMD4(zw, yaw, pitch, roll)
@@ -880,7 +939,7 @@ final class HyperLabState: ObservableObject {
         else if !sendLater { sendLater = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in self?.sendLater = false; self?.lastSend = CACurrentMediaTime(); self?.objectWillChange.send() } }
     }
     private var lastSend = 0.0, sendLater = false
-    func reset() { wHide = false; wHideFrom = 0; wHideT0 = -9; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
+    func reset() { wHide = false; wHideFrom = 0; wHideT0 = -9; swapAxis = -1; swapTw = []; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
     /// 初期位置を押した時の自分の場所（そこから動くまで「自分を追う」を休む）
     var followHoldP: V4?
     static func norm(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }

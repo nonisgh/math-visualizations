@@ -159,7 +159,7 @@ struct HyperLabView: View {
             else if st.diveOverview && st.paneDive {
                 pane(.right, "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
             } else {
-                pane(.left, "【操作側】3D の球（リングを積む）　ドラッグで傾ける・⇧＋横ドラッグで Z-W").id(0)
+                pane(.left, "【操作側】3D の球（リングを積む）　ドラッグで傾ける・⇧＋横ドラッグで W-Z").id(0)
             }
         case 1:
             if st.paneMap2 { pane(.right, st.ovCaption, overview: true, motion: true).id(4) }
@@ -293,6 +293,13 @@ struct HyperLabView: View {
                     st.bump()
                 }.onEnded { _ in last = .zero; st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                    if side == .right && !overview && !wipe && !motion && st.axes {   // 右の超球の x・y・z の札：押すと w と入れかえる（もう一度で戻す）
+                        let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
+                        var best = -1, bd: CGFloat = 34
+                        for (k, p) in HyperLabState.rightAxisHit where k <= 2 && (k != 2 || st.zSwapOK) { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
+                        if best >= 0 { st.pressRightAxis(best) }
+                        return
+                    }
                     guard side == .left && !overview && [0, 1, 2, 3, 4, 5, 8].contains(st.lzw) && st.axes else { return }   // 投影（回転）：x・y の札をクリックすると、その軸が z に化ける
                     let sz = HyperLabState.leftViewSize; guard sz.width > 1 && sz.height > 1 else { return }
                     var best = -1, bd: CGFloat = 46
@@ -300,11 +307,11 @@ struct HyperLabView: View {
                     guard best >= 0 else { return }
                     if st.lzw == 5 { return }                          // 4D 変身：札のクリックは使わない
                     if st.p3 {                                        // 投影（新）・輪郭：クリックした軸へつぶれを移す
-                        if st.hide3 == 2 && best >= 2 { st.toggleWHide(); return }   // z を捨てている時の z(w)／z の札：左の球だけ Z-W を 90° 入れかえ（ぺったんこ）
+                        if best > 2 { return }                         // 縦の z(w)／z の札は押せない札（入れかえは右の z の札で）
                         if best <= 2 { if st.wHide { st.toggleWHide() }; st.setHide3(best); st.bump() }
                         return
                     }
-                    if best == 2 { st.toggleWHide(); return }         // 縦の z(w)／z の札：左の球だけ Z-W を 90° 入れかえ
+                    if best == 2 { return }                           // 縦の z(w)／z の札は押せない札（入れかえは右の z の札で。名前と光で今の意味を見せる）
                     guard st.lzw == 4 && !st.wSwapNow() else { return }   // x・y の札で z に化けさせるのは投影（回転）だけ（アナロジーを捨てるモードでは縦がもう z）
                     let m = best == 1 ? 1 : 2
                     st.zwMorph = st.zwMorph == m ? 0 : m; st.bump()
@@ -312,17 +319,27 @@ struct HyperLabView: View {
                 .onContinuousHover { ph in                            // ナイフモード：押さずに指している所に刃の線を出す
                     if side == .left && !overview {                    // 投影（新）：つぶれを移せる札を指すと、指のカーソルと【 】の札
                         var h = -1
-                        let swOK = [0, 1, 2, 4].contains(st.lzw)       // 断面・影・両方・投影（回転）：縦の z(w)／z の札だけ指せる
-                        if case .active(let p) = ph, st.p3 || swOK, st.axes {
+                        if case .active(let p) = ph, st.p3, st.axes {       // 縦の z(w)／z の札は押せない（入れかえは右の z の札で）
                             let sz = HyperLabState.leftViewSize; var bd: CGFloat = 46
-                            // z を捨てている時は z(w)／z の札も指せる
-                            for (k, q) in HyperLabState.leftAxisHit where swOK ? k == 2 : (st.hide3 == 2 || (k <= 2 && k != st.hide3)) { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
+                            for (k, q) in HyperLabState.leftAxisHit where k <= 2 && k != st.hide3 { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
                         }
                         if st.hoverAxis != h { st.hoverAxis = h; st.bump() }
                         #if os(macOS)
-                        if h >= 0 { NSCursor.pointingHand.set() } else if st.p3 || swOK { NSCursor.arrow.set() }
+                        if h >= 0 { NSCursor.pointingHand.set() } else if st.p3 { NSCursor.arrow.set() }
                         #endif
                         return
+                    }
+                    if side == .right && !overview && !wipe && !motion {      // 右の超球の札を指す：その札と左の対応する札を光らせる（x・y・z は押せる）
+                        var h = -1
+                        if case .active(let p) = ph, st.axes {
+                            let sz = HyperLabState.rightViewSize; var bd: CGFloat = 34
+                            for (k, q) in HyperLabState.rightAxisHit { let dd = hypot(q.x * sz.width - p.x, q.y * sz.height - p.y); if dd < bd { bd = dd; h = k } }
+                        }
+                        let was = st.rightHover
+                        if was != h { st.rightHover = h; st.bump() }
+                        #if os(macOS)
+                        if h >= 0 && h <= 2 && (h != 2 || st.zSwapOK) { NSCursor.pointingHand.set() } else if h >= 0 || was >= 0 { NSCursor.arrow.set() }
+                        #endif
                     }
                     guard side == .right && !overview && !wipe && !motion else { return }
                     if case .active(let p) = ph, st.knifeOn { st.knifeHover = p; st.bump() } else if st.knifeHover != nil { st.knifeHover = nil; st.bump() }
