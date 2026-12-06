@@ -637,9 +637,13 @@ struct IntegralTab: View {
                     Toggle("🌈 レインボーの水（ふしぎな 4 次元の水）", isOn: $st.waterRainbow).font(.system(size: 11))
                     if st.waterRainbow {
                         Picker("", selection: Binding(get: { st.waterRainbowDye ? (st.waterRainbowMarble ? 5 : st.waterRainbowConc ? 4 : st.waterRainbowStripe ? 3 : 2) : st.waterRainbowFlat ? 1 : st.waterRainbowCell ? 6 : 0 }, set: { st.waterRainbowCell = $0 == 6; st.waterRainbowFlat = $0 == 1; st.waterRainbowDye = $0 >= 2 && $0 <= 5; st.waterRainbowStripe = $0 == 3; st.waterRainbowConc = $0 == 4; st.waterRainbowMarble = $0 == 5 })) { Text("なめらか").tag(0); Text("ペンキ").tag(1); Text("ルービック").tag(2); Text("縞").tag(3); Text("同心").tag(4); Text("墨流し").tag(5); Text("手前と奥").tag(6) }.pickerStyle(.segmented).labelsHidden()
-                        LiveRead(live: st.live) { NumRow("レインボーのすけ具合", $st.waterRainbowClear, 0...1, "%.0f%%", scale: 100) }
-                            .help("0%：前のまま（色がこい）。40%（最初）：少しすけて、奥の水や胞が見える。100%：色のついたガラスのように、よくすける。ペンキなどの色水にも効きます")
                             .help("七色ペンキ：ほとんど不透明な水。新しく入った水を、その時のたまった割合の色（0% 赤 → 100% むらさき、積分パートの七色、区分の数 n の段）でぬって、あとは水といっしょに運びます。水面（注ぎ口に平行な面）はいつも今の 1 色で、注ぐにつれて赤からむらさきへ。横の面には七色の層が下から積み上がり、できあがりは虹（w の軸が出ている横から見るときれい）。抜くと、層ごと下がります。ルービックの色水：注いでいる間は、水がたまった場所の色（超立方体を 3×3×3×3 のブロックに分けた七色）に塗り、満タンからは色を水といっしょに流します（ゆすったり抜いたりすると、ブロックがゆがみ、角に色がとどまる。奥の立方体をつきぬけてくる水を、色で追える）。墨流し：ななめの細い七色のしまを入れて、ゆすったり抜いたりすると、流れでのびて折りたたまれてマーブル模様に。同心：超立方体の真ん中からの 4 次元のきょりで 7 つの殻（真ん中 赤 → 角 むらさき）。胞ごとに 4 次元の球を切った虹の輪が見えます。七色の縞：積分パートの「立方体の面（縞）」を水に。y の向きに 7 本の帯でぬって、満タンからは水といっしょに流します。なめらか：今までの、時間と見る角度で流れる虹")
+                        if st.waterRainbowFlat || st.waterRainbowDye {
+                            Text("ペンキ・色水はすけません（すけると、重なった水が三角形に割れて見えるため）").font(.caption2).foregroundStyle(UIC.sub)
+                        } else {
+                            LiveRead(live: st.live) { NumRow("レインボーのすけ具合", $st.waterRainbowClear, 0...1, "%.0f%%", scale: 100) }
+                                .help("0%：前のまま（色がこい）。40%（最初）：少しすけて、奥の水や胞が見える。100%：色のついたガラスのように、よくすける。なめらか・手前と奥に効きます")
+                        }
                     }
                     Toggle("🕳️ 排水口から落ちる筋も計算する", isOn: $st.waterNSFlow).font(.system(size: 11))
                         .help("自動の時：計算する所を w の下にのばして、排水口から下へ落ちる筋も、箱の中と 1 つの水として計算します（床は計算の中の壁、排水口はそこの穴）。計算は 1.5 倍くらい重くなります。注ぐ筋は、いつも 1 本の線の計算（太さと速さ・重力・表面張力・粘り）で、水面に届いたら箱の水に入ります。手で遊ぶ時は今まで通り")
@@ -745,6 +749,59 @@ struct IntegralTab: View {
                         }.padding(.top, 4)
                     } label: { Text("説明").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text) }
                 } else if st.intMethod == 2 {
+                    Picker("遊び方", selection: $st.ballPlay) { Text("詰める").tag(0); Text("はね返り（ビリヤード）").tag(1) }.pickerStyle(.segmented)
+                    if st.ballPlay == 1 {
+                    Text("4 次元の玉を打ち出すと、超立方体の中をまっすぐ進んで、壁（8 つの胞）で はね返ります。4 次元の玉は胞に 1 点でしかふれないので、当たった所に点を残します。点は胞のふちから玉の半径より近くには付きません（玉は角やへりに届かない）。左の立方体は 3 次元の玉").font(.caption2).foregroundStyle(UIC.sub)
+                    Toggle("壁打ち（向かい合う胞のあいだをジグザグ）", isOn: $st.bilWall).font(.system(size: 11))
+                        .help("向かい合う 2 つの胞のあいだで、入射角をつけて打ちます。重力なし・速さがへらない理想的な反射（入射角 ＝ 反射角）。1 往復で 壁と壁の距離 × tan（入射角）ずつ当たる所がずれ、横の壁まで行くと はね返ってもどってきます")
+                    if st.bilWall {
+                        HStack(spacing: 6) {
+                            Text("向かい合う胞").font(.system(size: 11))
+                            ForEach([(3, "±W"), (0, "±X"), (1, "±Y"), (2, "±Z")], id: \.0) { ax, nm in
+                                Btn(nm, on: st.bilWallAx == ax) { st.bilWallAx = ax; st.bilRandDir = nil; st.bilRandInfo = ""; if st.bilTiltAx == ax { st.bilTiltAx = ax == 0 ? 1 : 0 }; st.bilWallStart() }
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Text("かたむける向き").font(.system(size: 11))
+                            ForEach([(0, "x"), (1, "y"), (2, "z"), (3, "w")].filter { $0.0 != st.bilWallAx }, id: \.0) { ax, nm in
+                                Btn(nm, on: st.bilRandDir == nil && st.bilTiltAx == ax) { st.bilTiltAx = ax; st.bilRandDir = nil; st.bilRandInfo = ""; st.bilWallStart() }
+                            }
+                        }
+                        LiveRead(live: st.live) { NumRow("入射角（°）", $st.bilAngle, 0.5...60, "%.1f", scale: 1) }
+                            .help("壁に垂直な向きからの角度。小さいほど ゆっくりずれる（0 だと同じ 2 点を行ったり来たり）。変えたら「打つ」で打ち直し")
+                        HStack(spacing: 6) {
+                            Btn("🎾 打つ", on: false) { st.bilWallStart() }
+                            Btn("🎲 乱数で打つ", on: st.bilRandDir != nil) { st.bilWallRandom() }
+                            Btn("🎲 もう 1 つ", on: false) { st.bilWallAdd() }
+                                .help("今の玉を残したまま、乱数の玉を 1 つ足します（8 個まで）。同じ向かい合う胞のあいだを行き来して、玉どうしもぶつかります")
+                                .help("入射角（4〜40°）と、壁の中のかたむく向き（残りの軸ぜんぶ）と、出発の所を乱数で決めて打ちます。向きの比がそろわないので、向かいの胞の届く所（ふちから玉の半径より内側）ぜんぶに、だんだん点が付いていきます。「打つ」は同じ数で打ち直し")
+                            Btn("点を消す", on: false) { st.bilClearMarks() }
+                            Btn("道の線", on: st.bilWallTrail) { st.bilWallTrail.toggle() }
+                        }
+                        if !st.bilRandInfo.isEmpty {
+                            Text(st.bilRandInfo).font(.system(size: 10, design: .monospaced)).foregroundStyle(UIC.sub).textSelection(.enabled)
+                        }
+                    } else {
+                    HStack(spacing: 6) {
+                        Btn("🎱 打ち出す", on: false) { st.bilLaunch() }
+                        Btn("点を消す", on: false) { st.bilClearMarks() }
+                        Btn("空にする", on: false) { st.ballsClear() }
+                        Btn("道の線", on: st.bilTrail) { st.bilTrail.toggle() }
+                    }
+                    }
+                    Picker("玉の色", selection: Binding(get: { st.bilColor == 1 ? 1 : 0 }, set: { st.bilColor = $0 })) { Text("レインボー").tag(0); Text("カラー").tag(1) }.pickerStyle(.segmented)
+                        .help("レインボー：4D の玉は、七色の帯を進む 4 次元の向き（極）のまわりに巻いた球殻の玉。見えている面は 4D の玉の赤道の球殻（w ＝ 0）。極が x・y・z なら しましま、w に傾くほど帯が広がり、極が w なら一色の玉。はね返って向きが変わるたびに柄が変わる。3D の窓は くらべるために ふつうのレインボー")
+                    Picker("点の色", selection: $st.bilMarkCol) { Text("胞の色").tag(1); Text("軸の色").tag(0); Text("玉の色").tag(2) }.pickerStyle(.segmented)
+                        .help("胞の色：当たった壁（胞）の色。+W と −W のように向かい合う壁も別の色なので、正面から見ても奥の壁か手前の壁か分かる。軸の色：x 赤・y 緑・z 青・w 紫（± は同じ色）。玉の色：その玉の色（カラーボールの時に）")
+                    LiveRead(live: st.live) { NumRow("玉の大きさ（半径）", $st.bilR, 0.1...0.8, "%.2f", scale: 1) }
+                    LiveRead(live: st.live) { NumRow("打ち出す速さ", $st.bilSpeed, 0.5...6, "%.1f", scale: 1) }
+                    Toggle("重力（ポンポンはずむ）", isOn: $st.bilGrav).font(.system(size: 11))
+                        .help("切ると無重力のビリヤード（まっすぐ進む）。入れると +W→−W に落ちながら はずむ（向きは「詰める」の重力の向き、強さもそちら）")
+                    LiveRead(live: st.live) {
+                        let h4 = st.balls4.hits, counts = (0..<4).map { a in h4.filter { $0.ax == a }.count }
+                        Text(String(format: "4 次元：玉 %d 個・はね返り %d 回（x %d・y %d・z %d・w %d）・玉どうし %d 回　／　3 次元：玉 %d 個・%d 回・玉どうし %d 回", st.balls4.p.count, h4.count, counts[0], counts[1], counts[2], counts[3], st.balls4.bumpCount, st.balls3.p.count, st.balls3.hits.count, st.balls3.bumpCount)).font(.system(size: 11))
+                    }
+                    } else {
                     Text("小さな 4 次元の玉（超球）を上（+W）から 1 つずつ落として、箱に詰めます。重力は +W→−W。玉は壁に 1 点でしか接しないので、角やへりにはすきまが残ります（左の立方体は 3 次元の玉）").font(.caption2).foregroundStyle(UIC.sub)
                     HStack(spacing: 6) {
                         Btn("⚽ 1 つ入れる", on: false) { st.ballsDropOne() }
@@ -760,6 +817,7 @@ struct IntegralTab: View {
                         .help("半径が箱の半分の幅の ½ の玉を、超立方体の 16 の角に置くと、真ん中のすきまに入る玉の半径も ちょうど ½（√4 − 1 ＝ 1）。3 次元（左の立方体）では 8 つの角の玉のあいだに、0.37 の玉しか入らない")
                     LiveRead(live: st.live) {
                         Text(String(format: "4 次元：%d 個・詰まり %.0f%%　／　3 次元：%d 個・%.0f%%（立方体を積むと 100%%）", st.balls4.p.count, st.balls4.fill * 100, st.balls3.p.count, st.balls3.fill * 100)).font(.system(size: 11))
+                    }
                     }
                 } else {
                 Text("ふた の外から 1 個ずつ飛んできて、底から敷きつめます").font(.caption2).foregroundStyle(UIC.sub)

@@ -5,6 +5,12 @@
 //     動き方：ばね（前の区間の終わりの位置と速さを続ける減衰振動）・ターン・単振動・ゆりかご・バウンド。片道 1 回だけ（A→B と B→A が交互）も
 import Foundation
 import simd
+import MetalKit
+import AVFoundation
+import VideoToolbox
+#if os(macOS)
+import AppKit
+#endif
 
 /// 保存した角度（度）
 struct AnglePreset: Codable, Identifiable, Equatable {
@@ -213,3 +219,722 @@ extension OrigamiState {
         place(k, ppEaseF(u - Double(k))); pp = P
     }
 }
+
+// 録画：画面で起きていること（展開・回転・積分など）を、動画にする（下のバーの「● 録画」）。記録 → 描き直し（球面さんぽと同じ考え）。
+//   録画中：アプリはふつうの速さで動く（1 秒は 1 秒）。毎コマ、状態（OrigamiState の値ほぼ全部と玉）の変わった所と、マウスの場所だけを記録する（軽い）。
+//   止めたら：録り始めの状態にもどして、記録を 1 コマずつ当てはめながら、裏で高い解像度で描き直して 60 コマの動画にする（バーに %）。終わったら、止めた時の状態にもどす。
+//   形だけ（絵の窓だけ）の時は、動きのない前後（と途中の長い止まり）を切る（自動の編集）。
+//   描き直せないもの：水（4D の水の流れは GPU の中、3D の水も）は記録していないので、今の形のまま写る。
+//   動画は「ムービー／次元おりがみ」に .mov（HEVC）で。終わると Finder で見せる
+
+/// 記録する 1 つの値（名前・読む・書く・同じか）。OrigamiState.recPropList・BallSim.recPropList で一覧にする
+protocol RecProp { var name: String { get }; var eq: Bool { get }; func get(_ o: AnyObject) -> Any; func set(_ o: AnyObject, _ v: Any); func same(_ a: Any, _ b: Any) -> Bool
+    /// 記録のコマとコマの間（u：0〜1）の値。混ぜられない値は nil（前のコマのまま）
+    func mix(_ a: Any, _ b: Any, _ u: Double) -> Any? }
+extension RecProp { func mix(_ a: Any, _ b: Any, _ u: Double) -> Any? { nil } }
+/// 混ぜられる値（数・ベクトル・行列・その並び）。大きく跳んだ所（角度の一周の折り返し・はね返りなど）は混ぜない
+protocol RecMix { static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? }
+extension Double: RecMix { static func recMix(_ a: Double, _ b: Double, _ u: Double) -> Double? { a.isFinite && b.isFinite && abs(b - a) <= 3 ? a + (b - a) * u : nil } }
+extension Float: RecMix { static func recMix(_ a: Float, _ b: Float, _ u: Double) -> Float? { a.isFinite && b.isFinite && abs(b - a) <= 3 ? a + (b - a) * Float(u) : nil } }
+extension SIMD2: RecMix where Scalar == Double { static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? { simd_reduce_max(simd_abs(b - a)) <= 3 ? a + (b - a) * u : nil } }
+extension SIMD3: RecMix where Scalar == Double { static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? { simd_reduce_max(simd_abs(b - a)) <= 3 ? a + (b - a) * u : nil } }
+extension SIMD4: RecMix where Scalar == Double { static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? { simd_reduce_max(simd_abs(b - a)) <= 3 ? a + (b - a) * u : nil } }
+extension simd_double4x4: RecMix { static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? { a + (b - a) * u } }
+extension Array: RecMix where Element: RecMix {
+    static func recMix(_ a: Self, _ b: Self, _ u: Double) -> Self? {
+        guard a.count == b.count else { return nil }
+        var r = a; for i in a.indices { guard let m = Element.recMix(a[i], b[i], u) else { return nil }; r[i] = m }; return r
+    }
+}
+struct RecPropL<R: AnyObject, V: Equatable & RecMix>: RecProp {
+    let name: String, k: ReferenceWritableKeyPath<R, V>
+    var eq: Bool { true }
+    func get(_ o: AnyObject) -> Any { (o as! R)[keyPath: k] }
+    func set(_ o: AnyObject, _ v: Any) { let r = o as! R, x = v as! V; if r[keyPath: k] != x { r[keyPath: k] = x } }
+    func same(_ a: Any, _ b: Any) -> Bool { (a as! V) == (b as! V) }
+    func mix(_ a: Any, _ b: Any, _ u: Double) -> Any? { V.recMix(a as! V, b as! V, u) }
+}
+struct RecPropE<R: AnyObject, V: Equatable>: RecProp {
+    let name: String, k: ReferenceWritableKeyPath<R, V>
+    var eq: Bool { true }
+    func get(_ o: AnyObject) -> Any { (o as! R)[keyPath: k] }
+    func set(_ o: AnyObject, _ v: Any) { let r = o as! R, x = v as! V; if r[keyPath: k] != x { r[keyPath: k] = x } }
+    func same(_ a: Any, _ b: Any) -> Bool { (a as! V) == (b as! V) }
+}
+struct RecPropD<R: AnyObject>: RecProp {
+    let name: String, k: ReferenceWritableKeyPath<R, Double>
+    var eq: Bool { true }
+    static func eqD(_ a: Double, _ b: Double) -> Bool { a == b || (a.isNaN && b.isNaN) }
+    func get(_ o: AnyObject) -> Any { (o as! R)[keyPath: k] }
+    func set(_ o: AnyObject, _ v: Any) { let r = o as! R, x = v as! Double; if !Self.eqD(r[keyPath: k], x) { r[keyPath: k] = x } }
+    func same(_ a: Any, _ b: Any) -> Bool { Self.eqD(a as! Double, b as! Double) }
+    func mix(_ a: Any, _ b: Any, _ u: Double) -> Any? { Double.recMix(a as! Double, b as! Double, u) }
+}
+/// 比べられない値（組・動きの途中の印など）：毎コマ記録して、毎コマ書く
+struct RecPropA<R: AnyObject, V>: RecProp {
+    let name: String, k: ReferenceWritableKeyPath<R, V>
+    var eq: Bool { false }
+    func get(_ o: AnyObject) -> Any { (o as! R)[keyPath: k] }
+    func set(_ o: AnyObject, _ v: Any) { (o as! R)[keyPath: k] = v as! V }
+    func same(_ a: Any, _ b: Any) -> Bool { false }
+}
+func recProp<R: AnyObject, V: Equatable>(_ n: String, _ k: ReferenceWritableKeyPath<R, V>) -> RecProp { RecPropE(name: n, k: k) }
+func recProp<R: AnyObject>(_ n: String, _ k: ReferenceWritableKeyPath<R, Double>) -> RecProp { RecPropD(name: n, k: k) }
+func recProp<R: AnyObject, V: Equatable & RecMix>(_ n: String, _ k: ReferenceWritableKeyPath<R, V>) -> RecProp { RecPropL(name: n, k: k) }
+func recProp<R: AnyObject, V>(_ n: String, _ k: ReferenceWritableKeyPath<R, V>) -> RecProp { RecPropA(name: n, k: k) }
+
+/// マウス：表の窓の中の割合（下が 0）・どの絵の窓の上か（n×10＋role、なければ −1）とその中の割合・押しているか
+struct RecMouse { var p: CGPoint; var pane: Int; var q: CGPoint; var down: Bool }
+/// 記録の 1 コマ：録り始めからの時刻・変わった値（番号と値）・動いたか（見た目の値が変わったか）・マウス
+struct RecFrame { var t: Double; var ch: [(Int, Any)]; var move: Bool; var mouse: RecMouse? }
+
+/// 裏で描く絵の窓（形だけの時）：自分の描く道具と、自分のカメラ（寄り・真ん中）
+final class RecOffPane {
+    let r: OrigamiRenderer, rect: CGRect
+    var dist: Double? = nil, center: SIMD2<Double>? = nil
+    var tex: MTLTexture? = nil
+    init(r: OrigamiRenderer, rect: CGRect) { self.r = r; self.rect = rect }
+}
+
+final class OrigamiRecorder: ObservableObject {
+    static let shared = OrigamiRecorder()
+    static let fps = 60
+    private static func pref<T>(_ k: String, _ d: T) -> T { UserDefaults.standard.object(forKey: "origami.rec." + k) as? T ?? d }
+    private static func save(_ k: String, _ v: Any) { guard !SaveGuard.off else { return }; UserDefaults.standard.set(v, forKey: "origami.rec." + k) }
+    @Published var with3D: Bool = pref("with3D", true) { didSet { Self.save("with3D", with3D) } }      // 左の窓（3D のたとえ）も入れる
+    @Published var maxSec: Double = pref("maxSec", 60.0) { didSet { Self.save("maxSec", maxSec) } }   // 最長（秒）。ここで自動で止める
+    @Published var scale: Double = pref("scale", 1.0) { didSet { Self.save("scale", scale) } }         // 大きさ：画面の画素の何倍か（1 ＝ 画面と同じ細かさ）
+    @Published var mode: Int = pref("mode", 0) { didSet { Self.save("mode", mode) } }   // 0 形だけ（窓の並びのまま）・1 UI ごと（全画面の大きさの裏の窓で）
+    @Published var wide: Bool = pref("wide", false) { didSet { Self.save("wide", wide) } }   // UI ごとの時：16:9 にする（切：画面の縦横のまま）
+    @Published var trim: Int = pref("trim", 2) { didSet { Self.save("trim", trim) } }   // 形だけの時、動きのない所を切る：0 切らない・1 前後だけ・2 前後と途中の長い止まり
+    @Published var quick: Bool = pref("quick", true) { didSet { Self.save("quick", quick) } }   // 形だけの書き出し方：入＝録りながらその場で（すぐ・軽い）・切＝あとで描き直す（なめらか 60）   // 形だけの時、動きのない所を切る：0 切らない・1 前後だけ・2 前後と途中の長い止まり
+    @Published private(set) var recording = false
+    @Published private(set) var rendering = false
+    @Published private(set) var shownSec = 0                                    // バーに出す秒（1 秒ごとにだけ変える＝バーを毎コマ描き直さない）
+    @Published private(set) var pct = 0                                         // 書き出しの進み（%）
+    @Published var message = ""
+    private var writing = false
+
+    // ---- 記録 ----
+    private weak var st: OrigamiState?
+    private var slots: [(o: AnyObject, p: RecProp)] = []
+    private var prev: [Any] = [], base: [Any] = [], endSnap: [Any] = []
+    private var recs: [RecFrame] = []
+    private var t0 = 0.0, renderT0 = 0.0
+    private var camStart: (d: [Double], c: [SIMD2<Double>]) = ([], [])
+    private var defs: [(n: Int, role: Int, rect: CGRect)] = []                 // 形だけ：録り始めの絵の窓の並び
+    /// 動きに数えない値（いつも少しずつ変わる時計など。動いているかは見た目の値で決める）
+    static let stillNames: Set<String> = ["flashT", "markFlashT"]          // 光の波・目印の光の時計（光り終わっても数え続ける）
+    var recSeconds: Double { recs.last?.t ?? 0 }
+
+    // ---- 書き出し ----
+    private var plan: [(j: Int, u: Double)] = []                              // 動画の 1 コマごとの、記録のコマ番号と次のコマへの割合（間をなめらかに）
+    private var planAt = 0, applied = -1, warm = 0, pending = false, cutSec = 0.0
+    private var work: [Any] = []
+    private var offPanes: [RecOffPane] = []
+    private var writer: AVAssetWriter? = nil, vIn: AVAssetWriterInput? = nil, adaptor: AVAssetWriterInputPixelBufferAdaptor? = nil
+    private var cache: CVMetalTextureCache? = nil
+    private var url: URL? = nil
+    private(set) var outW = 0, outH = 0, k = 2.0
+    private var union = CGRect.zero                                            // 録り始めの窓の場所（窓の座標）。動画の枠はこれに合わせる
+    private var queue: MTLCommandQueue? = nil
+    private var frames = 0
+    private let wq = DispatchQueue(label: "origami.rec.write")
+    private let sem = DispatchSemaphore(value: 3)
+    #if os(macOS)
+    var hostPanes: [WeakPane] = []                                              // UI ごと：裏の窓の絵の窓（貼る板）
+    var hostWin: NSWindow? = nil, hostView: NSView? = nil, liveWin: NSWindow? = nil
+    var hostSize = CGSize.zero, hostFlip = ProcessInfo.processInfo.environment["ORIGAMI_RECNOFLIP"] == nil   // layer.render は上下さかさに写るので返す
+    var clicks: [(t: Double, p: CGPoint)] = [], wasDown = false
+    #else
+    func closeHost() {}
+    #endif
+
+    /// 録る窓：この状態の窓で、出ていて大きさのあるもの（左の窓を入れない時は、いちばん左の窓＝vix 0 を除く）
+    private func panes(_ st: OrigamiState, _ views: [MTKView]) -> [(MTKView, OrigamiRenderer, CGRect)] {
+        var a: [(MTKView, OrigamiRenderer, CGRect)] = []
+        for v in views {
+            guard let r = v.delegate as? OrigamiRenderer, r.st === st, v.window != nil, !v.isHidden, v.bounds.width > 4, v.bounds.height > 4 else { continue }
+            a.append((v, r, v.convert(v.bounds, to: nil)))
+        }
+        if !with3D && a.count > 1 { a.removeAll { $0.1.vix == 0 } }
+        return a
+    }
+
+    /// 録り始める：今の状態をまるごと覚えて、あとは毎コマ変わった所だけ
+    func start(_ st: OrigamiState, _ views: [MTKView]) {
+        guard !recording, !rendering, !writing else { return }
+        let ps = panes(st, views)
+        guard let first = ps.first else { message = "録る窓が見つかりませんでした"; return }
+        #if os(macOS)
+        liveWin = first.0.window
+        #endif
+        if mode == 0 {
+            union = ps.dropFirst().reduce(first.2) { $0.union($1.2) }
+            #if os(macOS)
+            let back = Double(first.0.window?.backingScaleFactor ?? 2)
+            #else
+            let back = Double(first.0.contentScaleFactor)
+            #endif
+            k = back * (quick ? 1 : scale)                                     // すぐ（録りながら）は画面と同じ細かさだけ（2 倍を毎コマその場で描くと、画面ごと 1 秒 14 コマほどに落ちる）
+            let lim = 7680.0                                                     // 動画の 1 辺の上限
+            k = min(k, lim / Double(union.width), lim / Double(union.height))
+            outW = Int(Double(union.width) * k) / 2 * 2; outH = Int(Double(union.height) * k) / 2 * 2
+            guard outW >= 16, outH >= 16 else { message = "窓が小さすぎます"; return }
+            defs = ps.map { ($0.1.n, $0.1.role, $0.2) }
+        }
+        self.st = st
+        slots = OrigamiState.recPropList().map { (st as AnyObject, $0) } + BallSim.recPropList().map { (st.balls4 as AnyObject, $0) } + BallSim.recPropList().map { (st.balls3 as AnyObject, $0) }
+        base = slots.map { $0.p.get($0.o) }; prev = base; recs = []; recs.reserveCapacity(Int(maxSec) * 62)
+        camStart = (st.dist, st.center)
+        quickOn = false
+        if mode == 0 && quick {                                              // その場で：今すぐ書き出しを始める
+            guard openWriter(first.1.device) else { return }
+            quickOn = true; frames = 0; eTrim = trim
+            wq.async { self.eT = 0; self.eHold = nil; self.eHeld = 0; self.eRun = 0; self.eLead = true; self.eCut = 0 }
+        }
+        t0 = st.lastTickT > 0 ? st.lastTickT : CACurrentMediaTime(); shownSec = 0; message = ""; recording = true; writing = quickOn
+        memNote("録り始め")
+        if PerfTest.on { print("録画の確かめ：記録する値 \(slots.count) 個（比べられない値 \(slots.filter { !$0.p.eq }.count) 個：\(slots.filter { !$0.p.eq }.map { $0.p.name }.joined(separator: " "))）") }
+    }
+
+    /// 記録の 1 コマ（時計が動かして窓を描いたあと）：変わった値とマウスだけ
+    private var recCost = 0.0, recCh = 0
+    func record(_ st: OrigamiState, _ views: [MTKView]) {
+        guard recording else { return }
+        let c0 = CACurrentMediaTime()
+        var ch: [(Int, Any)] = [], mv = false
+        for i in slots.indices {
+            let s = slots[i], v = s.p.get(s.o)
+            if !s.p.same(prev[i], v) {
+                ch.append((i, v)); prev[i] = v
+                if s.p.eq && !Self.stillNames.contains(s.p.name) { mv = true }
+            }
+        }
+        var m: RecMouse? = nil
+        #if os(macOS)
+        if mode == 1 { m = mouseNow(st) }
+        #endif
+        let t = max(recs.last.map { $0.t + 1e-4 } ?? 0, (st.lastTickT > 0 ? st.lastTickT : c0) - t0)   // 時計が動かした時刻（このコマが画面に出る時刻）で：間を混ぜる割合がそろう
+        if quickOn {                                                         // その場で：今のコマを描いて足す（記録は時刻と動きだけ）
+            let dt = t - (recs.last?.t ?? (t - 1.0 / Double(Self.fps)))
+            recs.append(RecFrame(t: t, ch: [], move: mv, mouse: nil))
+            captureQuick(st, views, dt: dt, move: mv)
+        } else {
+            recs.append(RecFrame(t: t, ch: ch, move: mv, mouse: m))
+        }
+        if Int(t) != shownSec { shownSec = Int(t) }
+        recCost += CACurrentMediaTime() - c0; recCh += ch.count
+        if PerfTest.on && recs.count % 60 == 0 {
+            var cnt: [String: Int] = [:]
+            for f in recs.suffix(60) { for (i, _) in f.ch where slots[i].p.eq { cnt[slots[i].p.name, default: 0] += 1 } }
+            print(String(format: "録画の確かめ：記録 %d コマ・1 コマ %.3f ミリ秒・変わった値 1 コマ %.1f 個・動き %@・よく変わる %@", recs.count, recCost / 60 * 1000, Double(recCh) / 60,
+                         recs.suffix(60).contains { $0.move } ? "あり" : "なし", cnt.filter { $0.value >= 50 }.keys.sorted().joined(separator: " ")))
+            recCost = 0; recCh = 0
+        }
+        if t >= maxSec { stop(save: true, note: String(format: "最長の %.0f 秒になったので止めました。", maxSec)) }
+    }
+
+    /// 確かめ：このアプリの使っているメモリ（MB）
+    static func memMB() -> Double {
+        var info = task_vm_info_data_t(), cnt = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(cnt)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &cnt) } }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+    func memNote(_ s: String) { if PerfTest.on { print(String(format: "録画の確かめ：メモリ %@ %.0f MB・描く道具 %d", s, Self.memMB(), OrigamiRenderer.alive)) } }
+
+    /// 録画も書き出しもしていない時に f（確かめで、書き終わるまで終わらないように）
+    static func whenIdle(_ f: @escaping () -> Void) {
+        if shared.recording || shared.rendering || shared.writing { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { whenIdle(f) } } else { f() }
+    }
+
+    /// 止める：save ＝ 描き直して動画に・false ＝ やめる（記録も書き出し途中の動画も捨てる）
+    func stop(save: Bool, note: String = "") {
+        if rendering { if !save { cancelRender() }; return }
+        guard recording, let st else { return }
+        recording = false
+        if quickOn { stopQuick(save: save, note: note); return }
+        guard save, recs.count >= 2 else { recs = []; message = save ? "短すぎて録れませんでした" : "録画をやめました（動画は作っていません）"; return }
+        beginRender(st, note)
+    }
+
+    // ---- 描き直し ----
+    private var note = ""
+    private func beginRender(_ st: OrigamiState, _ note: String) {
+        self.note = note
+        endSnap = slots.map { $0.p.get($0.o) }
+        // 動画の 1 コマ（1/60 秒ごと）に、その時刻までの最後の記録のコマを当てる
+        let n = Int(recSeconds * Double(Self.fps)) + 1
+        var p: [(j: Int, u: Double)] = [], mo: [Bool] = [], j = 0, last = -1
+        for f in 0..<n {
+            let tt = Double(f) / Double(Self.fps)
+            while j + 1 < recs.count && recs[j + 1].t <= tt + 1e-6 { j += 1 }
+            var u = 0.0                                                      // 記録は描けた回数だけ（重いと 1 秒 40 回など）。間の時刻は次のコマへの割合で混ぜる
+            if j + 1 < recs.count { let gap = recs[j + 1].t - recs[j].t; if gap > 1e-6 && gap < 0.12 { u = max(0, min(1, (tt - recs[j].t) / gap)) } }
+            p.append((j, u)); mo.append(last >= 0 && j > last && recs[(last + 1)...j].contains { $0.move }); last = j
+        }
+        cutSec = 0
+        if mode == 0 && trim > 0, let a = mo.firstIndex(of: true), let b = mo.lastIndex(of: true) {
+            var keep = [Bool](repeating: true, count: n)
+            let lead = max(0, a - 24), tail = min(n - 1, b + 36)             // 動き出す 0.4 秒前から・止まって 0.6 秒あとまで
+            for f in 0..<lead { keep[f] = false }
+            if tail + 1 < n { for f in (tail + 1)..<n { keep[f] = false } }
+            if trim == 2 {                                                   // 途中の 2 秒より長い止まりは、はじめの 0.3 秒と終わりの 0.3 秒だけ残す
+                var f = a
+                while f <= b {
+                    if mo[f] { f += 1; continue }
+                    var g = f; while g + 1 <= b && !mo[g + 1] { g += 1 }
+                    if g - f + 1 > 120 { for h in (f + 18)...(g - 18) { keep[h] = false } }
+                    f = g + 1
+                }
+            }
+            cutSec = Double(keep.filter { !$0 }.count) / Double(Self.fps)
+            p = zip(p, keep).filter { $0.1 }.map { $0.0 }
+        }
+        plan = p
+        // 録り始めの状態へ
+        work = base; applied = 0
+        for f in 0...0 { for (i, v) in recs[f].ch { work[i] = v } }
+        applyWork()
+        guard let dev = MTLCreateSystemDefaultDevice() else { message = "描き直しを始められませんでした"; return }
+        #if os(macOS)
+        if mode == 1 { startHost(st, dev); guard hostView != nil else { return } }
+        #endif
+        if mode == 0 {
+            offPanes = defs.compactMap { d in
+                guard let r = OrigamiRenderer(n: d.n, state: st, device: dev) else { return nil }
+                r.role = d.role; return RecOffPane(r: r, rect: d.rect)
+            }
+        }
+        guard openWriter(dev) else { closeHost(); offPanes = []; restoreEnd(); return }
+        planAt = 0; pending = false; warm = mode == 1 ? 3 : 1; frames = 0; pct = 0
+        renderT0 = CACurrentMediaTime(); rendering = true; writing = true
+        memNote("描き直し始め")
+        message = note + "書き出し中…"
+        if PerfTest.on { print(String(format: "録画の確かめ：記録 %d コマ（%.2f 秒）→ 動画 %d コマ・切った %.1f 秒", recs.count, recSeconds, plan.count, cutSec)) }
+    }
+    /// 記録の work をそのまま状態へ（同じ値は書かない）
+    private func applyWork() { for i in slots.indices { slots[i].p.set(slots[i].o, work[i]) }; st?.live.objectWillChange.send() }
+    private func advance(to pu: (j: Int, u: Double)) {
+        let j = pu.j
+        if j > applied { for f in (applied + 1)...j { for (i, v) in recs[f].ch { work[i] = v } }; applied = j }
+        for i in slots.indices { slots[i].p.set(slots[i].o, work[i]) }
+        if pu.u > 0.001 && j + 1 < recs.count {                              // 次の記録のコマへ少し混ぜる（数・角度・行列・玉の場所）
+            for (i, v) in recs[j + 1].ch { if let m = slots[i].p.mix(work[i], v, pu.u) { slots[i].p.set(slots[i].o, m) } }
+        }
+        st?.live.objectWillChange.send()
+    }
+    private func restoreEnd() { for i in slots.indices { slots[i].p.set(slots[i].o, endSnap[i]) }; st?.live.objectWillChange.send() }
+
+    /// 書き出しの 1 歩（時計の 1 回ごと。時間は進めない）：前の歩で当てはめた状態を描いて足し、次のコマを当てはめる（UI が書きかわるのを 1 回待つ）
+    func renderStep(_ st: OrigamiState) {
+        guard rendering else { return }
+        if warm > 0 { warm -= 1; if warm == 0, !plan.isEmpty { advance(to: plan[0]); pending = true; shownSec = Int(recs[plan[0].j].t) }; return }
+        if pending {
+            advance(to: plan[planAt])                                        // 表の窓を描くと、描く時に計算する値が表の窓の分に書きかわる（6 コマごとにガクッ）ので、描く直前にもう一度当てはめる
+            let j = plan[planAt].j
+            let now = t0 + recs[j].t, dt = 1.0 / Double(Self.fps)
+            #if os(macOS)
+            if mode == 1 { captureHost(st, now: now, dt: dt, mouse: recs[j].mouse) } else { captureOff(st, now: now, dt: dt) }
+            #else
+            captureOff(st, now: now, dt: dt)
+            #endif
+            planAt += 1; pending = false
+            let p = plan.isEmpty ? 100 : planAt * 100 / plan.count
+            if p != pct { pct = p }
+            if PerfTest.on && planAt % 60 == 0 { print(String(format: "録画の確かめ：書き出し %d / %d コマ（%.1f 秒）", planAt, plan.count, CACurrentMediaTime() - renderT0)) }
+        }
+        if planAt >= plan.count { finishRender(); return }
+        advance(to: plan[planAt]); pending = true
+        let sec = Int(recs[plan[planAt].j].t)                                 // 裏の窓のバーは、録っていた時の秒を出す
+        if sec != shownSec { shownSec = sec }
+    }
+
+    private func finishRender() {
+        rendering = false
+        memNote("描き直し終わり")
+        restoreEnd(); closeHost(); offPanes = []
+        if PerfTest.on { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.memNote("捨てて 1 秒あと") } }
+        guard let wr = writer else { writing = false; return }
+        let u = url, n = frames, vi = vIn, note = note + (cutSec > 0.05 ? String(format: "動きのない所を %.1f 秒 切りました。", cutSec) : "")
+        writer = nil; vIn = nil; adaptor = nil; queue = nil; recs = []     // 板の置き場（cache）は捨てない：書き出し中の板があとで返ってくる（先に捨てると落ちる）
+        let sm = sem
+        DispatchQueue.global(qos: .userInitiated).async {                   // まだ GPU で描いているコマが書き終わるのを待ってから閉じる（書く糸の外で待つ）
+            for _ in 0..<3 { sm.wait() }; for _ in 0..<3 { sm.signal() }
+            self.wq.async { vi?.markAsFinished(); self.finishWriter(wr, u, Double(n) / Double(Self.fps), note) }
+        }
+    }
+    private func cancelRender() {
+        rendering = false
+        restoreEnd(); closeHost(); offPanes = []; recs = []
+        let wr = writer, u = url, sm = sem
+        writer = nil; vIn = nil; adaptor = nil; queue = nil
+        message = "書き出しをやめました（動画は作っていません）"
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<3 { sm.wait() }; for _ in 0..<3 { sm.signal() }
+            self.wq.async { wr?.cancelWriting(); if let u { try? FileManager.default.removeItem(at: u) }; DispatchQueue.main.async { self.writing = false } }
+        }
+    }
+    private func finishWriter(_ wr: AVAssetWriter, _ u: URL?, _ sec: Double, _ note: String) {
+        wr.finishWriting { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.writing = false
+                if wr.status == .completed, let u {
+                    self.message = note + String(format: "保存しました（%.1f 秒・%d×%d）：ムービー／次元おりがみ", sec, self.outW, self.outH)
+                    #if os(macOS)
+                    if !PerfTest.on { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+                    #endif
+                } else { self.message = "書き出しに失敗しました：\(wr.error?.localizedDescription ?? "")" }
+                if PerfTest.on { print("録画の確かめ：" + self.message + "（" + (u?.path ?? "") + "）") }
+            }
+        }
+    }
+
+    // ---- その場で（形だけ）：録りながら描いて足す。止まっている間は足さずに最後の 1 枚だけ持ち、動き出したら残す長さだけ置く（＝録りながら止まりを切る） ----
+    private var quickOn = false, eTrim = 0
+    private var eT = 0.0, eHold: CVPixelBuffer? = nil, eHeld = 0.0, eRun = 0.0, eLead = true, eCut = 0.0   // 書く糸だけで使う
+    private func captureQuick(_ st: OrigamiState, _ views: [MTKView], dt: Double, move: Bool) {
+        guard let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool, let cache, let q = queue else { return }
+        var pbo: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbo) == kCVReturnSuccess, let pb = pbo else { return }
+        var cvt: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, outW, outH, 0, &cvt)
+        guard let cvt, let dst = CVMetalTextureGetTexture(cvt), let cb = q.makeCommandBuffer() else { return }
+        sem.wait()
+        let clr = MTLRenderPassDescriptor(); clr.colorAttachments[0].texture = dst; clr.colorAttachments[0].loadAction = .clear
+        clr.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); clr.colorAttachments[0].storeAction = .store
+        cb.makeRenderCommandEncoder(descriptor: clr)?.endEncoding()
+        let now = CACurrentMediaTime()
+        for (_, r, rect) in panes(st, views) {
+            #if os(macOS)
+            let y0 = (union.maxY - rect.maxY) * k
+            #else
+            let y0 = (rect.minY - union.minY) * k
+            #endif
+            let x0 = (rect.minX - union.minX) * k
+            let w = max(1, Int((rect.width * k).rounded())), h = max(1, Int((rect.height * k).rounded()))
+            let id = ObjectIdentifier(r)
+            var t = quickTex[id]
+            if t == nil || t!.width != w || t!.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+                t = r.device.makeTexture(descriptor: d); quickTex[id] = t
+            }
+            guard let tex = t else { continue }
+            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
+            let keep = r.pxPerPt, kw = r.paneW, kh = r.paneH; r.pxPerPt = k     // 線の太さなどを、画面と同じ見え方に（描いたら画面の値にもどす）
+            r.encode(cb, rpd, w, h, now: now, dt: 0)
+            r.pxPerPt = keep; r.paneW = kw; r.paneH = kh
+            let sx = max(0, Int(x0.rounded())), sy = max(0, Int(y0.rounded()))
+            let cw = min(w, outW - sx), ch = min(h, outH - sy)
+            guard cw > 0, ch > 0, let bl = cb.makeBlitCommandEncoder() else { continue }
+            bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: cw, height: ch, depth: 1),
+                    to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: sx, y: sy, z: 0))
+            bl.endEncoding()
+        }
+        frames += 1
+        let sm = sem
+        cb.addCompletedHandler { [wq] _ in
+            wq.async { _ = cvt; self.feed(ad, vi, pb, dt, move); sm.signal() }
+        }
+        cb.commit()
+    }
+    private var quickTex: [ObjectIdentifier: MTLTexture] = [:]
+    /// 書く糸：1 コマを eT に置いて、dur だけ進める
+    private func put(_ ad: AVAssetWriterInputPixelBufferAdaptor, _ vi: AVAssetWriterInput, _ pb: CVPixelBuffer, _ dur: Double) {
+        guard dur > 1e-4 else { return }
+        var waited = 0
+        while !vi.isReadyForMoreMediaData && waited < 500 { usleep(2000); waited += 1 }
+        if vi.isReadyForMoreMediaData { _ = ad.append(pb, withPresentationTime: CMTime(seconds: eT, preferredTimescale: 60000)) }
+        eT += dur
+    }
+    /// 書く糸：動きのない所の切り方（前：動き出す 0.4 秒前から・途中：2 秒より長い止まりは前後 0.3 秒ずつ・後：止まって 0.6 秒まで）
+    private func feed(_ ad: AVAssetWriterInputPixelBufferAdaptor, _ vi: AVAssetWriterInput, _ pb: CVPixelBuffer, _ dt0: Double, _ mv: Bool) {
+        let dt = max(1.0 / 240, min(0.25, dt0))
+        if eTrim == 0 { put(ad, vi, pb, dt); return }
+        if eLead {
+            if !mv { eHold = pb; eHeld += dt; return }
+            if let h = eHold { let pre = min(eHeld, 0.4); put(ad, vi, h, pre); eCut += eHeld - pre }
+            eHold = nil; eHeld = 0; eLead = false; eRun = 0; put(ad, vi, pb, dt); return
+        }
+        if !mv {
+            eRun += dt
+            if eRun <= 0.3 { put(ad, vi, pb, dt) } else { eHold = pb; eHeld += dt }
+            return
+        }
+        if let h = eHold { let keep = (eTrim == 2 && eRun > 2.0) ? min(eHeld, 0.3) : eHeld; put(ad, vi, h, keep); eCut += eHeld - keep }
+        eHold = nil; eHeld = 0; eRun = 0; put(ad, vi, pb, dt)
+    }
+    private func stopQuick(save: Bool, note: String) {
+        quickOn = false; recs = []; quickTex = [:]
+        guard let wr = writer, let ad = adaptor, let vi = vIn else { writing = false; return }
+        let u = url, sm = sem
+        writer = nil; vIn = nil; adaptor = nil; queue = nil
+        if !save { message = "録画をやめました（動画は作っていません）" }
+        else { message = note + "書き出し中…" }
+        DispatchQueue.global(qos: .userInitiated).async {                   // GPU で描いているコマが書き終わるのを待ってから
+            for _ in 0..<3 { sm.wait() }; for _ in 0..<3 { sm.signal() }
+            self.wq.async {
+                guard save, self.eT + self.eHeld > 0 else {
+                    wr.cancelWriting(); if let u { try? FileManager.default.removeItem(at: u) }
+                    DispatchQueue.main.async { self.writing = false; if save { self.message = "コマが 1 枚も録れませんでした" } }; return
+                }
+                if let h = self.eHold {                                       // 終わりの止まり
+                    let keep = self.eTrim == 0 ? self.eHeld : self.eLead ? min(self.eHeld, 1.0) : min(self.eHeld, 0.3)
+                    self.put(ad, vi, h, keep); self.eCut += self.eHeld - keep; self.eHold = nil
+                }
+                let sec = self.eT, cut = self.eCut
+                vi.markAsFinished(); wr.endSession(atSourceTime: CMTime(seconds: sec, preferredTimescale: 60000))
+                self.finishWriter(wr, u, sec, note + (cut > 0.05 ? String(format: "動きのない所を %.1f 秒 切りました。", cut) : ""))
+            }
+        }
+    }
+
+    /// 動画の書き出しを始める（outW・outH を決めてから）
+    private func openWriter(_ dev: MTLDevice) -> Bool {
+        #if os(macOS)
+        var dir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("次元おりがみ", isDirectory: true)
+        #else
+        var dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("録画", isDirectory: true)
+        #endif
+        if let d = ProcessInfo.processInfo.environment["ORIGAMI_RECDIR"] { dir = URL(fileURLWithPath: d, isDirectory: true) }   // 確かめ：書き出す所
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd_HH.mm.ss"
+        let u = dir.appendingPathComponent("次元おりがみ_\(df.string(from: Date())).mov")
+        guard let wr = try? AVAssetWriter(outputURL: u, fileType: .mov) else { message = "動画を作り始められませんでした"; return false }
+        let br = min(120_000_000, max(12_000_000, Int(Double(outW * outH * Self.fps) * 0.12)))
+        let vs: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: outW, AVVideoHeightKey: outH,
+                                 AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: br, AVVideoExpectedSourceFrameRateKey: Self.fps, AVVideoMaxKeyFrameIntervalKey: Self.fps * 2],
+                                 AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]]
+        let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs); vi.expectsMediaDataInRealTime = false
+        let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: outW, kCVPixelBufferHeightKey as String: outH,
+            kCVPixelBufferMetalCompatibilityKey as String: true, kCVPixelBufferIOSurfacePropertiesKey as String: [:]])
+        guard wr.canAdd(vi) else { message = "動画を作り始められませんでした"; return false }
+        wr.add(vi)
+        guard wr.startWriting() else { message = "動画を作り始められませんでした：\(wr.error?.localizedDescription ?? "")"; return false }
+        wr.startSession(atSourceTime: .zero)
+        if cache == nil { var c: CVMetalTextureCache?; CVMetalTextureCacheCreate(nil, nil, dev, nil, &c); cache = c }   // 1 つを使い回す
+        writer = wr; vIn = vi; adaptor = ad; url = u; queue = dev.makeCommandQueue()
+        return true
+    }
+
+    /// 絵の窓を、自分のカメラで描く（表の窓のカメラは、描いたらもとにもどす。縦横の比がちがうので別々に寄せる）
+    static func encodeOwnCam(_ r: OrigamiRenderer, _ dist: inout Double?, _ center: inout SIMD2<Double>?, start: (Double, SIMD2<Double>),
+                             _ cb: MTLCommandBuffer, _ rpd: MTLRenderPassDescriptor, _ w: Int, _ h: Int, now: Double, dt: Double, k: Double) {
+        let s = r.st, i = r.vix
+        let ld = s.dist[i], lc = s.center[i], lw = s.paneWpt[i], lh = s.paneHpt[i]
+        if dist == nil { dist = start.0; center = start.1 }
+        s.dist[i] = dist!; s.center[i] = center!
+        let kp = r.pxPerPt; r.pxPerPt = k
+        r.encode(cb, rpd, w, h, now: now, dt: dt)
+        r.pxPerPt = kp
+        dist = s.dist[i]; center = s.center[i]
+        s.dist[i] = ld; s.center[i] = lc; s.paneWpt[i] = lw; s.paneHpt[i] = lh
+    }
+    private func camStart(_ i: Int) -> (Double, SIMD2<Double>) { (i < camStart.d.count ? camStart.d[i] : 9, i < camStart.c.count ? camStart.c[i] : .zero) }
+
+    /// 形だけの 1 コマ：絵の窓を高い解像度で描き直して、窓の並びのまま 1 枚にして足す。
+    ///   GPU は 1 つの命令の束で（下地を黒に → 窓ごとに描いて動画の板へ写す）。終わるのは待たずに、動画に足すのは裏の糸で順に（同時に 3 コマまで）
+    private func captureOff(_ st: OrigamiState, now: Double, dt: Double) {
+        guard let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool, let cache, let q = queue else { return }
+        var pbo: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbo) == kCVReturnSuccess, let pb = pbo else { return }
+        var cvt: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, outW, outH, 0, &cvt)
+        guard let cvt, let dst = CVMetalTextureGetTexture(cvt), let cb = q.makeCommandBuffer() else { return }
+        sem.wait()                                                           // 先に出したコマが 3 つたまっていたら、1 つ終わるまで待つ
+        let clr = MTLRenderPassDescriptor(); clr.colorAttachments[0].texture = dst; clr.colorAttachments[0].loadAction = .clear
+        clr.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); clr.colorAttachments[0].storeAction = .store
+        cb.makeRenderCommandEncoder(descriptor: clr)?.endEncoding()
+        for p in offPanes {
+            let rect = p.rect
+            // 窓の座標 → 動画の画素（Mac は下が原点）
+            #if os(macOS)
+            let y0 = (union.maxY - rect.maxY) * k
+            #else
+            let y0 = (rect.minY - union.minY) * k
+            #endif
+            let x0 = (rect.minX - union.minX) * k
+            let w = max(1, Int((rect.width * k).rounded())), h = max(1, Int((rect.height * k).rounded()))
+            if p.tex == nil || p.tex!.width != w || p.tex!.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+                p.tex = p.r.device.makeTexture(descriptor: d)
+            }
+            guard let tex = p.tex else { continue }
+            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
+            Self.encodeOwnCam(p.r, &p.dist, &p.center, start: camStart(p.r.vix), cb, rpd, w, h, now: now, dt: dt, k: k)
+            let sx = max(0, Int(x0.rounded())), sy = max(0, Int(y0.rounded()))
+            let cw = min(w, outW - sx), ch = min(h, outH - sy)
+            guard cw > 0, ch > 0, let bl = cb.makeBlitCommandEncoder() else { continue }
+            bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: cw, height: ch, depth: 1),
+                    to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: sx, y: sy, z: 0))
+            bl.endEncoding()
+        }
+        let idx = frames; frames += 1
+        let fps = Self.fps, sm = sem
+        cb.addCompletedHandler { [wq] _ in
+            wq.async {
+                _ = cvt                                                      // 書き終わるまで板を持っておく
+                var waited = 0
+                while !vi.isReadyForMoreMediaData && waited < 500 { usleep(2000); waited += 1 }   // 書く側が追いつくのを待つ
+                if vi.isReadyForMoreMediaData { _ = ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(idx), timescale: CMTimeScale(fps))) }
+                sm.signal()
+            }
+        }
+        cb.commit()
+    }
+}
+
+// ---- UI ごと（全画面）：見えない全画面の大きさの窓に、同じ状態の画面を置いて、UI ごと 1 コマずつ写す ----
+#if os(macOS)
+import SwiftUI
+
+/// 録画の裏の窓の、絵の窓のかわり：描いた絵を貼る板（UI を丸ごと写す時に、重なり順のまま写る）。カメラ（寄り・真ん中）は表の窓と別に持つ
+final class RecPaneView: NSView {
+    let n: Int, role: Int
+    let r: OrigamiRenderer?
+    var dist: Double? = nil, center: SIMD2<Double>? = nil
+    var tex: MTLTexture? = nil
+    init(n: Int, role: Int, st: OrigamiState) {
+        self.n = n; self.role = role
+        r = MTLCreateSystemDefaultDevice().flatMap { OrigamiRenderer(n: n, state: st, device: $0) }
+        r?.role = role
+        super.init(frame: .zero)
+        wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; layer?.contentsGravity = .resize
+        OrigamiRecorder.shared.hostPanes.append(OrigamiRecorder.WeakPane(v: self))
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
+extension OrigamiRecorder {
+    struct WeakPane { weak var v: RecPaneView? }
+
+    /// 今のマウス：表の窓の中の割合と、どの絵の窓の上か
+    func mouseNow(_ st: OrigamiState) -> RecMouse? {
+        guard let lw = liveWin, let lv = lw.contentView, lv.bounds.width > 1, lv.bounds.height > 1 else { return nil }
+        let m = lw.mouseLocationOutsideOfEventStream
+        guard lv.frame.contains(m) else { return nil }
+        var rm = RecMouse(p: CGPoint(x: m.x / lv.bounds.width, y: m.y / lv.bounds.height), pane: -1, q: .zero, down: NSEvent.pressedMouseButtons & 1 != 0)
+        for v in st.driver.liveViews {
+            guard let r = v.delegate as? OrigamiRenderer, r.st === st, v.window === lw else { continue }
+            let rc = v.convert(v.bounds, to: nil)
+            if rc.contains(m), rc.width > 1, rc.height > 1 { rm.pane = r.n * 10 + r.role; rm.q = CGPoint(x: (m.x - rc.minX) / rc.width, y: (m.y - rc.minY) / rc.height); break }
+        }
+        return rm
+    }
+
+    /// UI ごと：見えない全画面の窓を作る（大きさは表の窓のある画面）
+    func startHost(_ st: OrigamiState, _ dev: MTLDevice) {
+        guard let scr = liveWin?.screen ?? NSScreen.main else { message = "画面が見つかりませんでした"; return }
+        var size = scr.frame.size
+        if wide { size.height = (size.width * 9 / 16).rounded() }
+        k = Double(scr.backingScaleFactor)
+        outW = Int(Double(size.width) * k) / 2 * 2; outH = Int(Double(size.height) * k) / 2 * 2
+        hostPanes = []
+        let win = NSWindow(contentRect: NSRect(x: -40000, y: -40000, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false; win.alphaValue = 0; win.ignoresMouseEvents = true; win.hasShadow = false
+        win.collectionBehavior = [.transient, .ignoresCycle, .stationary]; win.isExcludedFromWindowsMenu = true
+        let hv = NSHostingView(rootView: OrigamiView(state: st, recHost: true).frame(width: size.width, height: size.height))
+        hv.frame = NSRect(origin: .zero, size: size); hv.wantsLayer = true
+        win.contentView = hv
+        win.setFrameOrigin(NSPoint(x: -40000, y: -40000))
+        win.orderFrontRegardless()
+        hv.layoutSubtreeIfNeeded()
+        hostWin = win; hostView = hv; hostSize = size; clicks = []; wasDown = false
+    }
+    func closeHost() {
+        guard let w = hostWin else { return }
+        w.orderOut(nil); w.contentView = nil
+        hostWin = nil; hostView = nil; hostPanes = []
+    }
+
+    /// UI ごとの 1 コマ：絵の窓を描いて板に貼り、画面を丸ごと写して、作り物のカーソルを描いて足す
+    func captureHost(_ st: OrigamiState, now: Double, dt: Double, mouse: RecMouse?) {
+        guard let hv = hostView, let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool else { return }
+        hv.layoutSubtreeIfNeeded()
+        hostPanes.removeAll { $0.v == nil }
+        var sent: [(RecPaneView, MTLTexture, MTLCommandBuffer, Int, Int)] = []   // まとめて GPU に出してから、まとめて待つ
+        for wp in hostPanes {
+            guard let p = wp.v, let r = p.r, p.window != nil, !p.isHiddenOrHasHiddenAncestor, p.bounds.width > 2, p.bounds.height > 2 else { continue }
+            let w = Int((p.bounds.width * k).rounded()), h = Int((p.bounds.height * k).rounded())
+            if p.tex == nil || p.tex!.width != w || p.tex!.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
+                p.tex = r.device.makeTexture(descriptor: d)
+            }
+            guard let tex = p.tex, let cb = r.queue.makeCommandBuffer() else { continue }
+            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
+            Self.encodeOwnCam(r, &p.dist, &p.center, start: camStart(r.vix), cb, rpd, w, h, now: now, dt: dt, k: k)
+            cb.commit(); sent.append((p, tex, cb, w, h))
+        }
+        for (p, tex, cb, w, h) in sent {
+            cb.waitUntilCompleted()
+            let bpr = w * 4
+            var data = Data(count: bpr * h)
+            data.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: bpr, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
+            guard let prov = CGDataProvider(data: data as CFData),
+                  let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                    provider: prov, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { continue }
+            CATransaction.begin(); CATransaction.setDisableActions(true); p.layer?.contents = img; CATransaction.commit()
+        }
+        hv.displayIfNeeded()
+        var pbo: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbo) == kCVReturnSuccess, let pb = pbo else { return }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let base = CVPixelBufferGetBaseAddress(pb),
+           let ctx = CGContext(data: base, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+            ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
+            if hostFlip { ctx.translateBy(x: 0, y: hostSize.height); ctx.scaleBy(x: 1, y: -1) }
+            hv.layer?.render(in: ctx)
+            if hostFlip { ctx.scaleBy(x: 1, y: -1); ctx.translateBy(x: 0, y: -hostSize.height) }
+            drawCursor(ctx, mouse, t: Double(frames) / Double(Self.fps))
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        var waited = 0
+        while !vi.isReadyForMoreMediaData && waited < 500 { usleep(2000); waited += 1 }
+        if vi.isReadyForMoreMediaData, ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(Self.fps))) { frames += 1 }
+        if PerfTest.on && frames == 60, let d = ProcessInfo.processInfo.environment["ORIGAMI_RECDIR"] {   // 確かめ：1 コマを PNG に
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            if let base = CVPixelBufferGetBaseAddress(pb), let c2 = CGContext(data: base, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), let im = c2.makeImage(),
+               let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: d + "/ui_frame.png") as CFURL, "public.png" as CFString, 1, nil) { CGImageDestinationAddImage(dst, im, nil); CGImageDestinationFinalize(dst) }
+            CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+        }
+    }
+
+    /// 作り物のマウスカーソル：記録した場所を、裏の窓の同じ所へ（絵の窓の上なら、その絵の窓の中の割合で）。押した時は波紋
+    private func drawCursor(_ ctx: CGContext, _ m: RecMouse?, t: Double) {
+        guard let m else { wasDown = false; return }
+        var p = CGPoint(x: m.p.x * hostSize.width, y: m.p.y * hostSize.height)
+        if m.pane >= 0, let hp = hostPanes.compactMap({ $0.v }).first(where: { $0.n * 10 + $0.role == m.pane && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }) {
+            let hr = hp.convert(hp.bounds, to: nil)
+            p = CGPoint(x: hr.minX + m.q.x * hr.width, y: hr.minY + m.q.y * hr.height)
+        }
+        if m.down && !wasDown { clicks.append((t, p)) }
+        wasDown = m.down
+        clicks.removeAll { t - $0.t > 0.5 }
+        for c in clicks {                                                   // 押した所の波紋
+            let u = CGFloat((t - c.t) / 0.5), rr = 6 + 22 * u
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9 * (1 - u))); ctx.setLineWidth(2.2)
+            ctx.strokeEllipse(in: CGRect(x: c.p.x - rr, y: c.p.y - rr, width: 2 * rr, height: 2 * rr))
+        }
+        if m.down { ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22)); ctx.fillEllipse(in: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22)) }
+        // 矢印（先が p。上が +y）
+        let pts: [CGPoint] = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: -17), CGPoint(x: 4.2, y: -13.2), CGPoint(x: 7.2, y: -20), CGPoint(x: 10, y: -18.8), CGPoint(x: 7.1, y: -12.1), CGPoint(x: 12.2, y: -12.1)]
+        let path = CGMutablePath(); path.addLines(between: pts.map { CGPoint(x: p.x + $0.x, y: p.y + $0.y) }); path.closeSubpath()
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: 3, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.5))
+        ctx.addPath(path); ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); ctx.fillPath()
+        ctx.restoreGState()
+        ctx.addPath(path); ctx.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); ctx.setLineWidth(1.1); ctx.setLineJoin(.round); ctx.strokePath()
+    }
+}
+#endif

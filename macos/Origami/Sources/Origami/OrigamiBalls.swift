@@ -11,6 +11,13 @@ final class BallSim {
     let dim: Int
     var p: [SIMD4<Double>] = [], v: [SIMD4<Double>] = [], hue: [Double] = [], rad: [Double] = []   // rad：玉ごとの半径
     var r = 0.18, H = OrigamiState.half, rest = 0.35
+    // はね返り（ビリヤード、2026-12-06）：はね返りは 1（へらない）・空気の抵抗なし。壁（胞）に当たった点を hits に残す
+    var billiard = false
+    var hits: [BallHit] = [], roll: [Double] = [], time = 0.0
+    var pole: [SIMD4<Double>] = []                                    // 球層レインボーの極：進む向きへ なめらかに回る（はね返ると柄が変わる）
+    static let hitMax = 1500
+    var bumps: [BallBump] = [], bumpCount = 0                         // 玉どうしがぶつかった所（はね返り）と回数
+    static let bumpMax = 400
     var gvec = SIMD4<Double>(0, 0, 0, -6)                             // 重力（箱の向き。3 次元の時は x・y・z だけ）
     var g: Double { get { simd_length(gvec) } set { let l = simd_length(gvec); gvec = l > 1e-9 ? gvec * (newValue / l) : SIMD4(0, 0, 0, -newValue) } }
     /// 上（重力の逆）：口のある向き。重力が 0 の時は最後の軸の ＋
@@ -21,7 +28,7 @@ final class BallSim {
         return (best, gvec[best] < 0 ? 1 : -1)
     }
     init(dim: Int) { self.dim = dim }
-    func clear() { p = []; v = []; hue = []; rad = [] }
+    func clear() { p = []; v = []; hue = []; rad = []; hits = []; roll = []; pole = []; bumps = []; bumpCount = 0 }
     /// 口（+ の端）で、玉が入るすきまを探す（何か所か試して、ほかの玉と重ならない所。無ければ nil）
     func findSpawn(_ seed: Int) -> SIMD4<Double>? {
         for t in 0..<40 {
@@ -44,16 +51,35 @@ final class BallSim {
     }
     /// 1 コマ分すすめる（小ステップに分けて）
     func step(_ dt0: Double) {
-        let nSub = 6, dt = min(0.05, dt0) / Double(nSub)
+        let nSub = billiard ? 10 : 6, dt = min(0.05, dt0) / Double(nSub)
+        let rs = billiard ? 1.0 : rest
+        if roll.count != p.count { roll = Array(repeating: 0, count: p.count) }
+        if pole.count != p.count { pole = v.map { simd_length($0) > 1e-9 ? simd_normalize($0) : SIMD4(0, 0, 0, 1) } }
         for _ in 0..<nSub {
+            time += dt
             for i in p.indices {
                 v[i] += gvec * dt
-                v[i] *= exp(-0.25 * dt)
+                if !billiard { v[i] *= exp(-0.25 * dt) }
                 p[i] += v[i] * dt
+                roll[i] += simd_length(v[i]) * dt / max(rad[i], 1e-6)       // 転がって見えるように、進んだ分だけ回す
+                if simd_length(v[i]) > 1e-6 {
+                    // 極は向きでなく軸：+v と −v は同じ帯の軸なので、近いほうへ寄せる（壁打ちで向きが反対になるたびに、極が途中の x などを通って柄がくずれないように）
+                    var tg = simd_normalize(v[i]); if simd_dot(tg, pole[i]) < 0 { tg = -tg }
+                    pole[i] = simd_normalize(pole[i] + (tg - pole[i]) * min(1, 5 * dt) + SIMD4(0, 0, 0, 1e-9)) }
                 let lim = H - rad[i]
                 for a in 0..<dim {
-                    if p[i][a] < -lim { p[i][a] = -lim; if v[i][a] < 0 { v[i][a] = -v[i][a] * rest } }
-                    if p[i][a] > lim { p[i][a] = lim; if v[i][a] > 0 { v[i][a] = -v[i][a] * rest } }
+                    for sg in [-1.0, 1.0] where p[i][a] * sg > lim {
+                        p[i][a] = sg * lim
+                        if v[i][a] * sg > 0 {
+                            // はね返り：壁に当たった点（玉は胞に 1 点でふれる＝真ん中から壁へまっすぐ下ろした所）。弱い当たり（転がっているだけ）は数えない
+                            if billiard && abs(v[i][a]) > 0.15 {
+                                var c = p[i]; c[a] = sg * H
+                                hits.append(BallHit(p: c, ax: a, sg: sg, ball: i, t: time, cen: p[i]))
+                                if hits.count > Self.hitMax { hits.removeFirst(hits.count - Self.hitMax) }
+                            }
+                            v[i][a] = -v[i][a] * rs
+                        }
+                    }
                 }
             }
             // 玉どうし：重なりを半分ずつ押しもどし、ぶつかる向きの速さを はね返す
@@ -65,7 +91,14 @@ final class BallSim {
                     let l = l2.squareRoot(), nv = d / l, ov = rr - l
                     p[i] -= nv * (ov * 0.5); p[j] += nv * (ov * 0.5)
                     let vn = simd_dot(v[j] - v[i], nv)
-                    if vn < 0 { let jI = -(1 + rest) * vn * 0.5; v[i] -= nv * jI; v[j] += nv * jI }
+                    if vn < 0 {
+                        let jI = -(1 + rs) * vn * 0.5; v[i] -= nv * jI; v[j] += nv * jI
+                        // はね返り：本当にぶつかった所（ふれあう 1 点）を残す。4D では画面で重なって見えても w がずれていればぶつからない
+                        if billiard && vn < -0.15 {
+                            bumps.append(BallBump(p: p[i] + nv * rad[i], a: i, b: j, t: time)); bumpCount += 1
+                            if bumps.count > Self.bumpMax { bumps.removeFirst(bumps.count - Self.bumpMax) }
+                        }
+                    }
                 } }
             }
         }
@@ -93,9 +126,37 @@ final class BallSim {
         // 真ん中：4 次元ならちょうど半径 H／2（角の玉と同じ）、3 次元なら (√3 − 1)·H／2 ≈ 0.37H しか入らない
         p.append(.zero); v.append(.zero); hue.append(0.08); rad.append(centerR)
     }
+    /// はね返り：箱の中の空いている所に玉を 1 つ置いて、でたらめな向きに打ち出す（速さ speed）
+    @discardableResult func launch(_ seed: Int, speed: Double) -> Bool {
+        func rnd(_ k: Int) -> Double { let x = sin(Double(seed * 977 + k * 31) * 12.9898) * 43758.5453; return x - floor(x) }
+        let lim = H - r
+        guard lim > 1e-6 else { return false }
+        var q = SIMD4<Double>(0, 0, 0, 0), found = false
+        for t in 0..<60 {
+            q = .zero
+            for a in 0..<dim { q[a] = (rnd(t * 8 + a) * 2 - 1) * lim * 0.9 }
+            if p.indices.allSatisfy({ simd_length(p[$0] - q) >= (rad[$0] + r) * 1.02 }) { found = true; break }
+        }
+        guard found else { return false }
+        var d = SIMD4<Double>(0, 0, 0, 0)
+        for a in 0..<dim { d[a] = rnd(100 + a) * 2 - 1 }
+        let l = simd_length(d); d = l > 1e-6 ? d / l : SIMD4(1, 0, 0, 0)
+        p.append(q); v.append(d * speed); hue.append((Double(seed) * 0.618034).truncatingRemainder(dividingBy: 1)); rad.append(r); roll.append(0)
+        if pole.count == p.count - 1 { pole.append(d) }
+        return true
+    }
+    /// 決めた所から、決めた速さで打つ（壁打ち）
+    func put(_ q: SIMD4<Double>, _ vel: SIMD4<Double>, hue h: Double) {
+        p.append(q); v.append(vel); hue.append(h); rad.append(r); roll.append(0)
+        if pole.count == p.count - 1 { let l = simd_length(vel); pole.append(l > 1e-9 ? vel / l : SIMD4(0, 0, 0, 1)) }
+    }
     /// 真ん中に入る玉の半径（角の玉が半径 H／2 の時）
     var centerR: Double { (Double(dim).squareRoot() - 1) * H / 2 }
 }
+
+/// はね返った所：壁（胞）の上の点・どの軸の壁か（±）・どの玉か・時刻
+struct BallBump { var p: SIMD4<Double>; var a: Int; var b: Int; var t: Double }   // 玉どうしがぶつかった所
+struct BallHit { var p: SIMD4<Double>; var ax: Int; var sg: Double; var ball: Int; var t: Double; var cen: SIMD4<Double> }   // cen：はね返った時の玉の真ん中（道の線の折れ目）
 
 extension OrigamiState {
     /// 玉を詰める：1 コマ分（どんどん入れる時は間をあけて 1 つずつ）
@@ -123,6 +184,19 @@ extension OrigamiState {
         balls4.gvec = g4 * ballG; balls3.gvec = SIMD4(g3.x, g3.y, g3.z, 0) * ballG
     }
     func ballsTick(_ dt: Double) {
+        // 遊び方を切りかえたら、箱を空に
+        if ballPlay != ballPlayLast { ballPlayLast = ballPlay; ballsClear() }
+        if ballPlay == 1 {                                                  // はね返り（ビリヤード）
+            balls4.billiard = true; balls3.billiard = true
+            if bilGrav && !bilWall { ballsGravity(dt) } else { balls4.gvec = .zero; balls3.gvec = .zero }
+            let r = bilR * Self.half
+            balls4.r = r; balls3.r = r
+            for sim in [balls4, balls3] { for i in sim.rad.indices { sim.rad[i] = r } }   // つまみで大きさを変えたら、入っている玉も
+            balls4.step(dt); balls3.step(dt)
+            ballsRev &+= 1
+            return
+        }
+        balls4.billiard = false; balls3.billiard = false
         ballsGravity(dt)
         balls4.r = ballR * Self.half; balls3.r = balls4.r
         if ballsAuto {
@@ -142,7 +216,166 @@ extension OrigamiState {
     /// 1 つ入れる：右（4D）と左（3D）それぞれ、まだ入る時だけ（同じ大きさの玉なら 4 次元の箱のほうがずっとたくさん入るので、別々に）
     func ballsDropOne() { ballsSeed += 1; if !balls4.isFull(ballsSeed) { balls4.drop(ballsSeed) }; if !balls3.isFull(ballsSeed) { balls3.drop(ballsSeed) } }
     func ballsClear() { balls4.clear(); balls3.clear(); ballsAuto = false }
+    /// はね返り：玉を 1 つ打ち出す（4D と左の 3D に同じように。8 個まで）
+    func bilLaunch() {
+        ballsSeed += 1
+        balls4.r = bilR * Self.half; balls3.r = balls4.r
+        if balls4.p.count < 8 { balls4.launch(ballsSeed, speed: bilSpeed) }
+        if balls3.p.count < 8 { balls3.launch(ballsSeed, speed: bilSpeed) }
+        ballsRev &+= 1
+    }
+    func bilClearMarks() { for s in [balls4, balls3] { s.hits = []; s.bumps = []; s.bumpCount = 0 }; ballsRev &+= 1 }
+    /// 壁打ち：箱を空にして、玉を 1 つ。壁の軸の真ん中・かたむける向きの端の近くから、入射角 θ で打つ（1 往復で壁と壁の距離 × tanθ ずつずれる）。
+    ///   左の 3 次元の箱では、w の壁は z の壁に（いちばん上の次元どうし）
+    func bilWallStart() {
+        ballsClear()
+        let r = bilR * Self.half, th = bilAngle * Double.pi / 180
+        for sim in [balls4, balls3] {
+            sim.r = r
+            let ax = min(bilWallAx, sim.dim - 1)
+            var tl = bilTiltAx
+            if tl == ax || tl >= sim.dim { tl = (0..<sim.dim).first { $0 != ax } ?? 0 }
+            let lim = sim.H - r
+            var q = SIMD4<Double>(0, 0, 0, 0); q[tl] = -lim * 0.92
+            var d = SIMD4<Double>(0, 0, 0, 0); d[ax] = cos(th); d[tl] = sin(th)
+            if let u0 = bilRandDir {                                        // 乱数：壁の中の向き（3D の窓は、その窓にある軸だけにして長さ 1 に）
+                var u = u0; u[ax] = 0; for a in sim.dim..<4 { u[a] = 0 }
+                if simd_length(u) > 1e-6 {
+                    u = simd_normalize(u); d = u * sin(th); d[ax] = cos(th)
+                    q = SIMD4(0, 0, 0, 0); for a in 0..<sim.dim where a != ax { q[a] = bilRandQ[a] * lim * 0.9 }
+                }
+            }
+            sim.put(q, d * bilSpeed, hue: 0.12)
+        }
+        ballsRev &+= 1
+    }
+    /// 壁打ちを乱数で：入射角と、壁の中のかたむく向き（残りの軸ぜんぶ）と、出発の所を決めて打つ。向きの比がそろわない（有理数にならない）ので、
+    ///   ジグザグが壁の中をまんべんなく動いて、向かいの胞の届く所（ふちから玉の半径より内側）ぜんぶに、だんだん点が付いていく
+    func bilWallRandom() {
+        let ax = min(bilWallAx, 3)
+        var u = SIMD4<Double>(0, 0, 0, 0)
+        repeat {
+            for a in 0..<4 where a != ax {                                  // 正規分布で向きをそろえずに（球面の上で一様）
+                let g1 = Double.random(in: 1e-9...1), g2 = Double.random(in: 0...1)
+                u[a] = (-2 * log(g1)).squareRoot() * cos(2 * Double.pi * g2)
+            }
+        } while simd_length(u) < 0.2
+        u = simd_normalize(u)
+        bilRandDir = u
+        for a in 0..<4 { bilRandQ[a] = a == ax ? 0 : Double.random(in: -1...1) }
+        bilAngle = (Double.random(in: 4...40) * 10).rounded() / 10
+        let nm = ["x", "y", "z", "w"]
+        let dir = (0..<4).filter { $0 != ax }.map { nm[$0] + String(format: " %+.3f", u[$0]) }.joined(separator: "・")
+        let st0 = (0..<4).filter { $0 != ax }.map { nm[$0] + String(format: " %+.2f", bilRandQ[$0]) }.joined(separator: "・")
+        bilRandInfo = String(format: "入射角 %.1f°\n壁の中の向き：", bilAngle) + dir + "\n出発（壁の中の割合）：" + st0
+        bilWallStart()
+    }
+    /// 壁打ち：今の玉を残したまま、乱数の玉を 1 つ足す（同じ向かい合う胞のあいだ。入射角・壁の中の向き・出発の所は新しい乱数。玉どうしもぶつかる）
+    func bilWallAdd() {
+        let ax = min(bilWallAx, 3), r = bilR * Self.half
+        guard balls4.p.count < 8 else { return }
+        if balls4.p.isEmpty { bilWallRandom(); return }
+        var u = SIMD4<Double>(0, 0, 0, 0)
+        repeat {
+            for a in 0..<4 where a != ax { let g1 = Double.random(in: 1e-9...1), g2 = Double.random(in: 0...1); u[a] = (-2 * log(g1)).squareRoot() * cos(2 * Double.pi * g2) }
+        } while simd_length(u) < 0.2
+        u = simd_normalize(u)
+        let deg = (Double.random(in: 4...40) * 10).rounded() / 10, th = deg * Double.pi / 180
+        let hue = (0.12 + Double(balls4.p.count) * 0.618).truncatingRemainder(dividingBy: 1)
+        var qfUsed = SIMD4<Double>(0, 0, 0, 0)
+        for sim in [balls4, balls3] {
+            let sa = min(ax, sim.dim - 1), lim = sim.H - r
+            var uu = u; uu[sa] = 0; for a in sim.dim..<4 { uu[a] = 0 }
+            if simd_length(uu) < 1e-6 { uu = .zero; uu[(0..<sim.dim).first { $0 != sa } ?? 0] = 1 }
+            uu = simd_normalize(uu)
+            var d = uu * sin(th); d[sa] = cos(th)
+            for t in 0..<60 {                                               // ほかの玉と重ならない所から
+                var qf = SIMD4<Double>(0, 0, 0, 0), q = qf
+                for a in 0..<sim.dim { qf[a] = Double.random(in: -1...1); q[a] = qf[a] * lim * 0.9 }
+                if sim.p.indices.allSatisfy({ simd_length(sim.p[$0] - q) > sim.rad[$0] + r + 1e-3 }) || t == 59 {
+                    if sim === balls4 { qfUsed = qf }
+                    sim.put(q, d * bilSpeed, hue: hue); break
+                }
+            }
+        }
+        let nm = ["x", "y", "z", "w"]
+        let dir = (0..<4).filter { $0 != ax }.map { nm[$0] + String(format: " %+.3f", u[$0]) }.joined(separator: "・")
+        let st0 = (0..<4).map { nm[$0] + String(format: " %+.2f", qfUsed[$0]) }.joined(separator: "・")
+        bilRandInfo += String(format: "\n玉 %d：入射角 %.1f°・向き ", balls4.p.count, deg) + dir + "・出発 " + st0
+        ballsRev &+= 1
+    }
     func ballsCorners() { ballsAuto = false; balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
+}
+
+extension OrigamiRenderer {
+    /// はね返り（ビリヤード）：レインボーボール（七色の帯）かカラーボールが、進んだ分だけ転がりながら はね返る。
+    ///   壁（胞）に当たった所に、色の点を残す（古いものほどうすく、当たったばかりは大きく光る）
+    func billiardGeometry(_ sim: BallSim, _ P: (SIMD4<Double>) -> SIMD3<Double>, _ rods: inout [TLRod]) -> [IntTriBatch] {
+        let k = st.intVis, rainbow = st.bilColor != 1
+        var sph: [IntSphere] = [], marks: [TLBall] = []
+        func hueRGB(_ h: Double) -> SIMD3<Float> { OrigamiState.hsl(h, 0.85, 0.6) }
+        for i in sim.p.indices {
+            let q = sim.p[i], r = sim.rad[i], spin = i < sim.roll.count ? sim.roll[i] : 0
+            var s: IntSphere? = nil
+            if n == 4 { s = ball4Shadow(q, r, alpha: 0.95 * k) }
+            else { let C = P(q), E = (0..<3).map { a -> SIMD3<Double> in var e = q; e[a] += r; return P(e) }; s = Self.ellipsoid(C, E, spin: 0, alpha: 0.95 * k) }
+            if var s = s {
+                s.m.x = Float(spin.truncatingRemainder(dividingBy: 2 * Double.pi))
+                s.m.z = rainbow ? 0 : Float(1 + sim.hue[i])
+                if rainbow && n == 4 && i < sim.pole.count {                         // レインボー：4D の玉は球殻（w の向きに進むと一色）、3D の窓は ふつうのレインボー。極を今の 4D の向きで見て（GPU の向き：x, −z, y）
+                    let pv = n == 4 ? st.m4 * sim.pole[i] : sim.pole[i]
+                    let p3 = SIMD3<Double>(pv.x, pv.y, pv.z), pw = n == 4 ? pv.w : 0
+                    s.m.z = -1; s.m.w = Float(pw); s.ax.w = Float(p3.x); s.ay.w = Float(-p3.z); s.az.w = Float(p3.y)
+                }
+                sph.append(s)
+            }
+        }
+        // はね返った点の色：壁の軸の色・壁の胞の色（パレットの ±X〜±W。正面から見ても、奥の壁か手前の壁か分かる）・その玉の色
+        let hs = sim.hits, nh = hs.count, now = sim.time
+        let slots = n == 4 ? OrigamiState.palSlots4 : OrigamiState.palSlots3, cc = st.cellColors(n)
+        func cellRGB(_ ax: Int, _ sg: Double) -> SIMD3<Float> {
+            let key = (sg > 0 ? "p" : "n") + ["x", "y", "z", "w"][min(ax, 3)]
+            guard let i = slots.firstIndex(of: key), i < cc.count else { return st.axisColor(ax, n) }
+            return OrigamiState.rgb(cc[i])
+        }
+        for (j, h) in hs.enumerated() {
+            let age = Double(nh - 1 - j) / Double(max(1, BallSim.hitMax - 1)), fresh = max(0, 1 - (now - h.t) / 0.5)
+            let base: SIMD3<Float> = st.bilMarkCol == 0 ? st.axisColor(h.ax, n) : st.bilMarkCol == 1 ? cellRGB(h.ax, h.sg) : hueRGB(h.ball < sim.hue.count ? sim.hue[h.ball] : 0)
+            let a = Float((0.95 - 0.6 * age) * k)
+            let col = simd_min(SIMD3<Float>(repeating: 1), base * (1 + Float(fresh)) + SIMD3<Float>(repeating: Float(0.5 * fresh)))
+            marks.append(TLBall(p: SIMD4(gpuB(P(h.p)), Float(0.026 + 0.05 * fresh)), col: SIMD4(col * a, 2)))
+        }
+        // 玉どうしがぶつかった所：白っぽい金の点。ぶつかった瞬間は大きくピカッと（古いほどうすく）
+        let nb = sim.bumps.count
+        for (j, b) in sim.bumps.enumerated() {
+            let age = Double(nb - 1 - j) / Double(max(1, BallSim.bumpMax - 1)), fresh = max(0, 1 - (now - b.t) / 0.7)
+            let a = Float((0.95 - 0.55 * age) * k)
+            let col = simd_min(SIMD3<Float>(repeating: 1), SIMD3<Float>(1.0, 0.92, 0.65) * (1 + Float(fresh)))
+            marks.append(TLBall(p: SIMD4(gpuB(P(b.p)), Float(0.034 + 0.11 * fresh)), col: SIMD4(col * a, 2)))
+        }
+        // 道の線（壁打ちと ふつうで別々のボタン）：はね返った所の玉の真ん中をつなぐ折れ線＋今の所まで。4D のまっすぐな道を細かく分けて写す（見取り図などで曲がっても合うように）。古いほどうすく
+        if st.bilWall ? st.bilWallTrail : st.bilTrail {
+            for i in sim.p.indices {
+                var pts = hs.filter { $0.ball == i }.suffix(120).map { $0.cen }
+                pts.append(sim.p[i])
+                guard pts.count >= 2 else { continue }
+                let col: SIMD3<Float> = st.bilColor == 1 ? hueRGB(sim.hue[i]) : SIMD3(1.0, 0.86, 0.45)
+                for s in 0..<(pts.count - 1) {
+                    let fade = Float(0.25 + 0.75 * Double(s + 1) / Double(pts.count - 1))
+                    let a = pts[s], b = pts[s + 1], nSeg = 6
+                    var prev = P(a)
+                    for t in 1...nSeg {
+                        let q = a + (b - a) * (Double(t) / Double(nSeg)), cur = P(q)
+                        rods.append(TLRod(a: SIMD4(gpuB(prev), 0), b: SIMD4(gpuB(cur), 0), col: SIMD4(col, Float(1.2 * k) * fade)))
+                        prev = cur
+                    }
+                }
+            }
+        }
+        intSpheres = sph
+        intMarks = marks
+        return []
+    }
 }
 
 @inline(__always) private func gpuB(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(-v.z), Float(v.y)) }
@@ -180,6 +413,7 @@ extension OrigamiRenderer {
         var sph: [IntSphere] = [], marks: [TLBall] = []
         let pulse = 0.75 + 0.25 * sin(Date().timeIntervalSinceReferenceDate * 4)
         func P(_ q: SIMD4<Double>) -> SIMD3<Double> { n == 4 ? st.place([q.x, q.y, q.z, q.w], 4).0 : st.place([q.x, q.y, q.z], 3).0 }
+        if st.ballPlay == 1 { return billiardGeometry(sim, P, &rods) }
         for i in sim.p.indices {
             let q = sim.p[i], r = sim.rad[i], hue = Float(1 + sim.hue[i])
             if n == 4 {
@@ -215,5 +449,28 @@ extension OrigamiRenderer {
         intSpheres = sph
         intMarks = marks
         return []
+    }
+}
+
+// 録画（記録 → 描き直し）で毎コマ写す玉の値
+extension BallSim {
+    static func recPropList() -> [RecProp] {
+        var a: [RecProp] = []
+        a.append(recProp("p", \BallSim.p))
+        a.append(recProp("v", \BallSim.v))
+        a.append(recProp("hue", \BallSim.hue))
+        a.append(recProp("rad", \BallSim.rad))
+        a.append(recProp("r", \BallSim.r))
+        a.append(recProp("H", \BallSim.H))
+        a.append(recProp("rest", \BallSim.rest))
+        a.append(recProp("billiard", \BallSim.billiard))
+        a.append(recProp("hits", \BallSim.hits))
+        a.append(recProp("roll", \BallSim.roll))
+        a.append(recProp("time", \BallSim.time))
+        a.append(recProp("pole", \BallSim.pole))
+        a.append(recProp("bumps", \BallSim.bumps))
+        a.append(recProp("bumpCount", \BallSim.bumpCount))
+        a.append(recProp("gvec", \BallSim.gvec))
+        return a
     }
 }

@@ -22,8 +22,14 @@ enum UIC {
     static let sky = Color(red: 0.73, green: 0.9, blue: 0.99)
 }
 
+/// 録画の裏の窓（全画面の大きさ）の中か：絵の窓を「絵を貼る板」に、保存・キー・ドックの大きさの書きかえを止める
+private struct RecHostKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues { var origamiRecHost: Bool { get { self[RecHostKey.self] } set { self[RecHostKey.self] = newValue } } }
+
 struct OrigamiView: View {
-    @StateObject private var st = OrigamiState()
+    @StateObject private var st: OrigamiState
+    let recHost: Bool                                                     // 録画の裏の窓（表の窓と同じ状態を、全画面の並びで描く）
+    init(state: OrigamiState? = nil, recHost: Bool = false) { _st = StateObject(wrappedValue: state ?? OrigamiState()); self.recHost = recHost }
     /// ドラッグ・つまむ途中の値（@State にすると、マウスが動くたびに画面全部を作り直してコマが飛ぶので、作り直しの起きない入れ物に）
     final class GestureBox { var last = CGSize.zero; var pinch0: Double? = nil; var split0: Double? = nil; var grav: Bool? = nil; var sheet0: Double? = nil }
     @State private var gb = GestureBox()
@@ -39,21 +45,23 @@ struct OrigamiView: View {
         GeometryReader { root in
             let tall = root.size.height > root.size.width * 1.05
             Group { if tall { portraitLayout(root.size) } else { landscapeLayout(root.size) } }
-                .onAppear { lay.rootSize = root.size; if lay.compact != tall { lay.compact = tall } }
-                .onChange(of: root.size) { _, v in lay.rootSize = v; let t = v.height > v.width * 1.05; if lay.compact != t { lay.compact = t } }
+                .onAppear { if recHost { return }; lay.rootSize = root.size; if lay.compact != tall { lay.compact = tall } }
+                .onChange(of: root.size) { _, v in if recHost { return }; lay.rootSize = v; let t = v.height > v.width * 1.05; if lay.compact != t { lay.compact = t } }
         }
         .overlay { PanelFloatLayer(st: st) }                                   // 浮いているパネル（Adobe 風）
         .coordinateSpace(name: PanelLayout.space)
         .background(UIC.bg)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $ks.show) { ShortcutSheet() }
-        .sheet(isPresented: $st.atlasOpen) { NetAtlasSheet(st: st) }
-        .sheet(isPresented: $st.atlas5Open) { NetAtlas5Sheet(st: st) }
-        .onAppear { DispatchQueue.global(qos: .utility).async { _ = NetAtlas.built } }   // 図鑑を先に作っておく
+        .environment(\.origamiRecHost, recHost)
+        .sheet(isPresented: recHost ? .constant(false) : $ks.show) { ShortcutSheet() }
+        .sheet(isPresented: recHost ? .constant(false) : $st.atlasOpen) { NetAtlasSheet(st: st) }
+        .sheet(isPresented: recHost ? .constant(false) : $st.atlas5Open) { NetAtlas5Sheet(st: st) }
+        .onAppear { if recHost { return }; DispatchQueue.global(qos: .utility).async { _ = NetAtlas.built } }   // 図鑑を先に作っておく
         // 保存してあった設定をもどして、変わったら保存する（確かめの時は使わない＝いつも同じ初めの形で測る）
-        .onAppear { if !PerfTest.on { st.startSettings() } }
+        .onAppear { if !PerfTest.on && !recHost { st.startSettings() } }
         #if os(macOS)
         .onAppear {
+            if recHost { return }                                            // 録画の裏の窓：確かめ・キーの受け取りはしない（表の窓がする）
             if PerfTest.on {                                                 // 確かめ：全部を回し続けて、8 秒で結果を出して終わる
                 if ProcessInfo.processInfo.environment["ORIGAMI_USERSET"] != nil { st.loadSettingsReadOnly() }   // 確かめ：使っている人の設定で（読むだけ）
                 st.toggle6(); st.renderScale = PerfTest.scale
@@ -108,6 +116,18 @@ struct OrigamiView: View {
                         PerfTest.info.append(String(format: "切りかえ %d：組み変わり %@・組み具合 %.2f・バラし %.2f", k, st.netMorph != nil ? "中" : "なし", st.progress, st.explodeE))
                     }
                 }
+                if let v = ProcessInfo.processInfo.environment["ORIGAMI_RECTEST"], let s = Double(v) {   // 確かめ：1.5 秒後に録画を始めて、s 秒で自動で止める
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        let r = OrigamiRecorder.shared; r.maxSec = s
+                        if let m = ProcessInfo.processInfo.environment["ORIGAMI_RECMODE"], let mi = Int(m) { r.mode = mi }   // 確かめ：録り方（SaveGuard で保存はされない）
+                        r.start(st, st.driver.liveViews)
+                        print("録画の確かめ：始めた \(r.recording) \(r.message)")
+                        if let m = ProcessInfo.processInfo.environment["ORIGAMI_RECMOVE"], let a = Double(m) {   // 確かめ：a 秒たってから 1 回だけ開く（前後の止まりを切るのを見る）
+                            st.stopSpins()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + a) { st.toggleFold(); print("録画の確かめ：開いた") }
+                        }
+                    }
+                }
                 if ProcessInfo.processInfo.environment["ORIGAMI_BARTEST"] != nil {   // 確かめ：下のバーの回転のボタンを、本物のマウスの知らせで 押す・押す・右クリック・長押し して、結果を記録
                     st.stopSpins()
                     func pops() -> Int { NSApp.windows.filter { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }.count }
@@ -144,7 +164,7 @@ struct OrigamiView: View {
                     }
                     PerfTest.info.append(String(format: "GPU で 1 コマ：立方体 %.2f ミリ秒・超立方体 %.2f ミリ秒・数えたコマ %d・%d・細かさ %.0f%%・ドラッグ中 %@", st.gpuMs[0], st.gpuMs[1], st.fps[0], st.fps[1], st.effScale * 100, st.dragging ? "はい" : "いいえ"))
                     PerfTest.info.append(String(format: "時計：1 秒 %d 回・頭脳で 1 コマ %.2f ミリ秒・重さ %.2f ミリ秒", st.driver.rate, st.driver.cpuMs, st.driver.costMs))
-                    PerfTest.report(); exit(0)
+                    OrigamiRecorder.whenIdle { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { PerfTest.report(); exit(0) } }   // 録画の確かめ中は、書き終わるまで待つ
                 }
             }
             // スペース＝パネルの開け閉め、B＝パネルを左右に（文字を打っている所では使わない）
@@ -372,6 +392,7 @@ enum WsPresets {
 
 struct OrigamiRotBar: View {
     @ObservedObject var st: OrigamiState
+    @Environment(\.origamiRecHost) private var recHost                    // 録画の裏の窓：録っていた時の見た目（録画中・60 コマ）で出す
     @State var openRot = false
     @State var openSide = false
     @State var openXp = false
@@ -380,6 +401,9 @@ struct OrigamiRotBar: View {
     @State var openFar = false
     @State var farMore = false
     @State var xpMore = false
+    @State var openRec = false
+    @ObservedObject var rec = OrigamiRecorder.shared
+    func mmss(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
     @AppStorage("origami.rotBarLastSpin") var lastSpin = 0     // 回転のボタンを押した時に回す回し方（0 W(X,Y,Z)・1 W(X,Y)・2 3D・3 全て）。メニューで選んだものを覚える
     /// 回転のボタン：回っていれば止める、止まっていれば前に選んだ回し方で回す
     func tapSpin() {
@@ -487,19 +511,34 @@ struct OrigamiRotBar: View {
                     GridRow {
                         Text("")
                         Text("4D の奥行き").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
-                        Text("等角図ふう").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        Text("角で接する").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        Text("辺で接する").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
+                        Text("面で接する").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
                     }
                     GridRow {
                         Text("本来の大きさ").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
-                        pill("奥へ・本来", st.wsAsm && !st.wsIso && !st.wsIsoSmall, "4D の目から見た奥行きの向きを 3D の奥へ出す。どの胞も本来の大きさになる（内側の小さい立方体も、手前と同じ大きさ）。正面はふつうの超立方体の絵のまま、回すと分かる") { wsPick(false, false) }
-                        pill("等角・本来", st.wsAsm && st.wsIso && !st.wsIsoSmall, "手前と奥の立方体はゆがめず本来の大きさで、4D の奥行きを立方体の対角線の向きへ出す。手前の立方体の角と奥の立方体の角がちょうど重なる（平行投影）") { wsPick(true, false) }
+                        pill("奥へ", wsIs(0, false), "4D の目から見た奥行きの向きを 3D の奥へ出す。どの胞も本来の大きさになる（内側の小さい立方体も、手前と同じ大きさ）。正面はふつうの超立方体の絵のまま、回すと分かる") { wsPick(0, false) }
+                        pill("等角", wsIs(1, false), "4D の奥行きを立方体の対角線の向きへ出す。手前と奥の立方体は本来の大きさで、手前の角と奥の角がちょうど重なる（平行投影）") { wsPick(1, false) }
+                        pill("等角（辺）", wsIs(2, false), "4D の奥行きを面の対角線の向きへ出す。手前と奥の立方体は本来の大きさで、辺でぴったり接する（平行投影）。z の向きの 2 つの胞は平らに見える") { wsPick(2, false) }
+                        pill("等角（面）", wsIs(3, false), "4D の奥行きを x の向きへ出す。手前と奥の立方体は本来の大きさで、面でぴったり接する（平行投影）。y・z の向きの胞は平らになり、x の向きの胞は手前・奥の立方体と重なる") { wsPick(3, false) }
                     }
                     GridRow {
                         Text("遠近のまま").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.sub)
-                        pill("奥へ・遠近", st.wsAsm && !st.wsIso && st.wsIsoSmall, "4D の奥行きの向きを 3D の奥へ出すが、大きさは 4D の遠近のまま（ふつうの超立方体の絵の大きさ）。内側の小さい立方体は小さいまま、奥へずれる") { wsPick(false, true) }
-                        pill("等角・遠近", st.wsAsm && st.wsIso && st.wsIsoSmall, "等角図ふうと同じ向きに出して角を重ねるが、大きさは 4D の遠近のまま：奥の立方体は小さく、手前は大きい") { wsPick(true, true) }
+                        pill("奥へ", wsIs(0, true), "4D の奥行きの向きを 3D の奥へ出すが、大きさは 4D の遠近のまま（ふつうの超立方体の絵の大きさ）。内側の小さい立方体は小さいまま、間に立方体が 1 つ入るくらい奥へ") { wsPick(0, true) }
+                        pill("等角", wsIs(1, true), "等角と同じ向きに出して角を重ねるが、大きさは 4D の遠近のまま：奥の立方体は小さく、手前は大きい") { wsPick(1, true) }
+                        pill("等角（辺）", wsIs(2, true), "辺で接する向きに出すが、大きさは 4D の遠近のまま：奥の立方体は小さく、手前は大きい") { wsPick(2, true) }
+                        pill("等角（面）", wsIs(3, true), "面で接する向きに出すが、大きさは 4D の遠近のまま：奥の立方体は小さく、手前は大きい") { wsPick(3, true) }
                     }
                 }
+                // 自動で回す・4D のかすみ（2026-12-01、ユーザー）：どちらも奥を出している間だけ効く
+                // 自動で回す（2026-12-01）：しない／出すと同時に奥が見えるまで（45° 以上）回して止める／回し続ける
+                Picker("自動で回す", selection: Binding(get: { st.wsAutoLoop ? 2 : st.wsAutoSpin ? 1 : 0 }, set: { st.wsAutoSpin = $0 == 1; st.wsAutoLoop = $0 == 2 })) {
+                    Text("しない").tag(0); Text("奥が見えるまで").tag(1); Text("回し続ける").tag(2)
+                }.pickerStyle(.segmented).font(.system(size: 11)).frame(width: 300)
+                    .help("奥が見えるまで：奥を出す動きといっしょに、たての軸のまわりを、奥の立方体が手前の立方体から離れて見えるまで回して止まる（45° 以上。もどす時は同じだけもどる）。回し続ける：奥を出している間、ゆっくり回し続ける（15 秒くらいで 1 周、ドラッグ中は止まる）。正面のままだと 4D の奥は視線の向きに重なって見えないので、ななめから見せる")
+                Toggle("4D のかすみ（奥の胞を遠くの景色のように）", isOn: $st.haze4On).font(.system(size: 11))
+                    .help("4D の奥の胞ほど、遠くの山のように青白くかすみ、辺もうすく細く。宇宙・星を出している時は、星屑の粒も手前ほど大きく・奥ほど細かく。奥を出している間だけ効く")
+                if st.haze4On { LiveRead(live: st.live) { NumRow("かすみの強さ", Binding(get: { st.haze4Amt }, set: { st.haze4Amt = $0 }), 0.1...1, "%.0f%%", scale: 100).frame(width: 240) } }
                 pill(farMore ? "くわしく ▴" : "くわしく ▾", farMore, "出す向き・量・大きさ・ほかの見せ方") { farMore.toggle() }
                 if farMore {
                     Text("出す向き").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
@@ -535,8 +574,60 @@ struct OrigamiRotBar: View {
             pill("リセット", false, "回転を止めて、全部の角度を 0 に戻した正面の形にする") { st.resetAll() }
             Divider().frame(height: 18)
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                Text("\(max(st.fps[0], st.fps[1])) コマ/秒").font(.system(size: 10).monospacedDigit()).foregroundStyle(UIC.sub).lineLimit(1).fixedSize()
+                Text("\(recHost ? OrigamiRecorder.fps : max(st.fps[0], st.fps[1])) コマ/秒").font(.system(size: 10).monospacedDigit()).foregroundStyle(UIC.sub).lineLimit(1).fixedSize()
                     .help(String(format: "1 秒に描いたコマの数（GPU で 1 コマ：立方体 %.1f ミリ秒・超立方体 %.1f ミリ秒）", st.gpuMs[0], st.gpuMs[1]))
+            }
+            Divider().frame(height: 18)
+            popPill(rec.recording || (recHost && rec.rendering) ? "● 録画中 " + mmss(Double(rec.shownSec)) + " / " + mmss(rec.maxSec) : rec.rendering ? "● 書き出し中 \(rec.pct)%" : "● 録画", rec.recording || rec.rendering,
+                    "画面で起きていること（展開・回転・積分など）を、そのまま動画にする。押すと録り始め、もう一度で止めて書き出す（ムービー／次元おりがみ）", $openRec,
+                    tap: { if rec.recording { rec.stop(save: true) } else if !rec.rendering { rec.start(st, st.driver.liveViews) } }) {
+                Text("録画").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                Text("録画中はふつうの速さで動かして、起きたことを記録するだけ。止めたら、録り始めにもどして記録どおりに 1 コマずつ、裏で高い解像度で描き直して 60 コマの動画にします（書き出し中は画面が記録をなぞります。終わると止めた時の画面にもどります）。水の流れは描き直せません").font(.system(size: 10)).foregroundStyle(UIC.sub).fixedSize(horizontal: false, vertical: true).frame(width: 260, alignment: .leading)
+                #if os(macOS)
+                HStack(spacing: 4) {
+                    pill("形だけ", rec.mode == 0, "絵の窓だけを、高い解像度で（パネルやボタンは入らない）") { if !rec.recording && !rec.rendering { rec.mode = 0 } }
+                    pill("UI ごと（全画面）", rec.mode == 1, "パネル・ボタンも入れて、全画面の大きさで描き直す（窓が小さくても全画面の動画になる）。マウスは作り物のカーソルで描く。開いたメニュー（この小さな窓など）は写らない") { if !rec.recording && !rec.rendering { rec.mode = 1 } }
+                }
+                if rec.mode == 1 {
+                    pill("16:9 にする", rec.wide, "入：横長の 16:9（画面の幅のまま、高さを合わせる）。切：画面の縦横のまま") { if !rec.recording && !rec.rendering { rec.wide.toggle() } }
+                }
+                #endif
+                if rec.mode == 0 {
+                    Text("書き出し方").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                    HStack(spacing: 4) {
+                        pill("すぐ（録りながら）", rec.quick, "録りながらその場で描いて動画にする。止めたらすぐ保存・軽い。重い時は 1 秒のコマ数が少し減る（時間は本当のまま）") { if !rec.recording && !rec.rendering { rec.quick = true } }
+                        pill("あとで描き直す", !rec.quick, "録画中は記録だけして、止めたあとに描き直す。いつもなめらかな 60 コマ。書き出しに少し時間がかかる") { if !rec.recording && !rec.rendering { rec.quick = false } }
+                    }
+                    pill("左の窓（3D のたとえ）も入れる", rec.with3D, "入：左の窓と右の窓を、画面の並びのまま 1 本に。切：右の窓だけ") { rec.with3D.toggle() }
+                    Text("動きのない所を切る").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                    HStack(spacing: 4) {
+                        pill("切らない", rec.trim == 0, "録ったまま全部") { rec.trim = 0 }
+                        pill("前後", rec.trim == 1, "動き出す 0.4 秒前から、止まって 0.6 秒あとまでにする（パネルをいじっている間の、始めと終わりの止まりを切る）") { rec.trim = 1 }
+                        pill("前後と途中", rec.trim == 2, "前後に加えて、途中で 2 秒より長く止まっている所も、はじめと終わりの 0.3 秒だけ残して切る") { rec.trim = 2 }
+                    }
+                }
+                Text("最長（ここで自動で止める）").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                HStack(spacing: 4) {
+                    ForEach([10.0, 30, 60, 180, 600], id: \.self) { s in
+                        pill(s < 60 ? "\(Int(s)) 秒" : "\(Int(s / 60)) 分", rec.maxSec == s, "最長 \(s < 60 ? "\(Int(s)) 秒" : "\(Int(s / 60)) 分")") { rec.maxSec = s }
+                    }
+                }
+                if rec.mode == 0 && !rec.quick { Text("大きさ").font(.system(size: 10)).foregroundStyle(UIC.sub) }
+                if rec.mode == 0 && rec.quick { Text("大きさ：画面と同じ（2 倍は「あとで描き直す」の時だけ）").font(.system(size: 10)).foregroundStyle(UIC.sub) }
+                if rec.mode == 0 && !rec.quick { HStack(spacing: 4) {
+                    pill("画面と同じ", rec.scale == 1, "画面と同じ細かさ（Retina の画素）") { rec.scale = 1 }
+                    pill("2 倍", rec.scale == 2, "画面の 2 倍の細かさ（線がよりなめらか。重くなります）") { rec.scale = 2 }
+                } }
+                if rec.rendering {
+                    pill("✕ 書き出しをやめる", false, "書き出しをやめる（動画は作らない。画面は止めた時にもどる）") { rec.stop(save: false); openRec = false }
+                }
+                if rec.recording {
+                    HStack(spacing: 4) {
+                        pill("■ 止めて保存", false, "ここまでを動画にして保存する") { rec.stop(save: true); openRec = false }
+                        pill("✕ やめる", false, "録画をやめる（動画は作らない）") { rec.stop(save: false); openRec = false }
+                    }
+                }
+                if !rec.message.isEmpty { Text(rec.message).font(.system(size: 10)).foregroundStyle(UIC.sub).fixedSize(horizontal: false, vertical: true).frame(width: 260, alignment: .leading) }
             }
             Divider().frame(height: 18)
             LiveRead(live: st.live) { Text(st.projBlend > 0.5 ? "投影: 平行" : "投影: 遠近").font(.system(size: 11)).foregroundStyle(UIC.sub).lineLimit(1).fixedSize() }
@@ -579,8 +670,10 @@ struct OrigamiRotBar: View {
     static let popEdge: Edge = .top
     #endif
     /// 奥を出すの見方を選ぶ（向き：等角図ふうか・大きさ：遠近のままか）。切れていたら奥を出すも入れる
-    func wsPick(_ iso: Bool, _ persp: Bool) {
-        st.wsIso = iso; st.wsIsoSmall = persp
+    /// 向き：0 奥へ・1 等角（角で接する）・2 等角（辺で接する）・3 等角（面で接する）
+    func wsIs(_ m: Int, _ persp: Bool) -> Bool { st.wsAsm && st.wsIsoSmall == persp && (m == 0 ? !st.wsIso : st.wsIso && st.wsIsoEdge == (m == 2) && st.wsIsoFace == (m == 3)) }
+    func wsPick(_ m: Int, _ persp: Bool) {
+        st.wsIso = m != 0; st.wsIsoEdge = m == 2; st.wsIsoFace = m == 3; st.wsIsoSmall = persp
         if !st.wsAsm { st.wsAsm = true; st.wsMap = true; st.wsRigid = true; st.wsHatch = true }
     }
     func pill(_ t: String, _ on: Bool, _ help: String, _ act: @escaping () -> Void) -> some View {
@@ -1411,6 +1504,7 @@ struct PanelFloatLayer: View {
 struct PanelStackView: View {
     @ObservedObject var st: OrigamiState
     let i: Int, sk: PanelLayout.Stack, joinHL: Bool
+    @Environment(\.origamiRecHost) private var recHost                 // 録画の裏の窓では、つなぐ先の場所を書きかえない
     @ObservedObject private var lay = PanelLayout.shared
     var body: some View {
         let tabs = (sk.tabs ?? false) && sk.ids.count > 1, folded = sk.collapsed ?? false, act = max(0, min(sk.ids.count - 1, sk.active ?? 0))
@@ -1466,9 +1560,9 @@ struct PanelStackView: View {
         .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
         .controlSize(.small)
         .background(GeometryReader { g in Color.clear
-            .onAppear { lay.stackFrames[i] = g.frame(in: .named(PanelLayout.space)) }
-            .onChange(of: g.frame(in: .named(PanelLayout.space))) { _, f in lay.stackFrames[i] = f } })
-        .onDisappear { lay.stackFrames[i] = nil }
+            .onAppear { if !recHost { lay.stackFrames[i] = g.frame(in: .named(PanelLayout.space)) } }
+            .onChange(of: g.frame(in: .named(PanelLayout.space))) { _, f in if !recHost { lay.stackFrames[i] = f } } })
+        .onDisappear { if !recHost { lay.stackFrames[i] = nil } }
     }
 }
 /// 画面の左右の端のドック（もう 1 つの道具の場所）。中のパネルは縦に並ぶ。上の「⇲」で全部戻す

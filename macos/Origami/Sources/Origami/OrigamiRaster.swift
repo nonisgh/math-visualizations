@@ -14,7 +14,7 @@ struct IntSphere {
     // だ円体のとき：玉の 3 本の半径の軸（写した向きと長さ）。0 なら半径 c.w のまんまるの球。4D で回すと玉は つぶれて写る
     var ax = SIMD4<Float>(0, 0, 0, 0), ay = SIMD4<Float>(0, 0, 0, 0), az = SIMD4<Float>(0, 0, 0, 0)
 }
-struct IntTriBatch { var add: Bool; var verts: [IntVert]; var spin: Float = 0; var depth = false; var dent: [SIMD4<Float>] = []; var water = false; var wp = SIMD4<Float>(0, 0, 0, 0); var ring: [SIMD4<Float>] = [.zero, SIMD4(1, 0, 0, 0)]
+struct IntTriBatch { var add: Bool; var verts: [IntVert]; var spin: Float = 0; var depth = false; var oit = false; var dent: [SIMD4<Float>] = []; var water = false; var wp = SIMD4<Float>(0, 0, 0, 0); var ring: [SIMD4<Float>] = [.zero, SIMD4(1, 0, 0, 0)]
     var pos4: [SIMD4<Float>] = []; var dye: MTLBuffer? = nil; var dyeOff = 0; var dyeInfo = SIMD4<Float>(0, 0, 0, 0) }   // 水：頂点ごとの 4 次元の場所・色水（GPU の入れ物、超立方体の始まり）・N・M・H・dx   // ring：注ぐ所の波紋（当たる点・強さ、箱の大きさ）   // water：リアルな水（c.xyz＝面の向き・c.w＝1 水面 0 壁と底）、wp：時刻・映りこみの絵があるか・深さ・濃さ   // depth：奥行きを見て描く（不透明な輪切りの形）
 struct RasterU {
     var VP = matrix_identity_float4x4                 // 景色（GPU の座標）→ 画面
@@ -34,10 +34,13 @@ struct RasterU {
     var lx = SIMD4<Float>(0, 0, 0, 0)
     // 立体感：x 3D の奥を色濃く・y 斜めの面の照り返し・z 線の 3D の奥行き（太さ −1〜1）・w 線の 3D の奥行き（濃さ：奥ほどうすく 0〜1）
     var ex = SIMD4<Float>(0, 0, 0, 0)
+    // 4D のかすみ（2026-12-01）：x 強さ（4D の奥の面ほど、遠くの山のように青白くかすむ・色と明るさの差がうすくなる）
+    var hz = SIMD4<Float>(0, 0, 0, 0)
+    static var haze: Float = 0                                          // 1 コマに 1 回、描く窓ごとに決める（4D の窓だけ）
 }
 
 let rasterShaderBody = """
-struct RU { float4x4 VP; float4 vp; float4 dz; float4 fx; float4 pc; float4 pb; float4 mk; float4 sq; float4 lx; float4 ex; };
+struct RU { float4x4 VP; float4 vp; float4 dz; float4 fx; float4 pc; float4 pb; float4 mk; float4 sq; float4 lx; float4 ex; float4 hz; };
 // ---- 形どうしの映り込み：形の真ん中から 6 方向（±x・±y・±z）を見た絵（2D の 6 枚重ね）。向き v の色を読む ----
 //   描く時と同じ決まり：前 F・上 U・右 R＝F×U、画面の x＝v·R / v·F、y＝v·U / v·F（90° の画角）
 constant float3 PF[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
@@ -193,6 +196,16 @@ fragment FO rffm(FV in [[stage_in]], constant U& u [[buffer(0)]], constant RU& r
     //   後ろの色に掛ける割合 t を、ふつうの順番の回で t^(1−mm)、最後の回で t^mm に分ける（掛けると元の t）。足す色は (1−mm) と mm に。
     //   mm は乗算の強さでなめらかに 0〜1 ＝ 乗算の強い所ほど、手前のガラスの上からも色が掛かる。前は強さ 0.15 で面ごと最後へ移していて、
     //   またぐたびにポンと切りかわっていた
+    // 4D のかすみ（hz.x）：4D の奥（in.s ＞ 0）の面ほど、遠くの山のように青白い空気の色へ寄せ、明るさと色の差をうすく、
+    //   後ろへの色の掛かり（乗算）も弱める＝「中にある物」ではなく「向こうにある景色」に見える。どの 3D の向きから見ても同じに効く
+    if (r.hz.x > 0.0) {
+        float hz = r.hz.x * smoothstep(-0.1, 1.0, in.s);
+        float3 air = float3(0.50, 0.62, 0.86);
+        float lum = dot(o.c.rgb, float3(0.299, 0.587, 0.114));
+        float cov = saturate(a * 1.4 + 0.08);
+        o.c.rgb = mix(o.c.rgb, (air * 0.6 + lum * 0.4) * cov * 0.7, saturate(1.05 * hz)) + air * 0.05 * hz;   // ＋うっすらした空気の光（霧の中の物のよう）
+        o.t.rgb = mix(o.t.rgb, max(o.t.rgb, float3(1.0 - 0.45 * cov)), saturate(0.9 * hz));
+    }
     if (r.sq.w > 0.5) {
         float sz2 = smoothstep(0.0, 1.0, saturate(in.sqz));
         float kk = max(max(in.mc * r.fx.y, nw), r.sq.x * sz2);
@@ -509,13 +522,17 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
     }
     // 水の中の空気の境目（kind −1：内接球をよける水の、球の面）：水から空気を見ると、ななめの所ほど光がはね返って銀色に光る（全反射）。
     //   まん中はすけて、球の中（空気）が見える。ふちほど明るく濃く
-    if (!rb && in.c.w < -0.5) {
+    // 4D の空気の泡（c.w ＝ 1.25）も、すける水を順番に関係なく重ねる時（rg[3].z）はこれで描く（2026-12-01、ユーザー「泡がカクカク」）：
+    //   ふつうの水面の描き方だと、泡の表と裏が足し算で重なって、明るい 7 角形の板のように見えた。真ん中はすけて、ふちだけ光る
+    if (!rb && (in.c.w < -0.5 || (rg[3].z > 0.5 && abs(in.c.w - 1.25) < 0.1))) {
         float ci = saturate(abs(dot(d, n))), rim = pow(1.0 - ci, 2.2);
+        // 泡だけ：いちばん外のふちは薄くぼかす（玉の角ばった輪郭が見えないように。光るふちは少し内側）（2026-12-02）
+        float soft = (in.c.w > 0.5) ? smoothstep(0.0, 0.22, ci) : 1.0;
         float3 rfl = wEnv(in.P, reflect(d, n), r, pr, wp.y > 0.5);
         float3 L0 = normalize(LD[0]); float sp = pow(saturate(dot(reflect(d, n), L0)), 80.0);
         float3 col = rfl * (0.25 + 1.1 * rim) + float3(0.80, 0.92, 1.0) * (0.10 + 0.85 * rim) + float3(1.0) * sp * 0.8;
         col = 1.0 - exp(-col * 1.3);
-        float a = clamp(0.16 + 0.70 * rim + 0.4 * sp, 0.0, 0.9) * wp.w;
+        float a = clamp(0.16 + 0.70 * rim * soft + 0.4 * sp, 0.0, 0.9) * wp.w;
         return float4(col * a, a);
     }
     float foam = 0.0;                                                       // 当たる所の白い泡立ち
@@ -620,7 +637,7 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
         float3 cell = floor(in.P * 70.0), jit = float3(wHash(cell), wHash(cell + 17.0), wHash(cell + 41.0)) - 0.5;
         float tw = 0.5 + 0.5 * sin(wp.x * (6.0 + 9.0 * wHash(cell + 5.0)) + 6.28 * wHash(cell + 9.0));
         float3 ng = normalize(n + jit * 0.35);
-        s1 += pow(saturate(dot(reflect(d, ng), L)), 1400.0) * 22.0 * tw * tw * (1.0 - 0.8 * hn);
+        s1 += pow(saturate(dot(reflect(d, ng), L)), 1400.0) * 22.0 * tw * tw * (1.0 - 0.8 * hn) * (1.0 - 0.75 * rbC);   // すけるレインボーの水は、チカチカを弱く
     }
     // 水面のてかり（rg[1].w：0 よわい 〜 0.25 前と同じくらい 〜 0.5 少し強め 〜 1 鏡のよう）：うつりこみ（フレネル）と照り返しを強める
     float gk = saturate(rg[1].w), refK = mix(0.75, 2.6, gk), spK = mix(0.75, 1.7, gk);
@@ -646,10 +663,13 @@ fragment float4 rwf(WVo in [[stage_in]], constant U& u [[buffer(0)]], constant R
         c2 *= 1.0 - 0.7 * stick;                                            // ルービックのシールのすきま
         c2 = 1.0 - exp(-c2 * 1.6);
         // 胞の中の水面（kind 1）は少しすける：奥から順に描く順番が 4 次元の重なりでまちがって、うしろの水面が細いかけらのように前に出るのをごまかす
-        float a2 = clamp(mix(0.97, 0.45, rbC) + 0.03 * Fw + 0.3 * rbC * (s1 + s2), 0.0, 0.995) * wp.w * (0.85 + 0.15 * tk);   // ペンキはほとんどすけない（ユーザー、2026-11-27）。奥行きを比べて描くので、胞の中の水面も同じ濃さ
+        // すけ具合（rbC）はここでは使わない：ペンキ・色水は奥行きを比べて描くので、すけると描く順で後ろの面が欠けて、三角形の割れ・ギザギザに見えた（2026-12-01）
+        float a2 = clamp(0.97 + 0.03 * Fw, 0.0, 0.995) * wp.w * (0.85 + 0.15 * tk);   // ペンキはほとんどすけない（ユーザー、2026-11-27）。奥行きを比べて描くので、胞の中の水面も同じ濃さ
         return float4(c2 * a2, a2);
     }
-    float a = clamp((kd > 0.5 ? 0.70 : 0.42) * (1.0 - 0.55 * rbC) + 0.22 * hn * (1.0 - hp) + 0.30 * Fw + 0.3 * (s1 + s2) + 0.3 * foam, 0.0, 0.97) * wp.w * (0.28 + 0.72 * tk);   // うすい水はすける
+    float a = clamp((kd > 0.5 ? 0.70 : 0.42) * (1.0 - 0.55 * rbC) + 0.22 * hn * (1.0 - hp) + 0.30 * Fw + 0.3 * (s1 + s2) * (1.0 - 0.8 * rbC) + 0.3 * foam, 0.0, 0.97) * wp.w * (0.28 + 0.72 * tk);   // うすい水はすける
+    // 順番に関係なく重ねる時（rg[3].z）：色は足し算なので、たくさん重なった所が白く明るくなりすぎないよう、1 枚ぶんを 7 割に（2 枚重なった時に、ふつうの重ね方とほぼ同じ明るさ）
+    if (rg[3].z > 0.5) return float4(min(col, float3(1.0)) * a * 0.7, a);
     return float4(col * a, a);
 }
 fragment float4 rif(IVo in [[stage_in]], constant float& spin [[buffer(0)]], constant float4* DP [[buffer(1)]]) {
@@ -688,7 +708,7 @@ fragment float4 rif(IVo in [[stage_in]], constant float& spin [[buffer(0)]], con
 //   c：真ん中と半径（だ円体は、いちばん長い半径）、m：x 回す角・y 濃さ。色は七色の帯（球の上の位置の高さで。傾いた軸のまわりに回す）
 //   ax・ay・az：だ円体の 3 本の半径の軸（4D で回した玉は、写すと だ円体につぶれる）。全部 0 ならまんまるの球
 struct SphI { float4 c; float4 m; float4 ax; float4 ay; float4 az; };
-struct SphV { float4 pos [[position]]; float3 P; float4 c; float4 m; float3 a1 [[flat]]; float3 a2 [[flat]]; float3 a3 [[flat]]; };
+struct SphV { float4 pos [[position]]; float3 P; float4 c; float4 m; float3 a1 [[flat]]; float3 a2 [[flat]]; float3 a3 [[flat]]; float4 pl [[flat]]; };
 float3x3 inv3(float3x3 m) {
     float3 r0 = cross(m[1], m[2]), r1 = cross(m[2], m[0]), r2 = cross(m[0], m[1]);
     return transpose(float3x3(r0, r1, r2)) * (1.0 / dot(m[0], r0));
@@ -701,6 +721,7 @@ vertex SphV rsv(uint vid [[vertex_id]], uint iid [[instance_id]], const device S
     SphV o; o.pos = r.VP * float4(P, 1.0); o.P = P; o.c = s.c; o.m = s.m;
     bool ell = dot(s.ax.xyz, s.ax.xyz) > 0.0;
     o.a1 = ell ? s.ax.xyz : float3(s.c.w, 0, 0); o.a2 = ell ? s.ay.xyz : float3(0, s.c.w, 0); o.a3 = ell ? s.az.xyz : float3(0, 0, s.c.w);
+    o.pl = float4(s.ax.w, s.ay.w, s.az.w, s.m.w);                       // 球層レインボー（m.z ＝ −1）：4D の極の、見える 3 本の成分（GPU の向き）と w の成分
     return o;
 }
 struct SphF { float4 col [[color(0)]]; float depth [[depth(any)]]; };
@@ -726,6 +747,13 @@ fragment SphF rsf(SphV in [[stage_in]], constant U& u [[buffer(0)]], constant RU
     float an = -in.m.x, cs = cos(an), sn = sin(an);
     float3 q = sv * cs + cross(ax, sv) * sn + ax * dot(ax, sv) * (1.0 - cs);
     float x = clamp((q.y + 1.0) * 0.5, 0.0, 0.99999) * 7.0, i = floor(x), fr = x - i, w = max(fwidth(x), 1e-4);
+    if (in.m.z < -0.5) {
+        // 球層レインボー（球殻）：見えている玉の面を、4D の玉の w ＝ 0 の球殻（赤道の殻）とみて、帯の位置 ＝ 面の向き・極の xyz。
+        //   極が x・y・z → しましま（ふつうのレインボーボール）、極が w に傾くほど帯が広がって、極が w → 殻ぜんぶが同じ帯で一色の玉。m.x で帯を流す（転がり）
+        float sb = dot(hv, in.pl.xyz);
+        x = fract(clamp(sb * 0.5 + 0.5, 0.0, 1.0) * 0.999 + in.m.x * 0.0796) * 7.0; i = floor(x); fr = x - i; w = max(fwidth(x), 1e-4);
+        if (w > 0.5) w = 1e-4;                                              // 一周の継ぎ目（紫→赤）で fwidth がはねる所は、ぼかさない
+    }
     float3 col = mix(bandC(i), bandC(min(i + 1.0, 6.0)), smoothstep(1.0 - 0.5 * w, 1.0 + 0.5 * w, fr));
     col = mix(col, bandC(max(i - 1.0, 0.0)), 1.0 - smoothstep(-0.5 * w, 0.5 * w, fr));
     float nd = max(dot(n, -d), 0.0), sh = 0.45 + 0.55 * nd;
@@ -750,6 +778,7 @@ final class OrigamiRaster {
     // 奥行きの下描きのずらし（奥へ。ごく小さな差までは「同じ深さ」として、どの面も手前に描く）
     static let prepassBias: Float = 16, prepassSlope: Float = 1
     private let bgP, faceP, faceAddP, lineP, lineNormP, ballP, toneP, faceP1, lineP1, coneP, markP, faceDepthP, intNormP, intAddP, sphP, waterP: MTLRenderPipelineState
+    private var waterMulP: MTLRenderPipelineState? = nil, waterAddP: MTLRenderPipelineState? = nil   // すける水を、描く順に関係なく重ねる（oit）
     // 形どうしの映り込みの絵（6 方向 × 128 画素）と、映り込みの絵を撮る時に読ませる空の入れ物。
     //   128 画素で毎コマ撮る（256 画素だと GPU の仕事が倍に。2 コマに 1 回にすると、回している時に映り込みだけ 1 コマおきに遅れて、明るい線の映り込みがネオンのようにちらついた）
     private var probe: MTLTexture?, probeDummy: MTLTexture?
@@ -775,6 +804,9 @@ final class OrigamiRaster {
             } else if blend == 3 {                                             // 足して、後ろの色に出力 1 を掛ける（ふつうの重ね＋乗算）
                 c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .source1Color
                 c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            } else if blend == 4 {                                             // 後ろの色に（1 − 濃さ）を掛けるだけ（掛け算なので、描く順に関係ない）
+                c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             } else if blend == 2 {                                             // 足し合わせ
                 c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
                 c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
@@ -790,6 +822,7 @@ final class OrigamiRaster {
               let fd = pipe("rfv", "rfd", blend: 0, noColor: true), let bh = ds(false, .greater), let iN = pipe("riv", "rif", blend: 1), let wtP = pipe("rwv", "rwf", blend: 1), let dzP = pipe("rdz", "rdzf", blend: 0, noColor: true), let dzS = ds(true, .always), let iA = pipe("riv", "rif", blend: 2), let sp = pipe("rsv", "rsf", blend: 1),
               let w = ds(true, .lessEqual), let r = ds(false, .lessEqual), let al = ds(false, .always) else { print("三角形のパイプラインを作れなかった"); return nil }
         device = d; bgP = a; faceP = b; faceAddP = b2; lineP = c; lineNormP = c1; ballP = e; toneP = f; faceP1 = b1; lineP1 = c2; coneP = cn; markP = mp; faceDepthP = fd; intNormP = iN; waterP = wtP; depthClearP = dzP; dsClear = dzS; intAddP = iA; sphP = sp; dsWrite = w; dsRead = r; dsAlways = al; dsBehind = bh
+        waterMulP = pipe("rwv", "rwf", blend: 4); waterAddP = pipe("rwv", "rwf", blend: 2)
         let pd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.hdr, width: Self.probeSize, height: Self.probeSize, mipmapped: false)
         pd.textureType = .type2DArray; pd.arrayLength = 6; pd.usage = [.renderTarget, .shaderRead]; pd.storageMode = .private
         probe = d.makeTexture(descriptor: pd)
@@ -823,6 +856,7 @@ final class OrigamiRaster {
         // 図形の移動：写したあとの画面の上で、平行にずらす（カメラは動かさない）
         let shiftM = simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(shift.x, shift.y, 0, 1))
         var ru = RasterU(VP: shiftM * proj * view, vp: SIMD4(Float(w), Float(h), lineW, lineA), dz: depth, fx: fx4, pc: probeAt, pb: probeBox, sq: squash, lx: lineFx, ex: ex)
+        ru.hz = SIMD4(RasterU.haze, 0, 0, 0)
         // 乗算を 2 回に分ける時（nq2：最後にもう一度描く面の数。順番の表の nq 番目から）は、ふつうの順番の回を sq.w ＝ 1 に
         ru.sq.w = nq2 > 0 && u.L2.y <= 0.5 ? 1 : 0
         // ⓪ 形どうしの映り込みの絵：形の真ん中から 6 方向を、90° の画角で（面と線だけ。映り込みの中の映り込みはなし）
@@ -943,6 +977,14 @@ final class OrigamiRaster {
                     // 不透明な色の水：奥行きをまっさらにしてから、水どうしだけで奥行きを比べて描く。並べた順だけだと、4 次元の水は画面で面どうしが交差して、
                     //   うしろの面が細いかけらのように前に出た（ポリゴン欠け）。箱のガラスの奥行きは消えるが、ガラスは うすいので見え方は変わらない
                     e.setRenderPipelineState(depthClearP); e.setDepthStencilState(dsClear); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                if b.oit, !b.depth, let mp = waterMulP, let ap = waterAddP {
+                    // すけるレインボーの水（2026-12-01）：ずらした形では、ちがう胞の水が同じ所に重なって交差し、奥から順の並べかえが毎コマ入れかわって
+                    //   面がパッパッとちらついた。①全部の水で後ろを（1 − 濃さ）倍（掛け算）→ ②全部の水の色を足す（足し算）。どちらも順番に関係ない
+                    e.setDepthStencilState(dsAlways)
+                    e.setRenderPipelineState(mp); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vv.count)
+                    e.setRenderPipelineState(ap); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vv.count)
+                    continue
                 }
                 e.setRenderPipelineState(waterP); e.setDepthStencilState(b.depth ? dsWrite : dsAlways)   // 積分の水（不透明）は奥行きを比べて描く
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vv.count)

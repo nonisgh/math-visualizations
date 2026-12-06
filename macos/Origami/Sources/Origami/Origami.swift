@@ -200,6 +200,24 @@ final class OrigamiState: ObservableObject {
     @Published var ballGravMode = 2                                 // 玉の重力の向き：0 画面の奥・1 画面の下・2 箱の −w（+W→−W）
     @Published var ballG = 6.0                                      // 玉の重力の強さ（0 で無重力）
     var ballsDropT = 0.0, ballsSeed = 0, ballsRev = 0, ballsNoRoom = 0
+    // はね返り（ビリヤード、2026-12-06、ユーザー「超立方体の中でバウンドするボール、跳ね返った点をマーク」）
+    @Published var ballPlay = 0                                     // 遊び方：0 詰める・1 はね返り
+    @Published var bilR = 0.35                                      // はね返りの玉の半径（箱の半分の幅を 1 として）
+    @Published var bilSpeed = 2.2                                   // 打ち出す速さ
+    @Published var bilGrav = false                                  // 重力（切ると、まっすぐ進んで はね返るビリヤード）
+    @Published var bilColor = 0                                     // 玉の色：0 レインボーボール・1 カラーボール・2 球層レインボー（4D の進む向きのまわりに帯）
+    @Published var bilMarkCol = 1                                   // はね返りの点の色：0 壁の軸の色・1 壁の胞の色（±で別の色＝手前の +W か奥の −W か分かる）・2 その玉の色
+    // 壁打ち（2026-12-06、ユーザー「向かい合う胞をジグザグ壁打ち、入射角を決めて理想的な反射で、だんだんずれていく」）
+    @Published var bilWall = false                                  // 壁打ち：向かい合う 2 つの胞のあいだを、入射角をつけて打つ（重力なし）
+    @Published var bilWallAx = 3                                    // 向かい合う胞の軸（0 x・1 y・2 z・3 w）
+    @Published var bilTiltAx = 0                                    // かたむける向き（壁の中の軸）
+    @Published var bilAngle = 6.0                                   // 入射角（度。壁に垂直な向きから）
+    @Published var bilRandInfo = ""                                 // 壁打ちを乱数で打った時の数（入射角・壁の中の向き・出発の所）
+    var bilRandDir: SIMD4<Double>? = nil                            // 乱数の向き（壁の中の単位ベクトル。壁の軸の成分は 0）。nil ならかたむける向きのボタン
+    var bilRandQ = SIMD4<Double>(0, 0, 0, 0)                        // 乱数の出発の所（壁の中の位置、−1〜1 の割合）
+    @Published var bilWallTrail = true                              // 壁打ちの道の線（はじめは出す）
+    @Published var bilTrail = false                                 // 道の線（壁打ちの時はいつも）
+    var ballPlayLast = 0
     var waterT = 0.0, waterTT = 0.0                                  // 1 回りの中の時刻・通しの時刻
     var waterH = -1.0 { willSet { uiChanged() } }                   // 水位（−1 空 〜 ＋1 いっぱい）
     var waterPhase = 0 { willSet { uiChanged() } }                  // 0 開ける・1 注ぐ・2 いっぱい・3 栓を抜く・4 抜ける・5 栓をする・6 空
@@ -223,6 +241,42 @@ final class OrigamiState: ObservableObject {
     //   真ん中のずれだけ動かして大きさは変えない（wsMapOff4）
     @Published var wsIsoSmall = false
     var wsIsoSK = 0.0
+    // 等角（辺で接する）（wsIsoEdge、2026-12-01、ユーザー）：w を立方体の対角線 (1,1,1) でなく、面の対角線 (1,1,0) へ出す。
+    //   手前の立方体の辺（x ＝ y ＝ −H）と奥の立方体の辺（x ＝ y ＝ ＋H）がちょうど重なる＝辺で接する。z の向きの 2 つの胞は、4D で真横から見るので平らになる
+    @Published var wsIsoEdge = false
+    var wsIsoEK = 0.0
+    // 等角（面で接する）（wsIsoFace、2026-12-01、ユーザー）：w を (1,0,0) へ。手前の立方体の面（x ＝ −H）と奥の立方体の面（x ＝ ＋H）が重なる。
+    //   y・z の向きの胞は平らになり、x の向きの 2 つの胞は手前・奥の立方体と同じ所に重なる
+    @Published var wsIsoFace = false
+    var wsIsoFK = 0.0
+    /// 等角図ふうの w の向き（3D の回転の前）：角で接する (1,1,1)・辺で接する (1,1,0)・面で接する (1,0,0)。切りかえはなめらかに
+    var isoDir: SIMD3<Double> { SIMD3(1, 1 - wsIsoFK, (1 - wsIsoEK) * (1 - wsIsoFK)) }
+    // 4D の視差ゆらし（wob4、2026-12-01、ユーザー）：4D の目を、見えない 4 本めに垂直な向き（画面の横）へゆっくり左右にゆらす。
+    //   中心投影 q ＝ e ＋ (p − e)·k ＝ p·k ＋ e·(1 − k)：4D で手前（k ＞ 1）は目と逆へ大きく、奥（k ＜ 1）は目と同じ向きへ少し、
+    //   w ＝ 0 の所は動かない＝地球儀を回した時のように、どの 3D の向きから見ても「4D の手前・奥」が動きで分かる
+    @Published var wob4On = false
+    var wob4Amt = 0.5 { willSet { uiChanged() } }                       // ゆれの大きさ（0〜1）
+    var wob4T = 0.0, wob4K = 0.0, wob4 = SIMD3<Double>(0, 0, 0)          // 時間・入り切りのなめらかさ・今の目のずれ（1 コマに 1 回）
+    static let wob4Period = 2.4                                         // 1 往復の秒
+    // 4D のかすみ＋粒の大きさ（haze4、2026-12-01、ユーザー）：4D の奥の胞ほど、遠くの山のように青白くかすむ（面のシェーダー rffm）、
+    //   胞の中の星屑の粒は 4D の手前ほど大きく・奥ほど小さく細かく（きめの細かさ＝遠さ）。どちらも 3D の向きに関係なく効く
+    @Published var haze4On = false
+    var haze4Amt = 0.8 { willSet { uiChanged() } }
+    var haze4K = 0.0
+    /// 今のかすみの強さ：「奥を出す」の中の設定なので、奥を出している間だけ効く（2026-12-01、ユーザー）
+    var haze4Now: Double { haze4K * haze4Amt * wsAsmK }
+    // 奥を出すと同時に回す（wsAutoSpin、角度は下の wsSpinTarget。はじめは 45° だった。2026-12-01、ユーザー「手で回すのがだるい」「45° 回してストップ」）：
+    //   3D の X-Z（たての軸のまわり）を、出す動き（wsAsmK）といっしょに 0 → wsSpinTarget 回して止める。もどす時は同じだけもどる。
+    //   足した分（wsSpinDone）だけを毎コマ差し引きで足すので、途中でドラッグしても、そのドラッグはそのまま残る
+    @Published var wsAutoSpin = false
+    // 奥を出している間、回し続ける（wsAutoLoop、2026-12-01、ユーザー「回し続けるのもいい」）：たての軸のまわりをゆっくり（15 秒くらいで 1 周）。ドラッグ中は止める
+    @Published var wsAutoLoop = false
+    var wsSpinDone = 0.0
+    static let wsSpinAngle = Double.pi / 4
+    // 奥が見えるまで回す（2026-12-01、ユーザー「45° ではちょっと足りない。奥が見えるまで回して。最低 45° くらい」）：
+    //   「奥へ」では、ちょうど 45° で手前と奥の立方体の端がふれるだけだった。出しはじめる時に、いっぱいに出した形を
+    //   回してみて、画面の上で奥の立方体が手前の立方体から（手前の幅の 2 割ほど）離れて見える いちばん小さい角度を探す（45°〜135°）
+    var wsSpinTarget = Double.pi / 4, wsSpinAimed = false
     @Published var wsAsm = false                                     // 組み上げモード「奥を出す」：組み上がると、今の向きでいちばん奥の胞が外へ出る（下のボタン）
     @Published var wsAuto = true                                     // 見取り図：バラすと、今の向きでいちばん奥に写る胞を自動で出す（向き wsAutoDir・量 wsAutoAmt）
     @Published var wsAutoDir = 0
@@ -829,7 +883,8 @@ final class OrigamiState: ObservableObject {
         if lastTickT == 0 { lastTickT = now; return }
         let dt = now - lastTickT
         if dt < 0.002 { return }
-        lastTickT = now; tick(min(0.05, dt))
+        lastTickT = now
+        tick(min(0.05, dt))
     }
     func toggleFold() { loop = false; target = progress > 0.5 ? 0 : 1; playing = true }
     func playFold() { loop = false; target = 1; playing = true }
@@ -989,6 +1044,11 @@ final class OrigamiState: ObservableObject {
         flashT += dt
         // 水の見取り図：バラすのをやめて くっついたら、引っぱった胞の位置を全部もどす（次にバラした時は はじめの形から）
         wsIsoK += ((wsIso ? 1 : 0) - wsIsoK) * min(1, dt / 0.25); if abs(wsIsoK - (wsIso ? 1 : 0)) < 1e-3 { wsIsoK = wsIso ? 1 : 0 }   // 等角図へなめらかに
+        wob4K += ((wob4On ? 1 : 0) - wob4K) * min(1, dt / 0.4); if !wob4On && wob4K < 1e-3 { wob4K = 0 }   // 4D の視差ゆらし
+        haze4K += ((haze4On ? 1 : 0) - haze4K) * min(1, dt / 0.35); if abs(haze4K - (haze4On ? 1 : 0)) < 1e-3 { haze4K = haze4On ? 1 : 0 }   // 4D のかすみ
+        if wob4K > 0 { wob4T += dt; wob4 = SIMD3(0.6 * wob4Amt * wob4K * sin(2 * Double.pi * wob4T / Self.wob4Period), 0, 0) } else { wob4T = 0; wob4 = .zero }
+        wsIsoFK += ((wsIsoFace ? 1 : 0) - wsIsoFK) * min(1, dt / 0.25); if abs(wsIsoFK - (wsIsoFace ? 1 : 0)) < 1e-3 { wsIsoFK = wsIsoFace ? 1 : 0 }   // 面で接する へなめらかに
+        wsIsoEK += ((wsIsoEdge ? 1 : 0) - wsIsoEK) * min(1, dt / 0.25); if abs(wsIsoEK - (wsIsoEdge ? 1 : 0)) < 1e-3 { wsIsoEK = wsIsoEdge ? 1 : 0 }   // 辺で接する へなめらかに
         wsIsoSK += ((wsIsoSmall ? 1 : 0) - wsIsoSK) * min(1, dt / 0.25); if abs(wsIsoSK - (wsIsoSmall ? 1 : 0)) < 1e-3 { wsIsoSK = wsIsoSmall ? 1 : 0 }   // 奥を小さく へなめらかに
         wsAsmK += ((wsAsm ? 1 : 0) - wsAsmK) * min(1, dt / 0.25); if abs(wsAsmK - (wsAsm ? 1 : 0)) < 1e-3 { wsAsmK = wsAsm ? 1 : 0 }   // 奥を出す：0.6 秒くらいで出る・もどる
         if wSpread < 0.001 || !wsRefSet { wsRefC3 = c3; wsRefSet = true }                                 // 出していない間は、今の向きを覚えておく（出しはじめの向き）
@@ -1070,6 +1130,12 @@ final class OrigamiState: ObservableObject {
             if spinXY { xy = Self.wrapPi(xy + 0.0045 * k); land(3, 0.0045 * k) }
             if spinXZ { xz = Self.wrapPi(xz + 0.0053 * k); land(4, 0.0053 * k) }
             if spinYZ { yz = Self.wrapPi(yz + 0.0031 * k); land(5, 0.0031 * k) }
+            // 奥を出すと同時に回す（出す動きの進み具合 wsAsmK になめらかに合わせる。もどす時は逆に）
+            if wsAsm && wsAutoSpin && !wsSpinAimed { wsSpinTarget = wsSpinAim(); wsSpinAimed = true }   // 出しはじめに、回す角度を決める
+            if !wsAsm && wsAsmK == 0 { wsSpinAimed = false }
+            let spinT = wsAutoSpin ? wsSpinTarget * Self.smoother(wsAsmK) : 0
+            if abs(spinT - wsSpinDone) > 1e-9 { xz = Self.wrapPi(xz + spinT - wsSpinDone); wsSpinDone = spinT }
+            if wsAutoLoop && wsAsm && !dragging && !spinXZ { xz = Self.wrapPi(xz + 0.003 * k * wsAsmK) }   // 回し続ける
         }
     }
 
@@ -1134,7 +1200,10 @@ final class OrigamiState: ObservableObject {
                 let r = rxy, rx = SIMD3(r[0].x, r[0].y, r[0].z), ry = SIMD3(r[1].x, r[1].y, r[1].z), r3 = simd_double3x3(rx, ry, SIMD3(r[2].x, r[2].y, r[2].z))
                 let qi = Self.iso2B * SIMD3(u.x, u.y, u.z), qs = SIMD3(u.x * kr + u.z * a, u.y * kr + u.z * a, 0) * Self.isoG
                 let dIso = r3 * (qs - qi)                                       // 等角図ふう：手前を 1 にそろえて角を重ねる
-                let dOku = (rx * u.x + ry * u.y) * (kz - 1) * wsIsoSK          // 4D の奥行き：ずれはそのまま、正方形の大きさだけ遠近に
+                let kNz: Double = 1 + (1 / (1 - Self.half / D) - 1) * (1 - projBlend), kFz: Double = 1 + (1 / (1 + Self.half / D) - 1) * (1 - projBlend)
+                let g3 = SIMD3<Double>(wsG3.x, wsG3.y, 0), gl: Double = simd_length(g3), fl: Double = gl > 1e-6 ? (kNz + kFz) / gl : 1   // 右と同じく、間に正方形が 1 つ入るくらいに離す（真ん中の間 ＝ 2H(k手前＋k奥)、今は |g3|·2H）
+                let sq: SIMD3<Double> = (rx * u.x + ry * u.y) * (kz - 1), sh: SIMD3<Double> = g3 * (u.z * (fl - 1))
+                let dOku: SIMD3<Double> = (sq + sh) * wsIsoSK   // 4D の奥行き：正方形の大きさは遠近に、ずれは離す
                 t += dIso * wsIsoK + dOku * (1 - wsIsoK)
             }
             return (pp + (t - pp) * s, k)
@@ -1148,7 +1217,7 @@ final class OrigamiState: ObservableObject {
         let s = wsSC                                                       // 水の見取り図：4D → 3D に写した形はそのまま、w に比例してずらすだけ（下の wsOff）
         let pbE = s > 0 && wsAnyM && !wsMap ? max(projBlend, wsPull(p[0], p[1], p[2], p[3], wsFar ? v.w : p[3])) : projBlend   // 引き出した胞ほど本来の大きさに
         let D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)   // 平行投影の分だけ縮みを 1 へ
-        let pp = SIMD3(v.x * k, v.y * k, v.z * k)
+        let pp = SIMD3(v.x * k, v.y * k, v.z * k) + wob4 * (1 - k)          // 4D の視差ゆらし（目のずれ）
         guard s > 0 else { return (pp, k) }
         if wsMap { return (pp + wsMapOff4(pp, k, s, v), k) }                    // 4D の奥行きを 3D の奥行きに（等角図もまぜる）
         let off = wsOff(wsFar ? v.w : p[3], s) + wsCells(p[0], p[1], p[2], p[3], 4) * s
@@ -1247,12 +1316,14 @@ final class OrigamiState: ObservableObject {
     var wsVec = OrigamiState.wsDef, wsGrab = false
     /// 見取り図のずれ（箱の座標 b の点）：自分で写し方を計算している中身（玉・積分の形・内接球）も、同じだけずらす（2026-11-28）
     @inline(__always) func wsShiftBox(_ b: SIMD4<Double>) -> SIMD3<Double> {
-        guard wsSC > 0 else { return .zero }
+        var wb = SIMD3<Double>(0, 0, 0)                                      // 4D の視差ゆらしの分も、ここで足す（玉・積分の形・内接球の真ん中）
+        if wob4K > 0 { let v = m4 * b, D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - projBlend); wb = wob4 * (1 - k) }
+        guard wsSC > 0 else { return wb }
         if wsMap {                                                          // 玉・形の真ん中も同じように（大きさの変化までは入れない）
             let v = m4 * b, D = camW, w = max(-D + 0.5, min(D - 0.5, v.w)), k = 1 + (1 / (1 - w / D) - 1) * (1 - projBlend)
-            return wsMapOff4(SIMD3(v.x * k, v.y * k, v.z * k), k, wsSC, v)
+            return wsMapOff4(SIMD3(v.x * k, v.y * k, v.z * k), k, wsSC, v) + wb
         }
-        return wsOff(wsFar ? (m4 * b).w : b.w, wsSC) + wsCells(b.x, b.y, b.z, b.w, 4) * wsSC
+        return wsOff(wsFar ? (m4 * b).w : b.w, wsSC) + wsCells(b.x, b.y, b.z, b.w, 4) * wsSC + wb
     }
     /// 奥の胞の決め方：自動で出す時か「向きに合わせて」の時は、今の向きの 4D の奥行き。ほかは箱の w
     var wsFar: Bool { wsByDepth || wsAuto }
@@ -1340,7 +1411,7 @@ final class OrigamiState: ObservableObject {
             let perPt = 2 * z * tan(22.5 * Double.pi / 180) / Double(size.height)
             if wsDragMode == 1 {                                            // ⇧：w の向きにのばす・縮める（上へ＝のばす。正面からでも奥・手前へ）
                 // w が 1 進むと写る向き（出しはじめの向きで）。等角図では c3·(½, ½, ½) を、出しはじめの向きへもどしたもの
-                let i4 = wsRc.transpose * (c3 * SIMD4(Self.iso4(SIMD4(0, 0, 0, 1)), 0)), eIso = SIMD3(i4.x, i4.y, i4.z)
+                let i4 = wsRc.transpose * (c3 * SIMD4(isoQ(SIMD4(0, 0, 0, 1), 1), 0)), eIso = SIMD3(i4.x, i4.y, i4.z)
                 let e0 = wsEyeN[1] * ((1 - projBlend) / max(0.5, camW))
                 let eMix: SIMD3<Double> = e0 + (eIso - e0) * wsIsoK, eHand: SIMD3<Double> = (wsMNear - wsMFar) / (2 * Self.half)
                 let e: SIMD3<Double> = eMix + eHand
@@ -1381,16 +1452,68 @@ final class OrigamiState: ObservableObject {
     @inline(__always) static func iso4(_ v: SIMD4<Double>) -> SIMD3<Double> {
         SIMD3(v.x + v.w, v.y + v.w, v.z + v.w) * isoG
     }
+    /// 奥が見えるまで回す角度（wsSpinTarget を決める）：いっぱいに出した超立方体の 16 の頂点を、4D の奥行きで手前 8・奥 8 に分け、
+    //   X-Z の回転（ドラッグと同じ：見る向き・手前への傾きの内側）で φ 回した時の画面の位置を、今のカメラで写す。
+    //   手前と奥の真ん中を結ぶ向きで、奥のいちばん手前側と手前のいちばん奥側のすき間が、手前の幅の 2 割を超えるいちばん小さい φ（45° から、右回り・左回りの近いほう）
+    func wsSpinAim() -> Double {
+        let lo = Self.wsSpinAngle, hi = Double.pi * 0.75
+        updateMats()
+        let keep = wsSC; wsSC = 1                                         // いっぱいに出した形で（wsUpdate は wsSC を作りなおすので呼ばない）
+        var pts: [(SIMD3<Double>, Double)] = []
+        for i in 0..<16 {
+            let b = (0..<4).map { (i >> $0) & 1 == 1 ? Self.half : -Self.half }
+            pts.append((place4(b).0, (m4 * SIMD4(b[0], b[1], b[2], b[3])).w))
+        }
+        wsSC = keep
+        let ord = pts.sorted { $0.1 > $1.1 }, near = ord[0..<8].map { $0.0 }, far = ord[8..<16].map { $0.0 }
+        let wi = wix(4), cc = center[wi], dd = dist[wi], A = view3 * Self.R(1, 2, yz), At = A.transpose
+        func scr(_ p: SIMD3<Double>) -> SIMD2<Double> { let z = max(0.1, dd - p.z); return SIMD2((p.x - cc.x) / z, (p.y - cc.y) / z) }
+        func gap(_ phi: Double) -> (Double, Double) {
+            let M = A * Self.R(0, 2, phi) * At
+            func rot(_ p: SIMD3<Double>) -> SIMD2<Double> { let r = M * SIMD4(p, 0); return scr(SIMD3(r.x, r.y, r.z)) }
+            let sn = near.map(rot), sf = far.map(rot)
+            let cn = sn.reduce(SIMD2<Double>(0, 0), +) / 8, cf = sf.reduce(SIMD2<Double>(0, 0), +) / 8
+            let d = cf - cn, L = simd_length(d)
+            guard L > 1e-9 else { return (-1, 1) }
+            let u = d / L, pn = sn.map { simd_dot($0, u) }, pf = sf.map { simd_dot($0, u) }
+            return (pf.min()! - pn.max()!, pn.max()! - pn.min()!)
+        }
+        // 等角図ふうは、手前と奥の立方体が角・辺・面で ぴったり接するように描くので、すき間は作らず「重ならない」だけ（作らなければ 45°）
+        let need = wsIso ? -0.05 : 0.2
+        var best = (lo, 0.0)                                                // 見つからない時は、すき間がいちばん大きい角度（どこも重なるなら 45°）
+        var phi = lo
+        while phi <= hi + 1e-9 {
+            for sg in [1.0, -1.0] {                                         // 同じ角度なら右回り（今までと同じ向き）を先に
+                let (g, wN) = gap(sg * phi), r = g / max(1e-9, wN)
+                if r >= need { if ProcessInfo.processInfo.environment["OGAXLEN"] != nil { print("spinAim:", sg * phi * 180 / .pi, r) }; return sg * phi }
+                if r > best.1 { best = (sg * phi, r) }
+            }
+            phi += Double.pi / 180
+        }
+        if ProcessInfo.processInfo.environment["OGAXLEN"] != nil { print("spinAim: 見つからず best", best.0 * 180 / .pi, best.1) }
+        return best.0
+    }
     /// 奥を出す（wsMapOff）と等角図を wsIsoK でまぜたずれ。v は 4D の今の向きの点（m4 をかけたもの）、pp は 4D の遠近で写した点
     @inline(__always) func wsMapOff4(_ pp: SIMD3<Double>, _ k: Double, _ s: Double, _ v: SIMD4<Double>) -> SIMD3<Double> {
         var a = wsMapOff(pp, k, s, 4, v.w)
         if wsIsoSK > 0 && wsIsoK < 1 {                                       // 遠近のまま：その奥行きの真ん中（xyz ＝ 0）のずれで、まるごと動かす
-            a += (wsMapOff(SIMD3(0, 0, 0), k, s, 4, v.w) - a) * wsIsoSK
+            let hand = (wsMEC + wsMEW * v.w) * s                              // 手で動かした分はそのまま
+            let c = (wsMapOff(SIMD3(0, 0, 0), k, s, 4, v.w) - hand) * wsKeepF(s) + hand
+            a += (c - a) * wsIsoSK
         }
         guard wsIsoK > 0 else { return a }
         let u = c3.transpose * v, r = c3 * SIMD4(isoQ(u, k), 0)            // 3D の回転の前で写して、3D の回転をかけなおす（ドラッグでそのまま回る）
         let hand = (wsMEC + wsMEW * v.w) * s                              // 手前・奥の立方体を手で動かした分は、等角図でも同じに足す（2026-11-30）
         return a + ((SIMD3(r.x, r.y, r.z) - pp) * s + hand - a) * wsIsoK
+    }
+    /// 奥へ・遠近のまま（2026-12-01、ユーザー「間に立方体が 1 つ入るくらい離して」）：真ん中のずれを何倍にするか。
+    //   手前と奥の立方体の真ん中の間 ＝ 手前の半分 ＋ 立方体 1 つ（手前と奥の平均）＋ 奥の半分 ＝ 2H(k手前 ＋ k奥)
+    func wsKeepF(_ s: Double) -> Double {
+        let D = camW, H = Self.half, f = { (w: Double) -> Double in let wc = max(-D + 0.5, min(D - 0.5, w)); return 1 + (1 / (1 - wc / D) - 1) * (1 - self.projBlend) }
+        let kN = f(H), kF = f(-H)
+        let dN = wsMapOff(SIMD3(0, 0, 0), kN, s, 4, H) - (wsMEC + wsMEW * H) * s, dF = wsMapOff(SIMD3(0, 0, 0), kF, s, 4, -H) - (wsMEC - wsMEW * H) * s
+        let cur = simd_length(dN - dF)
+        return cur > 1e-6 ? 2 * H * (kN + kF) * s / cur : 1
     }
     /// 奥は小さく（wsIsoSK）の時の、大きさの比 kr と w のずれの長さ a。k はその点の 4D の遠近の縮み。
     //   手前の立方体（w ＝ ＋H）を 1 にそろえて kr ＝ k／k手前。手前の角 (−H) と奥の角 (＋H) が重なるには a ＝ (1 ＋ k奥／k手前)／2
@@ -1401,9 +1524,10 @@ final class OrigamiState: ObservableObject {
     }
     /// 等角図ふうの点（3D の回転の前）：ふつうは iso4、奥は小さくの時は大きさに遠近の比をかける
     @inline(__always) func isoQ(_ u: SIMD4<Double>, _ k: Double) -> SIMD3<Double> {
-        guard wsIsoSK > 0 else { return Self.iso4(u) }
+        let d = isoDir
+        guard wsIsoSK > 0 else { return (SIMD3(u.x, u.y, u.z) + d * u.w) * Self.isoG }
         let (kr, a) = isoSmall(k)
-        return SIMD3(u.x * kr + u.w * a, u.y * kr + u.w * a, u.z * kr + u.w * a) * Self.isoG
+        return (SIMD3(u.x, u.y, u.z) * kr + d * (u.w * a)) * Self.isoG
     }
     /// 左のたとえ（3D → 2D）の写し方：q ＝ B·u ＋ c（u は左の立方体を X-Z・Y-Z で回したもの）。
     //   奥を出す：z を右で w が写る向き（wsG3）へずらす平らな見取り図。等角図ふう：手前と奥の正方形はそのまま、z を正方形の対角線 (1, 1) へずらす
@@ -1444,7 +1568,7 @@ final class OrigamiState: ObservableObject {
     //   前は入っていなかったので、出す・もどすアニメや、つかんで放したあとの絵が 1 秒 10 コマでカクカクしていた
     var wsSig: [Double] {
         let a = wsMFar + wsMNear + wsVec + wsV.reduce(SIMD3<Double>(0, 0, 0), +), b = wsMFar - wsMNear
-        return [wSpread, xfS, wsAsmK, wsIsoK, wsIsoSK, wsMap ? 1 : 0, wsHatch ? 1 : 0, wsRigid ? 1 : 0, a.x, a.y, a.z, b.x, b.y, b.z, wsEyeN[1].z]
+        return [wSpread, xfS, wsAsmK, wsIsoK, wsIsoSK, wsIsoEK, wsIsoFK, wob4.x, wsMap ? 1 : 0, wsHatch ? 1 : 0, wsRigid ? 1 : 0, a.x, a.y, a.z, b.x, b.y, b.z, wsEyeN[1].z]
     }
     func wsResetAll() { wsVec = Self.wsDef; wsV = [SIMD3<Double>](repeating: .zero, count: 8); wsMFar = .zero; wsMNear = .zero; uiChanged() }
 
@@ -1477,10 +1601,13 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         self.init(n: n, state: state, device: d)
         view.device = d; view.colorPixelFormat = .bgra8Unorm; view.preferredFramesPerSecond = 60
     }
+    static var alive = 0                                                // 確かめ：今ある描く道具の数（録画の裏の窓が捨てられるか）
+    deinit { Self.alive -= 1 }
     init?(n: Int, state: OrigamiState, device d: MTLDevice) {
         guard let q = d.makeCommandQueue() else { return nil }
         self.n = n; st = state; device = d; queue = q; sky = OrigamiSky(device: d, n: min(n, 4)); raster = OrigamiRaster(device: d)
         super.init()
+        Self.alive += 1
         let lib = try! d.makeLibrary(source: tlShader, options: nil)
         let p = MTLRenderPipelineDescriptor()
         p.vertexFunction = lib.makeFunction(name: "tlv"); p.fragmentFunction = lib.makeFunction(name: "tlf"); p.colorAttachments[0].pixelFormat = .bgra8Unorm
@@ -1924,6 +2051,12 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
                 // B：形の外の輪郭ははっきり（少しだけ細く 85%）、立体の中を通る線は細く（50%）＝細くてもわかる。
                 //   この線は明るさを下げると暗い筋に塗られるので、うすさは明るさではなく細さで（1 画素より細い線は自然にうすく見える）
                 fb = 1 + ((isOutline(a, b) ? 0.85 : 0.5) - 1) * Float(smK)
+            }
+            // 4D のかすみ：4D の奥の辺ほど、空気の色へ寄せて うすく細く（面のかすみと同じ。遠くの山の稜線がぼんやりするように）
+            let hz4 = n == 4 ? Float(st.haze4Now) : 0
+            if hz4 > 0 && hl == nil && si < segK.count {
+                let tf = Float(max(0, min(1, ((kHi - segK[si].0) / kSp + (kHi - segK[si].1) / kSp) / 2))) * hz4
+                lc = lc + (SIMD3<Float>(0.55, 0.66, 0.9) - lc) * (0.65 * tf); bright *= 1 - 0.55 * tf; fb *= 1 - 0.35 * tf
             }
             let fbw = fb * w5
             rods.append(TLRod(a: SIMD4(gpu(a), hl == nil && tintK > 0 && n != 5 ? (st.lineTintMode == 2 ? -20 : -10) : 0), b: SIMD4(gpu(b), hl != nil ? hlW : (fbw < 0.999 ? fbw : 0)), col: SIMD4(hl ?? lc, bright)))
@@ -2522,6 +2655,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             let sq4 = SIMD4<Float>((n == 4 ? Float(st.squash4) : 0) * Float(1 - solidK) * F, Float(st.slant3) * Float(1 - solidK) * F, n == 5 ? Float(max(st.netMul, 0.55) * (1 - 0.4 * OrigamiState.smoother(st.progress))) : n == 4 ? Float(st.netMul * (1 - solidK)) : 0, 0)   // 5 次元：重なった所が乗算で濃く
             // w：やわらかい乗算（掛ける色を灰色と白へ寄せる）
             let probeAt = SIMD4<Float>(pcC, Float(st.softMul)), probeBox = SIMD4<Float>(half, Float(st.stripK * (1 - 0.7 * lastSecF)) * F)
+            RasterU.haze = n == 4 ? Float(st.haze4Now) : 0                      // 4D のかすみ（4D の窓だけ・奥を出している間）
             rr.encode(cb, rpd, w, h, u: &u, quads: qb, nq: nq1, order: ob, rods: rb, nr: rods.count, balls: bb, nb: balls.count, lineW: Float(max(0.3, st.lineWidthNow)), lineA: lineA, faceWrite: n == 3 && lastSecF < 0.001 && !(st.intVis > 0.01 && (st.intShape != 0 || st.intMethod == 2)), depth: depth, fx4: fx4, probeAt: probeAt, probeBox: probeBox, squash: sq4, lineFx: SIMD4<Float>(Float(st.lineTint), Float(solidK), Float(st.warmth), 0), cones: cones, marks: marks, nq2: nq1 > 0 ? ord2.count : 0, nAx: nAxRods, shift: SIMD2<Float>(Float(PS.x), Float(PS.y)), intTris: intBatches, intSpheres: intSpheres, markGlue: st.markGlue, ex: SIMD4<Float>(Float(st.depthDeep), Float(st.slantSheen), Float(st.line3W), Float(st.line3K))) { e2 in
                 self.sky?.drawDust(e2, self.st, self.lastOff, eye: eyeW, tanF: tan(22.5 * Double.pi / 180), w: w, h: h, now: now)
                 self.sky?.drawFlash(e2, self.st, w: w, h: h)
@@ -2556,8 +2690,11 @@ struct OrigamiPane: NSViewRepresentable {
     var role = 0                                   // 1：立体を見る時のメインの窓
     final class Holder { var r: OrigamiRenderer? }
     func makeCoordinator() -> Holder { Holder() }
-    func makeNSView(context: Context) -> MTKView { let v = OrigamiMTKView(); v.n = n; v.role = role; v.st = st; let r = OrigamiRenderer(n: n, state: st, view: v); r?.role = role; context.coordinator.r = r; v.delegate = r; (driver ?? st.driver).attach(v); return v }
-    func updateNSView(_ v: MTKView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        if context.environment.origamiRecHost { return RecPaneView(n: n, role: role, st: st) }   // 録画の裏の窓：描いた絵を貼る板
+        let v = OrigamiMTKView(); v.n = n; v.role = role; v.st = st; let r = OrigamiRenderer(n: n, state: st, view: v); r?.role = role; context.coordinator.r = r; v.delegate = r; (driver ?? st.driver).attach(v); return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {}
 }
 
 /// Mac の絵の窓：マウスのドラッグとトラックパッドのつまみを、この窓が直接受ける。
@@ -2791,6 +2928,7 @@ final class FrameDriver: NSObject {
     private var rateT = 0.0, downT = CACurrentMediaTime(), scaleDownT = 0.0, scaleUpT = 0.0
     private(set) var costMs = 0.0, cpuMs = 0.0
     init(st: OrigamiState) { self.st = st }
+    var liveViews: [MTKView] { views.compactMap { $0.v } }                  // 今ある窓（録画で使う）
     func attach(_ v: MTKView) {
         v.isPaused = true; v.enableSetNeedsDisplay = false
         views.removeAll { $0.v == nil }
@@ -2818,11 +2956,21 @@ final class FrameDriver: NSObject {
         rate = r; let f = Float(r)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: f, maximum: f, preferred: f)
     }
+    private var recSkip = 0
     @objc private func step(_ l: CADisplayLink) {
         let t0 = CACurrentMediaTime()
         views.removeAll { $0.v == nil }
+        let rec = OrigamiRecorder.shared
+        if rec.rendering, let st {                                         // 録画の書き出し中：時間は進めない。記録を当てはめて裏で描き直す（表の窓は 6 コマに 1 回）
+            autoreleasepool { rec.renderStep(st) }                         // 1 コマごとに、使った絵をすぐ片づける
+            recSkip += 1
+            if recSkip % 6 == 0 { for w in views { w.v?.draw() } }
+            if rate != 60 { setRate(60) }
+            return
+        }
         st?.tickOnce(l.targetTimestamp)                                    // 動きは「このコマが画面に出る時刻」で進める（毎コマ同じだけ動く＝ゆれない）
         for w in views { w.v?.draw() }
+        if rec.recording, let st { rec.record(st, views.compactMap { $0.v }) }                        // 録画中：変わった値だけ記録（アプリはふつうの速さ・いつもの回数。間は書き出しで混ぜる）
         // 1 コマの重さ＝頭脳（ここで積んだ時間）と GPU の重いほう。画面の 1 回分の 8 割に収まるかで、回数を決める（下げるのはすぐ、上げるのは 1.5 秒ようすを見て）
         let cpu = (CACurrentMediaTime() - t0) * 1000, gpu = (st?.gpuMs[0] ?? 0) + (st?.gpuMs[1] ?? 0)
         // 一瞬の重さ（開いた時・窓の大きさが変わった時など）に引っぱられないよう、1 コマの値は持ち時間の 2 倍で頭打ちに
@@ -2851,5 +2999,488 @@ final class FrameDriver: NSObject {
         else { downT = now }
         if up > rate { if now - rateT > 2 { setRate(up); rateT = now } }
         else if up == rate { rateT = now }
+    }
+}
+
+// 録画（記録 → 描き直し）で毎コマ写す状態の一覧。保存しない動きの値も入れる（キャッシュ・窓の大きさ・カメラ・プリセットの一覧は入れない）。
+//   値を足したら、ここにも 1 行（足さないと、描き直しでその値が録り始めのまま）
+extension OrigamiState {
+    static func recPropList() -> [RecProp] {
+        var a: [RecProp] = []
+        a.append(recProp("progress", \OrigamiState.progress))
+        a.append(recProp("colorP", \OrigamiState.colorP))
+        a.append(recProp("playing", \OrigamiState.playing))
+        a.append(recProp("target", \OrigamiState.target))
+        a.append(recProp("ax", \OrigamiState.ax))
+        a.append(recProp("ay", \OrigamiState.ay))
+        a.append(recProp("zw", \OrigamiState.zw))
+        a.append(recProp("xy", \OrigamiState.xy))
+        a.append(recProp("xz", \OrigamiState.xz))
+        a.append(recProp("yz", \OrigamiState.yz))
+        a.append(recProp("dim5", \OrigamiState.dim5))
+        a.append(recProp("xw5", \OrigamiState.xw5))
+        a.append(recProp("yw5", \OrigamiState.yw5))
+        a.append(recProp("zw5", \OrigamiState.zw5))
+        a.append(recProp("wv5", \OrigamiState.wv5))
+        a.append(recProp("spin5", \OrigamiState.spin5))
+        a.append(recProp("net5", \OrigamiState.net5))
+        a.append(recProp("net5No", \OrigamiState.net5No))
+        a.append(recProp("atlas5Open", \OrigamiState.atlas5Open))
+        a.append(recProp("drag5Roll", \OrigamiState.drag5Roll))
+        a.append(recProp("r5a", \OrigamiState.r5a))
+        a.append(recProp("m5", \OrigamiState.m5))
+        a.append(recProp("tw5", \OrigamiState.tw5))
+        a.append(recProp("spinX", \OrigamiState.spinX))
+        a.append(recProp("spinY", \OrigamiState.spinY))
+        a.append(recProp("spinZW", \OrigamiState.spinZW))
+        a.append(recProp("spinXY", \OrigamiState.spinXY))
+        a.append(recProp("spinXZ", \OrigamiState.spinXZ))
+        a.append(recProp("spinYZ", \OrigamiState.spinYZ))
+        a.append(recProp("loop", \OrigamiState.loop))
+        a.append(recProp("speed", \OrigamiState.speed))
+        a.append(recProp("foldStagger", \OrigamiState.foldStagger))
+        a.append(recProp("asmPose", \OrigamiState.asmPose))
+        a.append(recProp("asmVanish", \OrigamiState.asmVanish))
+        a.append(recProp("asmFree", \OrigamiState.asmFree))
+        a.append(recProp("unfPose", \OrigamiState.unfPose))
+        a.append(recProp("unfFree", \OrigamiState.unfFree))
+        a.append(recProp("asmBasic", \OrigamiState.asmBasic))
+        a.append(recProp("asmLand", \OrigamiState.asmLand))
+        a.append(recProp("asmLastP", \OrigamiState.asmLastP))
+        a.append(recProp("asmSeenUp", \OrigamiState.asmSeenUp))
+        a.append(recProp("asmSeenDown", \OrigamiState.asmSeenDown))
+        a.append(recProp("autoMode", \OrigamiState.autoMode))
+        a.append(recProp("spin4Saved", \OrigamiState.spin4Saved))
+        a.append(recProp("spin3Added", \OrigamiState.spin3Added))
+        a.append(recProp("spin4K", \OrigamiState.spin4K))
+        a.append(recProp("spin4FadeOut", \OrigamiState.spin4FadeOut))
+        a.append(recProp("intExact", \OrigamiState.intExact))
+        a.append(recProp("inSphereDent", \OrigamiState.inSphereDent))
+        a.append(recProp("inSphereDentSharp", \OrigamiState.inSphereDentSharp))
+        a.append(recProp("unf4", \OrigamiState.unf4))
+        a.append(recProp("unf3", \OrigamiState.unf3))
+        a.append(recProp("asm4", \OrigamiState.asm4))
+        a.append(recProp("asm3", \OrigamiState.asm3))
+        a.append(recProp("memUp", \OrigamiState.memUp))
+        a.append(recProp("memDown", \OrigamiState.memDown))
+        a.append(recProp("sep4", \OrigamiState.sep4))
+        a.append(recProp("sep3", \OrigamiState.sep3))
+        a.append(recProp("foldCourse", \OrigamiState.foldCourse))
+        a.append(recProp("courseFromB", \OrigamiState.courseFromB))
+        a.append(recProp("foldMaxStages", \OrigamiState.foldMaxStages))
+        a.append(recProp("autoZoom", \OrigamiState.autoZoom))
+        a.append(recProp("centerOrigin", \OrigamiState.centerOrigin))
+        a.append(recProp("zfNet", \OrigamiState.zfNet))
+        a.append(recProp("zfAsm", \OrigamiState.zfAsm))
+        a.append(recProp("zfXp", \OrigamiState.zfXp))
+        a.append(recProp("depth3", \OrigamiState.depth3))
+        a.append(recProp("depthDeep", \OrigamiState.depthDeep))
+        a.append(recProp("line3W", \OrigamiState.line3W))
+        a.append(recProp("line3K", \OrigamiState.line3K))
+        a.append(recProp("slantSheen", \OrigamiState.slantSheen))
+        a.append(recProp("mul4", \OrigamiState.mul4))
+        a.append(recProp("glow4", \OrigamiState.glow4))
+        a.append(recProp("glass4", \OrigamiState.glass4))
+        a.append(recProp("netSolid", \OrigamiState.netSolid))
+        a.append(recProp("fantasy", \OrigamiState.fantasy))
+        a.append(recProp("netMul", \OrigamiState.netMul))
+        a.append(recProp("intOn", \OrigamiState.intOn))
+        a.append(recProp("intPaused", \OrigamiState.intPaused))
+        a.append(recProp("intT", \OrigamiState.intT))
+        a.append(recProp("intN", \OrigamiState.intN))
+        a.append(recProp("intPace", \OrigamiState.intPace))
+        a.append(recProp("intLidMode", \OrigamiState.intLidMode))
+        a.append(recProp("intOutOpp", \OrigamiState.intOutOpp))
+        a.append(recProp("intFly", \OrigamiState.intFly))
+        a.append(recProp("intColor", \OrigamiState.intColor))
+        a.append(recProp("intBallSpin", \OrigamiState.intBallSpin))
+        a.append(recProp("intStars", \OrigamiState.intStars))
+        a.append(recProp("intLook", \OrigamiState.intLook))
+        a.append(recProp("intAmount", \OrigamiState.intAmount))
+        a.append(recProp("intAxes", \OrigamiState.intAxes))
+        a.append(recProp("intItems", \OrigamiState.intItems))
+        a.append(recProp("intPreview", \OrigamiState.intPreview))
+        a.append(recProp("diceMode", \OrigamiState.diceMode))
+        a.append(recProp("diceOneShot", \OrigamiState.diceOneShot))
+        a.append(recProp("diceFaces", \OrigamiState.diceFaces))
+        a.append(recProp("diceRes", \OrigamiState.diceRes))
+        a.append(recProp("diceFlash", \OrigamiState.diceFlash))
+        a.append(recProp("diceHist", \OrigamiState.diceHist))
+        a.append(recProp("diceCount24", \OrigamiState.diceCount24))
+        a.append(recProp("diceCount48", \OrigamiState.diceCount48))
+        a.append(recProp("diceRoll", \OrigamiState.diceRoll))
+        a.append(recProp("diceHold", \OrigamiState.diceHold))
+        a.append(recProp("diceEyeK", \OrigamiState.diceEyeK))
+        a.append(recProp("diceDim", \OrigamiState.diceDim))
+        a.append(recProp("inSphereColor", \OrigamiState.inSphereColor))
+        a.append(recProp("inSphereTouch", \OrigamiState.inSphereTouch))
+        a.append(recProp("inSphereTouchCol", \OrigamiState.inSphereTouchCol))
+        a.append(recProp("inSphere120", \OrigamiState.inSphere120))
+        a.append(recProp("inSphereLat", \OrigamiState.inSphereLat))
+        a.append(recProp("inSphereCone", \OrigamiState.inSphereCone))
+        a.append(recProp("inSphereLon", \OrigamiState.inSphereLon))
+        a.append(recProp("inSphereGlass", \OrigamiState.inSphereGlass))
+        a.append(recProp("inSphereLayers", \OrigamiState.inSphereLayers))
+        a.append(recProp("inSphere", \OrigamiState.inSphere))
+        a.append(recProp("intOnce", \OrigamiState.intOnce))
+        a.append(recProp("intView", \OrigamiState.intView))
+        a.append(recProp("intShape", \OrigamiState.intShape))
+        a.append(recProp("waterReal", \OrigamiState.waterReal))
+        a.append(recProp("intMethod", \OrigamiState.intMethod))
+        a.append(recProp("ballR", \OrigamiState.ballR))
+        a.append(recProp("ballsAuto", \OrigamiState.ballsAuto))
+        a.append(recProp("ballGravMode", \OrigamiState.ballGravMode))
+        a.append(recProp("ballG", \OrigamiState.ballG))
+        a.append(recProp("ballsDropT", \OrigamiState.ballsDropT))
+        a.append(recProp("ballsSeed", \OrigamiState.ballsSeed))
+        a.append(recProp("ballsRev", \OrigamiState.ballsRev))
+        a.append(recProp("ballsNoRoom", \OrigamiState.ballsNoRoom))
+        a.append(recProp("ballPlay", \OrigamiState.ballPlay))
+        a.append(recProp("bilR", \OrigamiState.bilR))
+        a.append(recProp("bilSpeed", \OrigamiState.bilSpeed))
+        a.append(recProp("bilGrav", \OrigamiState.bilGrav))
+        a.append(recProp("bilColor", \OrigamiState.bilColor))
+        a.append(recProp("bilMarkCol", \OrigamiState.bilMarkCol))
+        a.append(recProp("bilWall", \OrigamiState.bilWall))
+        a.append(recProp("bilWallAx", \OrigamiState.bilWallAx))
+        a.append(recProp("bilTiltAx", \OrigamiState.bilTiltAx))
+        a.append(recProp("bilAngle", \OrigamiState.bilAngle))
+        a.append(recProp("bilRandInfo", \OrigamiState.bilRandInfo))
+        a.append(recProp("bilRandDir", \OrigamiState.bilRandDir))
+        a.append(recProp("bilRandQ", \OrigamiState.bilRandQ))
+        a.append(recProp("bilWallTrail", \OrigamiState.bilWallTrail))
+        a.append(recProp("bilTrail", \OrigamiState.bilTrail))
+        a.append(recProp("ballPlayLast", \OrigamiState.ballPlayLast))
+        a.append(recProp("waterT", \OrigamiState.waterT))
+        a.append(recProp("waterTT", \OrigamiState.waterTT))
+        a.append(recProp("waterH", \OrigamiState.waterH))
+        a.append(recProp("waterPhase", \OrigamiState.waterPhase))
+        a.append(recProp("waterOut", \OrigamiState.waterOut))
+        a.append(recProp("waterPour", \OrigamiState.waterPour))
+        a.append(recProp("drainMode", \OrigamiState.drainMode))
+        a.append(recProp("holesOpenSet", \OrigamiState.holesOpenSet))
+        a.append(recProp("waterExplode", \OrigamiState.waterExplode))
+        a.append(recProp("wsByDepth", \OrigamiState.wsByDepth))
+        a.append(recProp("wsHatch", \OrigamiState.wsHatch))
+        a.append(recProp("wsMap", \OrigamiState.wsMap))
+        a.append(recProp("wsLos", \OrigamiState.wsLos))
+        a.append(recProp("wsRigid", \OrigamiState.wsRigid))
+        a.append(recProp("wsIso", \OrigamiState.wsIso))
+        a.append(recProp("wsIsoK", \OrigamiState.wsIsoK))
+        a.append(recProp("wsIsoSmall", \OrigamiState.wsIsoSmall))
+        a.append(recProp("wsIsoSK", \OrigamiState.wsIsoSK))
+        a.append(recProp("wsIsoEdge", \OrigamiState.wsIsoEdge))
+        a.append(recProp("wsIsoEK", \OrigamiState.wsIsoEK))
+        a.append(recProp("wsIsoFace", \OrigamiState.wsIsoFace))
+        a.append(recProp("wsIsoFK", \OrigamiState.wsIsoFK))
+        a.append(recProp("wob4On", \OrigamiState.wob4On))
+        a.append(recProp("wob4Amt", \OrigamiState.wob4Amt))
+        a.append(recProp("wob4T", \OrigamiState.wob4T))
+        a.append(recProp("wob4K", \OrigamiState.wob4K))
+        a.append(recProp("wob4", \OrigamiState.wob4))
+        a.append(recProp("haze4On", \OrigamiState.haze4On))
+        a.append(recProp("haze4Amt", \OrigamiState.haze4Amt))
+        a.append(recProp("haze4K", \OrigamiState.haze4K))
+        a.append(recProp("wsAutoSpin", \OrigamiState.wsAutoSpin))
+        a.append(recProp("wsAutoLoop", \OrigamiState.wsAutoLoop))
+        a.append(recProp("wsSpinDone", \OrigamiState.wsSpinDone))
+        a.append(recProp("wsSpinTarget", \OrigamiState.wsSpinTarget))
+        a.append(recProp("wsSpinAimed", \OrigamiState.wsSpinAimed))
+        a.append(recProp("wsAsm", \OrigamiState.wsAsm))
+        a.append(recProp("wsAuto", \OrigamiState.wsAuto))
+        a.append(recProp("wsAutoDir", \OrigamiState.wsAutoDir))
+        a.append(recProp("wsAutoAz", \OrigamiState.wsAutoAz))
+        a.append(recProp("wsAutoEl", \OrigamiState.wsAutoEl))
+        a.append(recProp("wsAutoAmt", \OrigamiState.wsAutoAmt))
+        a.append(recProp("wsDepth", \OrigamiState.wsDepth))
+        a.append(recProp("wsTrue", \OrigamiState.wsTrue))
+        a.append(recProp("xpFree", \OrigamiState.xpFree))
+        a.append(recProp("waterXpMode", \OrigamiState.waterXpMode))
+        a.append(recProp("waterVent", \OrigamiState.waterVent))
+        a.append(recProp("waterCyc", \OrigamiState.waterCyc))
+        a.append(recProp("waterDOpen", \OrigamiState.waterDOpen))
+        a.append(recProp("waterHEq", \OrigamiState.waterHEq))
+        a.append(recProp("waterEmptyT", \OrigamiState.waterEmptyT))
+        a.append(recProp("waterLid", \OrigamiState.waterLid))
+        a.append(recProp("waterBLid", \OrigamiState.waterBLid))
+        a.append(recProp("waterVD", \OrigamiState.waterVD))
+        a.append(recProp("waterSD", \OrigamiState.waterSD))
+        a.append(recProp("waterBurst", \OrigamiState.waterBurst))
+        a.append(recProp("waterGlugN", \OrigamiState.waterGlugN))
+        a.append(recProp("waterPrevPhase", \OrigamiState.waterPrevPhase))
+        a.append(recProp("waterVented", \OrigamiState.waterVented))
+        a.append(recProp("waterNS", \OrigamiState.waterNS))
+        a.append(recProp("waterNSRes", \OrigamiState.waterNSRes))
+        a.append(recProp("waterFree", \OrigamiState.waterFree))
+        a.append(recProp("gravX", \OrigamiState.gravX))
+        a.append(recProp("gravY", \OrigamiState.gravY))
+        a.append(recProp("gravZ", \OrigamiState.gravZ))
+        a.append(recProp("gravW", \OrigamiState.gravW))
+        a.append(recProp("gravGrabW", \OrigamiState.gravGrabW))
+        a.append(recProp("gravGrabDir", \OrigamiState.gravGrabDir))
+        a.append(recProp("gravHandleShow", \OrigamiState.gravHandleShow))
+        a.append(recProp("gravGrab", \OrigamiState.gravGrab))
+        a.append(recProp("waterGravMode", \OrigamiState.waterGravMode))
+        a.append(recProp("waterG", \OrigamiState.waterG))
+        a.append(recProp("waterPourRate", \OrigamiState.waterPourRate))
+        a.append(recProp("waterPourX", \OrigamiState.waterPourX))
+        a.append(recProp("waterPourY", \OrigamiState.waterPourY))
+        a.append(recProp("waterPourZ", \OrigamiState.waterPourZ))
+        a.append(recProp("waterLidSet", \OrigamiState.waterLidSet))
+        a.append(recProp("waterBottomSet", \OrigamiState.waterBottomSet))
+        a.append(recProp("waterPourHold", \OrigamiState.waterPourHold))
+        a.append(recProp("waterGDir", \OrigamiState.waterGDir))
+        a.append(recProp("waterGDirInit", \OrigamiState.waterGDirInit))
+        a.append(recProp("waterEntry4", \OrigamiState.waterEntry4))
+        a.append(recProp("waterPauseT", \OrigamiState.waterPauseT))
+        a.append(recProp("waterPauseK", \OrigamiState.waterPauseK))
+        a.append(recProp("waterGDir3", \OrigamiState.waterGDir3))
+        a.append(recProp("waterN3", \OrigamiState.waterN3))
+        a.append(recProp("waterN3V", \OrigamiState.waterN3V))
+        a.append(recProp("waterEntry3", \OrigamiState.waterEntry3))
+        a.append(recProp("waterSlice", \OrigamiState.waterSlice))
+        a.append(recProp("waterSlicePos", \OrigamiState.waterSlicePos))
+        a.append(recProp("waterVort", \OrigamiState.waterVort))
+        a.append(recProp("waterDrainH", \OrigamiState.waterDrainH))
+        a.append(recProp("drainSize", \OrigamiState.drainSize))
+        a.append(recProp("waterSwirl", \OrigamiState.waterSwirl))
+        a.append(recProp("nsPrevM4", \OrigamiState.nsPrevM4))
+        a.append(recProp("nsPrevW", \OrigamiState.nsPrevW))
+        a.append(recProp("waterDragIdle", \OrigamiState.waterDragIdle))
+        a.append(recProp("waterShakeAcc", \OrigamiState.waterShakeAcc))
+        a.append(recProp("waterShakeV", \OrigamiState.waterShakeV))
+        a.append(recProp("nsLagM4", \OrigamiState.nsLagM4))
+        a.append(recProp("waterPourForce", \OrigamiState.waterPourForce))
+        a.append(recProp("waterRainbow", \OrigamiState.waterRainbow))
+        a.append(recProp("waterHeavy", \OrigamiState.waterHeavy))
+        a.append(recProp("waterRainbowCell", \OrigamiState.waterRainbowCell))
+        a.append(recProp("waterRainbowClear", \OrigamiState.waterRainbowClear))
+        a.append(recProp("waterRainbowMarble", \OrigamiState.waterRainbowMarble))
+        a.append(recProp("waterRainbowConc", \OrigamiState.waterRainbowConc))
+        a.append(recProp("waterRainbowStripe", \OrigamiState.waterRainbowStripe))
+        a.append(recProp("waterRainbowDye", \OrigamiState.waterRainbowDye))
+        a.append(recProp("waterRainbowFlat", \OrigamiState.waterRainbowFlat))
+        a.append(recProp("waterGloss", \OrigamiState.waterGloss))
+        a.append(recProp("waterNSFlow", \OrigamiState.waterNSFlow))
+        a.append(recProp("waterSyrup", \OrigamiState.waterSyrup))
+        a.append(recProp("waterNu", \OrigamiState.waterNu))
+        a.append(recProp("waterSlosh", \OrigamiState.waterSlosh))
+        a.append(recProp("nsVTarget", \OrigamiState.nsVTarget))
+        a.append(recProp("nsPrevT", \OrigamiState.nsPrevT))
+        a.append(recProp("nsPrevPhase", \OrigamiState.nsPrevPhase))
+        a.append(recProp("nsBubbles", \OrigamiState.nsBubbles))
+        a.append(recProp("nsBubbleSeed", \OrigamiState.nsBubbleSeed))
+        a.append(recProp("nsBubbleAcc", \OrigamiState.nsBubbleAcc))
+        a.append(recProp("nsAirPrev", \OrigamiState.nsAirPrev))
+        a.append(recProp("nsAirN", \OrigamiState.nsAirN))
+        a.append(recProp("nsAirRID", \OrigamiState.nsAirRID))
+        a.append(recProp("nsAirSkip", \OrigamiState.nsAirSkip))
+        a.append(recProp("nsVbrHigh", \OrigamiState.nsVbrHigh))
+        a.append(recProp("waterFillMaxNow", \OrigamiState.waterFillMaxNow))
+        a.append(recProp("nsWellK", \OrigamiState.nsWellK))
+        a.append(recProp("nsWellPh", \OrigamiState.nsWellPh))
+        a.append(recProp("holeDA", \OrigamiState.holeDA))
+        a.append(recProp("holeVA", \OrigamiState.holeVA))
+        a.append(recProp("holeDHL", \OrigamiState.holeDHL))
+        a.append(recProp("holeVHL", \OrigamiState.holeVHL))
+        a.append(recProp("holeLastT", \OrigamiState.holeLastT))
+        a.append(recProp("holeShow", \OrigamiState.holeShow))
+        a.append(recProp("intFront", \OrigamiState.intFront))
+        a.append(recProp("intBack", \OrigamiState.intBack))
+        a.append(recProp("intFilling", \OrigamiState.intFilling))
+        a.append(recProp("secOn", \OrigamiState.secOn))
+        a.append(recProp("shapeOn", \OrigamiState.shapeOn))
+        a.append(recProp("shapeKind", \OrigamiState.shapeKind))
+        a.append(recProp("shapeMainProj", \OrigamiState.shapeMainProj))
+        a.append(recProp("shapePlay", \OrigamiState.shapePlay))
+        a.append(recProp("shapeShadowOn", \OrigamiState.shapeShadowOn))
+        a.append(recProp("shapeGlowOn", \OrigamiState.shapeGlowOn))
+        a.append(recProp("shapeGlowAlpha", \OrigamiState.shapeGlowAlpha))
+        a.append(recProp("shapeShadowAlpha", \OrigamiState.shapeShadowAlpha))
+        a.append(recProp("shapeShadowMode", \OrigamiState.shapeShadowMode))
+        a.append(recProp("shapeCut", \OrigamiState.shapeCut))
+        a.append(recProp("shapeLayKind", \OrigamiState.shapeLayKind))
+        a.append(recProp("shapeAnaKind", \OrigamiState.shapeAnaKind))
+        a.append(recProp("secPos", \OrigamiState.secPos))
+        a.append(recProp("secPlay", \OrigamiState.secPlay))
+        a.append(recProp("secDirSign", \OrigamiState.secDirSign))
+        a.append(recProp("secInfo", \OrigamiState.secInfo))
+        a.append(recProp("smartLine", \OrigamiState.smartLine))
+        a.append(recProp("softMul", \OrigamiState.softMul))
+        a.append(recProp("warmth", \OrigamiState.warmth))
+        a.append(recProp("squash4", \OrigamiState.squash4))
+        a.append(recProp("slant3", \OrigamiState.slant3))
+        a.append(recProp("lineTint", \OrigamiState.lineTint))
+        a.append(recProp("lineTintMode", \OrigamiState.lineTintMode))
+        a.append(recProp("line4", \OrigamiState.line4))
+        a.append(recProp("line4K", \OrigamiState.line4K))
+        a.append(recProp("lineWidthNet", \OrigamiState.lineWidthNet))
+        a.append(recProp("lineWidthSolid", \OrigamiState.lineWidthSolid))
+        a.append(recProp("inSphereWireW", \OrigamiState.inSphereWireW))
+        a.append(recProp("inSphereDepth", \OrigamiState.inSphereDepth))
+        a.append(recProp("inSphereFilm", \OrigamiState.inSphereFilm))
+        a.append(recProp("inSphereTone", \OrigamiState.inSphereTone))
+        a.append(recProp("inSphereAppear", \OrigamiState.inSphereAppear))
+        a.append(recProp("line4W", \OrigamiState.line4W))
+        a.append(recProp("reflSelf", \OrigamiState.reflSelf))
+        a.append(recProp("stripK", \OrigamiState.stripK))
+        a.append(recProp("unfoldK", \OrigamiState.unfoldK))
+        a.append(recProp("loopDir", \OrigamiState.loopDir))
+        a.append(recProp("perspMode", \OrigamiState.perspMode))
+        a.append(recProp("projBlend", \OrigamiState.projBlend))
+        a.append(recProp("presetPar", \OrigamiState.presetPar))
+        a.append(recProp("presetHold", \OrigamiState.presetHold))
+        a.append(recProp("viewSel", \OrigamiState.viewSel))
+        a.append(recProp("faceSide", \OrigamiState.faceSide))
+        a.append(recProp("sideShown", \OrigamiState.sideShown))
+        a.append(recProp("viewProj", \OrigamiState.viewProj))
+        a.append(recProp("cycling", \OrigamiState.cycling))
+        a.append(recProp("cyclePeriod", \OrigamiState.cyclePeriod))
+        a.append(recProp("cyclePhase", \OrigamiState.cyclePhase))
+        a.append(recProp("tween", \OrigamiState.tween))
+        a.append(recProp("left3DAll", \OrigamiState.left3DAll))
+        a.append(recProp("displayMode", \OrigamiState.displayMode))
+        a.append(recProp("swapViews", \OrigamiState.swapViews))
+        a.append(recProp("wireOnly", \OrigamiState.wireOnly))
+        a.append(recProp("ehOn", \OrigamiState.ehOn))
+        a.append(recProp("ehNear", \OrigamiState.ehNear))
+        a.append(recProp("ehFar", \OrigamiState.ehFar))
+        a.append(recProp("ehNearOn", \OrigamiState.ehNearOn))
+        a.append(recProp("ehFarOn", \OrigamiState.ehFarOn))
+        a.append(recProp("ehCells", \OrigamiState.ehCells))
+        a.append(recProp("ehWidthOther", \OrigamiState.ehWidthOther))
+        a.append(recProp("ehWidthNear", \OrigamiState.ehWidthNear))
+        a.append(recProp("ehWidthFar", \OrigamiState.ehWidthFar))
+        a.append(recProp("userPts", \OrigamiState.userPts))
+        a.append(recProp("ptRev", \OrigamiState.ptRev))
+        a.append(recProp("ptLabels", \OrigamiState.ptLabels))
+        a.append(recProp("ptLeft", \OrigamiState.ptLeft))
+        a.append(recProp("ptStatus", \OrigamiState.ptStatus))
+        a.append(recProp("ptSize", \OrigamiState.ptSize))
+        a.append(recProp("markNear", \OrigamiState.markNear))
+        a.append(recProp("markFar", \OrigamiState.markFar))
+        a.append(recProp("markSize", \OrigamiState.markSize))
+        a.append(recProp("markShowNear", \OrigamiState.markShowNear))
+        a.append(recProp("markShowFar", \OrigamiState.markShowFar))
+        a.append(recProp("markGlue", \OrigamiState.markGlue))
+        a.append(recProp("markSame", \OrigamiState.markSame))
+        a.append(recProp("markMagnet", \OrigamiState.markMagnet))
+        a.append(recProp("markFlash", \OrigamiState.markFlash))
+        a.append(recProp("markAlign", \OrigamiState.markAlign))
+        a.append(recProp("markWasAligned", \OrigamiState.markWasAligned))
+        a.append(recProp("markFlashT", \OrigamiState.markFlashT))
+        a.append(recProp("inSphereSpin", \OrigamiState.inSphereSpin))
+        a.append(recProp("inSphereSpinSpeed", \OrigamiState.inSphereSpinSpeed))
+        a.append(recProp("inSphereDiff", \OrigamiState.inSphereDiff))
+        a.append(recProp("inSphereRatio", \OrigamiState.inSphereRatio))
+        a.append(recProp("inSphereHopf", \OrigamiState.inSphereHopf))
+        a.append(recProp("inSphereFlash", \OrigamiState.inSphereFlash))
+        a.append(recProp("inSphereT", \OrigamiState.inSphereT))
+        a.append(recProp("animXW", \OrigamiState.animXW))
+        a.append(recProp("animYW", \OrigamiState.animYW))
+        a.append(recProp("animZW", \OrigamiState.animZW))
+        a.append(recProp("editPP", \OrigamiState.editPP))
+        a.append(recProp("ppStops", \OrigamiState.ppStops))
+        a.append(recProp("ppSec", \OrigamiState.ppSec))
+        a.append(recProp("ppCycle", \OrigamiState.ppCycle))
+        a.append(recProp("ppEase", \OrigamiState.ppEase))
+        a.append(recProp("ppSine", \OrigamiState.ppSine))
+        a.append(recProp("ppSpring", \OrigamiState.ppSpring))
+        a.append(recProp("ppTurn", \OrigamiState.ppTurn))
+        a.append(recProp("ppRunning", \OrigamiState.ppRunning))
+        a.append(recProp("pp", \OrigamiState.pp))
+        a.append(recProp("ppOnceFwd", \OrigamiState.ppOnceFwd))
+        a.append(recProp("showAxes", \OrigamiState.showAxes))
+        a.append(recProp("panelOpen", \OrigamiState.panelOpen))
+        a.append(recProp("panelLeft", \OrigamiState.panelLeft))
+        a.append(recProp("panelTab", \OrigamiState.panelTab))
+        a.append(recProp("raster", \OrigamiState.raster))
+        a.append(recProp("split", \OrigamiState.split))
+        a.append(recProp("camW", \OrigamiState.camW))
+        a.append(recProp("look", \OrigamiState.look))
+        a.append(recProp("shine", \OrigamiState.shine))
+        a.append(recProp("shineK", \OrigamiState.shineK))
+        a.append(recProp("shineSpread", \OrigamiState.shineSpread))
+        a.append(recProp("shineAz", \OrigamiState.shineAz))
+        a.append(recProp("shineEl", \OrigamiState.shineEl))
+        a.append(recProp("glare", \OrigamiState.glare))
+        a.append(recProp("vivid", \OrigamiState.vivid))
+        a.append(recProp("envK", \OrigamiState.envK))
+        a.append(recProp("deep", \OrigamiState.deep))
+        a.append(recProp("inner", \OrigamiState.inner))
+        a.append(recProp("spaceMode", \OrigamiState.spaceMode))
+        a.append(recProp("starsPct", \OrigamiState.starsPct))
+        a.append(recProp("bgSpace", \OrigamiState.bgSpace))
+        a.append(recProp("meshOn", \OrigamiState.meshOn))
+        a.append(recProp("gridN", \OrigamiState.gridN))
+        a.append(recProp("flashT", \OrigamiState.flashT))
+        a.append(recProp("lastProg", \OrigamiState.lastProg))
+        a.append(recProp("net", \OrigamiState.net))
+        a.append(recProp("atlasOpen", \OrigamiState.atlasOpen))
+        a.append(recProp("netMorph", \OrigamiState.netMorph))
+        a.append(recProp("netMorphFoldAfter", \OrigamiState.netMorphFoldAfter))
+        a.append(recProp("netAnim", \OrigamiState.netAnim))
+        a.append(recProp("pal3", \OrigamiState.pal3))
+        a.append(recProp("pal4", \OrigamiState.pal4))
+        a.append(recProp("palComp", \OrigamiState.palComp))
+        a.append(recProp("palCompCenter", \OrigamiState.palCompCenter))
+        a.append(recProp("axisSyncOn", \OrigamiState.axisSyncOn))
+        a.append(recProp("axisSyncMinus", \OrigamiState.axisSyncMinus))
+        a.append(recProp("palSel", \OrigamiState.palSel))
+        a.append(recProp("zoom", \OrigamiState.zoom))
+        a.append(recProp("pan", \OrigamiState.pan))
+        a.append(recProp("panPad", \OrigamiState.panPad))
+        a.append(recProp("xyManualOff", \OrigamiState.xyManualOff))
+        a.append(recProp("rotRev", \OrigamiState.rotRev))
+        a.append(recProp("pend", \OrigamiState.pend))
+        a.append(recProp("stepRemain", \OrigamiState.stepRemain))
+        a.append(recProp("stepVel", \OrigamiState.stepVel))
+        a.append(recProp("view3", \OrigamiState.view3))
+        a.append(recProp("refitReq", \OrigamiState.refitReq))
+        a.append(recProp("refitSeq", \OrigamiState.refitSeq))
+        a.append(recProp("m4", \OrigamiState.m4))
+        a.append(recProp("r4a", \OrigamiState.r4a))
+        a.append(recProp("c3", \OrigamiState.c3))
+        a.append(recProp("l3", \OrigamiState.l3))
+        a.append(recProp("rxy", \OrigamiState.rxy))
+        a.append(recProp("explodeRaw", \OrigamiState.explodeRaw))
+        a.append(recProp("xpStagger", \OrigamiState.xpStagger))
+        a.append(recProp("xpDistK", \OrigamiState.xpDistK))
+        a.append(recProp("xpAnim", \OrigamiState.xpAnim))
+        a.append(recProp("labels", \OrigamiState.labels))
+        a.append(recProp("counting", \OrigamiState.counting))
+        a.append(recProp("countIdx", \OrigamiState.countIdx))
+        a.append(recProp("countPhase", \OrigamiState.countPhase))
+        a.append(recProp("countT", \OrigamiState.countT))
+        a.append(recProp("wsSC", \OrigamiState.wsSC))
+        a.append(recProp("xfSC", \OrigamiState.xfSC))
+        a.append(recProp("wsA3", \OrigamiState.wsA3))
+        a.append(recProp("wsA4", \OrigamiState.wsA4))
+        a.append(recProp("wsBx", \OrigamiState.wsBx))
+        a.append(recProp("wsBy", \OrigamiState.wsBy))
+        a.append(recProp("wsBz", \OrigamiState.wsBz))
+        a.append(recProp("wsBw", \OrigamiState.wsBw))
+        a.append(recProp("wsM", \OrigamiState.wsM))
+        a.append(recProp("wsMAuto", \OrigamiState.wsMAuto))
+        a.append(recProp("wsAnyM", \OrigamiState.wsAnyM))
+        a.append(recProp("wsVec", \OrigamiState.wsVec))
+        a.append(recProp("wsGrab", \OrigamiState.wsGrab))
+        a.append(recProp("wsVecE", \OrigamiState.wsVecE))
+        a.append(recProp("wsV", \OrigamiState.wsV))
+        a.append(recProp("wsGrabCell", \OrigamiState.wsGrabCell))
+        a.append(recProp("wsAsmK", \OrigamiState.wsAsmK))
+        a.append(recProp("wsRefSet", \OrigamiState.wsRefSet))
+        a.append(recProp("wsEyeLock", \OrigamiState.wsEyeLock))
+        a.append(recProp("wsSCPrev", \OrigamiState.wsSCPrev))
+        a.append(recProp("wsRc", \OrigamiState.wsRc))
+        a.append(recProp("wsEyeN", \OrigamiState.wsEyeN))
+        a.append(recProp("wsMFar", \OrigamiState.wsMFar))
+        a.append(recProp("wsMNear", \OrigamiState.wsMNear))
+        a.append(recProp("wsMEC", \OrigamiState.wsMEC))
+        a.append(recProp("wsMEW", \OrigamiState.wsMEW))
+        a.append(recProp("wsG3", \OrigamiState.wsG3))
+        a.append(recProp("wsDragMode", \OrigamiState.wsDragMode))
+        a.append(recProp("wsRefC3", \OrigamiState.wsRefC3))
+        return a
     }
 }

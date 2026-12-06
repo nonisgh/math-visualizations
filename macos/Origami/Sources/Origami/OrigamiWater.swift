@@ -806,7 +806,7 @@ extension OrigamiRenderer {
                     pbE = max(pb, max(0, min(1, t / H2)))
                 }
                 let w = max(-D + 0.5, min(D - 0.5, v.w)), kk = 1 + (1 / (1 - w / D) - 1) * (1 - pbE)
-                var r = SIMD3(v.x * kk, v.y * kk, v.z * kk)
+                var r = SIMD3(v.x * kk, v.y * kk, v.z * kk) + st.wob4 * (1 - kk)   // 4D の視差ゆらし
                 if wsS > 0 && mapOn { r += st.wsMapOff4(r, kk, wsS, v) }
                 else if wsS > 0 {
                     let dd: Double = byD ? v.w : ww
@@ -885,15 +885,19 @@ extension OrigamiRenderer {
             // 4D の空気の泡：4 次元の小さな玉を写した 3D の小さな玉（水の面として描く＝ふちが光って、すけて見える。うすい水と同じすけ方）
             if real {
                 // 単位の玉の点は 1 回だけ作って使い回す（泡がたくさんの時に、毎コマ配列を作り直して重くなっていた）
-                let US = OrigamiRenderer.bubbleSphere, NBT = OrigamiRenderer.bubNT, NBP = OrigamiRenderer.bubNP
-                wtris.reserveCapacity(wtris.count + st.nsBubbles.count * NBT * NBP * 6)
+                // 泡が少ない時は、大きめの泡だけ細かい玉（8×16）で描く＝ふちがまるく見える（多い時は重くならないように 5×10 のまま）
+                let fineOK = st.nsBubbles.count <= OrigamiRenderer.bubFineMax, bdx = Double(ns.par.dx)
+                wtris.reserveCapacity(wtris.count + st.nsBubbles.count * (fineOK ? OrigamiRenderer.bubFineNT * OrigamiRenderer.bubFineNP : OrigamiRenderer.bubNT * OrigamiRenderer.bubNP) * 6)
                 for bb in st.nsBubbles {
-                    let r0 = st.place([bb.p.x, bb.p.y, bb.p.z, bb.p.w], 4), C = r0.0, rr = bb.r * r0.1 * min(1, bb.age * 6)   // 生まれた時は小さくふくらむ
+                    let r0 = st.place([bb.p.x, bb.p.y, bb.p.z, bb.p.w], 4), C = r0.0, rr = bb.r * r0.1 * min(1, bb.age * 6) * OrigamiRenderer.bubTestK   // 生まれた時は小さくふくらむ
                     guard rr > 1e-4 else { continue }
+                    let fine = fineOK && bb.r * min(1, bb.age * 6) * OrigamiRenderer.bubTestK > 0.25 * bdx
+                    let US = fine ? OrigamiRenderer.bubbleSphereFine : OrigamiRenderer.bubbleSphere
+                    let NBT = fine ? OrigamiRenderer.bubFineNT : OrigamiRenderer.bubNT, NBP = fine ? OrigamiRenderer.bubFineNP : OrigamiRenderer.bubNP
                     for i in 0..<NBT { for j in 0..<NBP {
                         let j1 = (j + 1) % NBP, a = US[i * NBP + j], b = US[(i + 1) * NBP + j], c = US[(i + 1) * NBP + j1], d = US[i * NBP + j1]
                         let pa = gpuW(C + a * rr), pb = gpuW(C + b * rr), pc = gpuW(C + c * rr), pd = gpuW(C + d * rr)
-                        let na = SIMD4<Float>(gpuW(a), 1), nb = SIMD4<Float>(gpuW(b), 1), nc = SIMD4<Float>(gpuW(c), 1), nd = SIMD4<Float>(gpuW(d), 1)
+                        let na = SIMD4<Float>(gpuW(a), 1.25), nb = SIMD4<Float>(gpuW(b), 1.25), nc = SIMD4<Float>(gpuW(c), 1.25), nd = SIMD4<Float>(gpuW(d), 1.25)   // 1.25：水面（kind 1）のうちの泡の印
                         wtris.append(IntVert(p: SIMD4(pa, 0.3), c: na)); wtris.append(IntVert(p: SIMD4(pb, 0.3), c: nb)); wtris.append(IntVert(p: SIMD4(pc, 0.3), c: nc))
                         wtris.append(IntVert(p: SIMD4(pa, 0.3), c: na)); wtris.append(IntVert(p: SIMD4(pc, 0.3), c: nc)); wtris.append(IntVert(p: SIMD4(pd, 0.3), c: nd))
                     } }
@@ -1721,7 +1725,8 @@ extension OrigamiRenderer {
             // 手前と奥の色の水：4 つめに入り切り、5・6 番に 4D の奥・手前の胞の色、7・8 番に左の窓の奥（−z）・手前（＋z）の面の色
             //   4 つめの y はレインボーの水のすけ具合（いつも入れる）
             let gradOn = st.waterRainbow && st.waterRainbowCell && !st.waterRainbowDye && !st.waterRainbowFlat
-            ring.append(SIMD4<Float>(gradOn ? 1 : 0, Float(st.waterRainbowClear), 0, 0))
+            let oitOn = st.waterRainbow && !(st.waterRainbowFlat || st.waterRainbowDye) && st.waterRainbowClear > 0.01   // すけるレインボーの水は、順番に関係なく重ねる（z に印）
+            ring.append(SIMD4<Float>(gradOn ? 1 : 0, Float(st.waterRainbowClear), oitOn ? 1 : 0, 0))
             if gradOn {
                 let g4 = st.waterGrad(4), g3 = st.waterGrad(3), f4 = g4.far, n4 = g4.near, f3 = g3.far, n3 = g3.near
                 ring.append(SIMD4<Float>(f4, 0)); ring.append(SIMD4<Float>(n4, 0)); ring.append(SIMD4<Float>(f3, 0)); ring.append(SIMD4<Float>(n3, 0))
@@ -1768,6 +1773,7 @@ extension OrigamiRenderer {
             }
             if d == 2 && st.waterRainbow { wb.pos4 = Array(wq4.prefix(wtris.count)) }   // 3 次元の窓：画素ごとに箱の場所から色
             wb.depth = (d == 3 || d == 2) && st.waterRainbow && (st.waterRainbowFlat || st.waterRainbowDye) && st.waterNS   // 不透明な色の水は、水どうしで奥行きを比べて描く
+            wb.oit = oitOn && !wb.depth                                          // すけるレインボーの水は、描く順に関係なく重ねる（ちらつき止め。ペンキ・色水は不透明のまま）
             out.append(wb)
         }
         if !ptris.isEmpty { out.append(IntTriBatch(add: false, verts: ptris)) }
@@ -2003,11 +2009,17 @@ extension OrigamiState {
 
 extension OrigamiRenderer {
     /// 泡の単位の玉（緯度 bubNT＋1 本 × 経度 bubNP 点）
-    static let bubNT = 4, bubNP = 7
-    static let bubbleSphere: [SIMD3<Double>] = (0...bubNT).flatMap { i -> [SIMD3<Double>] in
-        let th = Double.pi * Double(i) / Double(bubNT)
-        return (0..<bubNP).map { j in let ph = 2 * Double.pi * Double(j) / Double(bubNP); return SIMD3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)) }
+    static let bubNT = 5, bubNP = 10   // 前は 4×7。すける水で重ねて描くと、ふちの角が見えてカクカクだった（2026-12-01）
+    static let bubTestK: Double = Double(ProcessInfo.processInfo.environment["OGBUBK"] ?? "") ?? 1   // 確かめ用：泡を大きく描く
+    static let bubFineNT = 8, bubFineNP = 16, bubFineMax = 120   // 細かい玉（泡が bubFineMax 個までの時の、大きめの泡）（2026-12-02）
+    static func makeBubbleSphere(_ nt: Int, _ np: Int) -> [SIMD3<Double>] {
+        (0...nt).flatMap { i -> [SIMD3<Double>] in
+            let th = Double.pi * Double(i) / Double(nt)
+            return (0..<np).map { j in let ph = 2 * Double.pi * Double(j) / Double(np); return SIMD3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)) }
+        }
     }
+    static let bubbleSphere = makeBubbleSphere(bubNT, bubNP)
+    static let bubbleSphereFine = makeBubbleSphere(bubFineNT, bubFineNP)
 }
 
 
