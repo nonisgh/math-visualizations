@@ -23,6 +23,8 @@ struct HyperLabView: View {
             HLSplitK(a: st.splitA) { sk in GeometryReader { g in
                 let W = max(1, g.size.width), H = max(1, g.size.height), bar: CGFloat = 5
                 let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk))))
+                // 右のパネルを透かして重ねている時：右の端の画面が 4D の超球なら、かくれる横の割合を渡す（超球を左へ寄せて、入らなければ小さく）
+                let _ = { let rw = items.count == 1 ? W : W - lw - bar; st.rightCover = !st.superMap3D && items.last == 2 && rw > 1 ? Double(min(rw * 0.6, seeTrail) / rw) : 0 }()
                 HStack(spacing: 0) {
                     if st.superMap3D {                                     // スーパーマップ 3D：左の列に 3D の断面マップと 3D の S³ の地図、右に 4D の超球
                         VStack(spacing: 0) {
@@ -209,7 +211,9 @@ struct HyperLabView: View {
         .frame(maxWidth: .infinity, alignment: .topTrailing).padding(8)
     }
     /// シースルーの時、右のパネルと下の帯にかくれないように、右の画面の札（周回・座標・角度・メーター）をよける幅
-    var seeTrail: CGFloat { st.sideUI && st.sideSee && !st.panelHidden ? 340 * CGFloat(st.uiScale) : 0 }
+    var seeTrail: CGFloat { st.sideUI && st.sideSee && !st.panelHidden ? Self.sideW * CGFloat(st.uiScale) : 0 }
+    /// 右のパネルの幅と、その中でスクロールバーのために右に空ける幅（つまみやボタンがスクロールバーの下にもぐらないように）
+    static let sideW: CGFloat = 352, sideBarGap: CGFloat = 22
     var seeBottom: CGFloat { st.sideUI && st.barSee && barShown ? 38 * CGFloat(st.uiScale) : 0 }
     /// 下の帯を出すか：「いつも出す」なら右のパネルを隠しても残る
     var barShown: Bool { st.barAlways || !st.panelHidden }

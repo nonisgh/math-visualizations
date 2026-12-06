@@ -1193,6 +1193,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var ownerForTest: Bool { ownerRole }   // 全体像を 3D の球の場所に出している時は、全体像が受け持つ
     func draw(in view: MTKView) {
         let t0 = CACurrentMediaTime()
+        // 一時停止：自動の動きは進めず、絵が変わる時（ダイブ・手で回した・大きさ・パネルよけ）だけ描く。ほかは前の絵のまま
+        let paused = HyperLabState.pauseNow && !VideoExport.shared.rendering
+        if paused {
+            let sg = [Double(st.version), st.diveT, Double(view.drawableSize.width), Double(view.drawableSize.height), st.paneDive ? 1 : 0, st.paneCover, st.diveOn ? 1 : 0, st.rightCover, coverK]
+            let busy = st.diveT != (st.diveOn ? 1 : 0) || st.paneBusy || abs(coverK - (mainPane ? max(0, min(0.6, st.rightCover)) : 0)) > 1e-4
+            if sg == pauseSig && !busy { lastT = t0; return }
+            pauseSig = sg
+        }
         defer { if !mainPane && bornT > st.paneSwapT { st.paneDrawn = true } }   // 入れかえたあとの新しい窓が、最初の絵を描いた
         if owner && !(VideoExport.shared.rendering && !VideoExport.shared.liveRun && mainPane) { Self.tickBy = ObjectIdentifier(self); Self.tickT = t0; Self.tickSpare = !ownerRole }
         if owner { HyperLabState.walkRendererGet?()?.driveIfIdle() }       // さんぽの画面が描かれていない時は、ここから歩く計算を進める
@@ -1213,7 +1221,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         #endif
         if mainPane || (VideoExport.shared.rendering && owner) { st.tickDive(dt) }   // 変形はいつも描いている大きな画面で進める（書き出しで大きな画面が止まる間は、受け持ちの窓で）
-        if owner { st.tick(dt); st.tickWalkIdle(now); st.tickSway(dt); st.pullLayers(); st.tickCut(dt); if st.stillFor <= 0.4 { st.tickFollow(dt) }; updateLive(now); tickSound(dt); tickAutoCam(dt); tickCometSpeed(dt); tickAir(dt) }   // 自動の回転・さんぽの層数を読むのは受け持ちの画面（ふだん左。右は同じ状態を描く）
+        if owner && !paused { st.tick(dt); st.tickWalkIdle(now); st.tickSway(dt); st.pullLayers(); st.tickCut(dt); if st.stillFor <= 0.4 { st.tickFollow(dt) }; updateLive(now); tickSound(dt); tickAutoCam(dt); tickCometSpeed(dt); tickAir(dt) }   // 自動の回転・さんぽの層数を読むのは受け持ちの画面（ふだん左。右は同じ状態を描く）
         pace(view, dt)
         let proxy = VideoExport.shared.proxyNow, frozen = (proxy || HyperLabState.paneFreezeNow) && (side == .left || overview || diveWipe)   // プロキシ・左が黒い間：小さい画面は止める（プロキシは大きな画面も粗く）
         if proxy { if Self.keepK == nil { Self.keepK = HyperLabState.renderK }; HyperLabState.renderK = Self.proxyK }
@@ -1496,10 +1504,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if side == .right && dvFade > 0.995 { return }              // 景色に入りきった：上に重ねた景色で隠れるので、超球は描かない（軽く）
         if drawTunnel(e, sz, asp) { return }                         // トンネル（超球ラン・トンネルで見るドリル）：自分を通る 4D の断面だけを描く
         if side == .right && dvT > 0 {
-            let (_, e2) = Self.diveEase(dvT), f0 = Self.fitFov(Self.rightFov, asp), fov = f0 + (Float(diveFov) - f0) * Float(e2)   // 終わりは景色と同じ視野
-            u.mvp = seeClip * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
+            let (_, e2) = Self.diveEase(dvT), cv = coverNow(), f0 = Self.fitFov(Self.rightFov, asp * Float(1 - cv)), fov = f0 + (Float(diveFov) - f0) * Float(e2)   // 終わりは景色と同じ視野
+            u.mvp = coverClip(cv * (1 - e2)) * seeClip * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
             lastFov = Double(fov); lastAsp = Double(asp)
-        } else { let fv = Self.fitFov(side == .right ? Self.rightFov : 45, asp); u.mvp = seeClip * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
+        } else { let cv = coverNow(), fv = Self.fitFov(side == .right ? Self.rightFov : 45, asp * Float(1 - cv)); u.mvp = coverClip(cv) * seeClip * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
         if side == .left { let m = leftRot(); u.model = simd_float4x4(SIMD4<Float>(SIMD3<Float>(m.columns.0), 0), SIMD4<Float>(SIMD3<Float>(m.columns.1), 0), SIMD4<Float>(SIMD3<Float>(m.columns.2), 0), SIMD4(0, 0, 0, 1)) }
         // 照り返しライト（visual-fx の shineRig と同じ置き方）：主光は カメラから見て左 30°・上 33°、逆光は 右うしろ 168°・上 23°。カメラについて回る
         let (eye, R, Up, B) = camBasis()
@@ -2054,6 +2062,19 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     ///   仕切りで画面を広げると、球も自動で大きくなる）
     /// 右の超球の基本の視野：ふだんの距離（7.5）で、超球の輪郭（半径 ≈ 2.24）が画面の狭い方の 93% ほど（仕切りで広げると、ぎりぎりまで大きく）
     static let rightFov: Float = 37
+    /// 右のパネルよけ：右の大きな画面だけ、パネルにかくれる横の割合（なめらかに追う）。シースルーの裏描き・地図・ダイブ画面はしない
+    private var coverK = 0.0, coverT = -9.0
+    private var pauseSig: [Double] = []
+    func coverNow() -> Double {
+        let want = mainPane && seeAsp == nil ? max(0, min(0.6, st.rightCover)) : 0
+        let now = CACurrentMediaTime(), dt = min(0.1, max(0, now - coverT)); coverT = now
+        coverK += (want - coverK) * (1 - exp(-dt * 10)); if abs(want - coverK) < 1e-4 { coverK = want }
+        return coverK
+    }
+    /// 画面の中心を、かくれる割合 c のぶん左へ（クリップ座標で x − c）
+    func coverClip(_ c: Double) -> simd_float4x4 {
+        simd_float4x4(rows: [SIMD4(1, 0, 0, Float(-c)), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)])
+    }
     static func fitFov(_ fovDeg: Float, _ asp: Float) -> Float {
         guard asp < 1 else { return fovDeg }
         return 2 * atan(tan(fovDeg * .pi / 360) / max(0.05, asp)) * 180 / .pi

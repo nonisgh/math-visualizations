@@ -10,7 +10,7 @@ extension HyperLabRenderer {
     static func soundFollow(_ z: Double, to: Double, _ dt: Double) -> Double { z + (to - z) * (1 - exp(-dt / 0.2)) }
     func tickSound(_ dt: Double) {
         let snd = HyperSound.shared
-        guard st.soundOn else { if snd.running { snd.stop() }; return }
+        guard st.soundOn && !HyperLabState.pauseNow && !st.stopHide else { if snd.running { snd.stop() }; return }   // 一時停止・停止の間は鳴らさない
         if !snd.running { snd.start(); sndPulseT = ProcessInfo.processInfo.systemUptime }
         var sp = 0.0
         if let w = (wsrc)?() {

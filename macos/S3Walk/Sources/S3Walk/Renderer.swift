@@ -778,6 +778,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     ///   さんぽの画面が描いている間は何もしない（2 重に進めない）
     func driveIfIdle() {
         let now = CACurrentMediaTime()
+        guard !HyperLabState.pauseNow else { lastT = now; return }
         guard HyperLabState.walkShut || now - drawT > 0.12 else { return }
         let dt = min(0.1, now - lastT); lastT = now                        // 重い画面（10 fps まで）でも速さは落とさない
         step(dt); frameCount += 1
@@ -1297,7 +1298,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime(); gapRun = max(gapRun, (now - lastT) * 1000); drawT = now
-        if !HyperLabState.walkShut || now - lastT > 0.12 {                 // さんぽの窓を止めている間は driveIfIdle が進める（超球の画面も止まっていたら、ここで）
+        if HyperLabState.pauseNow { lastT = now }                         // 一時停止：歩く計算は進めない（絵は変わった時だけ描き直す。ダイブで大きさが変わっても描ける）
+        else if !HyperLabState.walkShut || now - lastT > 0.12 {                 // さんぽの窓を止めている間は driveIfIdle が進める（超球の画面も止まっていたら、ここで）
             let dt = min(HyperLabState.walkShut ? 0.2 : 0.05, now - lastT); lastT = now
             step(dt)
         }

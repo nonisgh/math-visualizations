@@ -293,16 +293,33 @@ final class HyperLabState: ObservableObject {
     // ダイブしていない間、歩くのを止めたら（少し待って）さんぽの景色を隠し、左の列を 3D の球だけにする。歩き出したらすぐ戻す
     @Published var hideIdleWalk = true
     @Published var walkIdleNow = false
+    /// 停止（■）を押した：待たずに、さんぽの景色をすぐ隠す。また歩き出したら戻す
+    @Published var stopHide = false
     private var idleLastP = V4(repeating: 9), idleMoveT = -99.0
     func tickWalkIdle(_ now: Double) {
         guard let r = HyperLabState.walkRendererGet?() else { if walkIdleNow { walkIdleNow = false }; return }
         let p = r.cam.w.p
-        if r.walking || r.roaming || r.pathMode != .none || r.tourActive || simd_distance(p, idleLastP) > 1e-6 { idleMoveT = now }
+        let moving = r.walking || r.roaming || r.pathMode != .none || r.tourActive || simd_distance(p, idleLastP) > 1e-6
+        if moving { idleMoveT = now; if stopHide { stopHide = false } }
         idleLastP = p
         stillFor = now - idleMoveT
         let idle = hideIdleWalk && stillFor > 1.5
         if idle != walkIdleNow { walkIdleNow = idle }
     }
+    /// 停止（■）：全部はじめに戻す。アナ極へ戻って跡を消し（置いた目印は残す）、さんぽの景色を隠す。一時停止も解く
+    func stopAll(_ r: Renderer) {
+        setPaused(false)
+        r.stopWalking(); r.resetNorth()
+        r.railCache = ("", []); r.railGen &+= 1                          // 予定の道（先に描く道の控え）も消す。▶ で歩き出すと作り直す
+        HyperSound.shared.stop()                                         // 音も止める（歩き出すと鳴る）
+        idleLastP = r.cam.w.p; idleMoveT = -99; stillFor = 99; stopHide = true
+    }
+    /// 一時停止：絵をそのまま止める（歩く計算・自動の動きを進めず、変わった時だけ描く。ダイブはできる）。音も止める。もう一度押すか ▶ で続き
+    @Published var paused = false
+    static var pauseNow = false
+    func setPaused(_ on: Bool) { paused = on; Self.pauseNow = on; if on { HyperSound.shared.stop() } }
+    /// 右の画面のうち、透かした右のパネルにかくれる横の割合（0〜1。ダイブしていない間、超球をその分左へ寄せて、入らなければ小さく）
+    var rightCover = 0.0
     /// 自分（さんぽ）が止まってからの秒（歩いている間は 0）。自分を追う・ゆらゆらが見る
     var stillFor = 99.0
     // 止まっている間のゆらゆら：3D のカメラ（右と左）だけを、ゆっくり少しゆらす（4D の角度は触らない）。歩き出すと、なめらかに元の向きへ
@@ -318,8 +335,8 @@ final class HyperLabState: ObservableObject {
         viewYaw = Self.norm(viewYaw + d.x); viewPitch += d.y; lViewYaw = Self.norm(lViewYaw + d.z); lViewPitch += d.w
         version &+= 1
     }
-    /// 今、さんぽの景色を隠しているか（景色の場所に景色そのものを出している時だけ。ダイブ画面などを出している時はそのまま）
-    var walkHidden: Bool { hideIdleWalk && walkIdleNow && !paneDive && !paneMap2 && !paneWipe && !paneBoth && !paneFirst }
+    /// 今、さんぽの景色を隠しているか（ダイブしていない間。景色・ダイブ画面・両方・一人称のどれを出していても隠す）
+    var walkHidden: Bool { ((hideIdleWalk && walkIdleNow) || stopHide) && !paneDive && !paneMap2 }
     @Published var axesDive = true                                    // ズーム（ダイブ）の間も座標軸を出す
     @Published var railOn = false                                     // 先に道を描く：決まった道・自分の道の 1 周ぶんを、歩く前から細い線で（ジェットコースターのレール）
     @Published var planOn = true                                      // 予定の道：決まった道・自分の道（巡回）を歩く時、これから先の道を光の点線で
@@ -660,8 +677,14 @@ final class HyperLabState: ObservableObject {
         let t = max(0, min(1, (l - 0.05) / 0.25)), sure = t * t * (3 - 2 * t)   // 真ん中のそばは向きが急に変わるので、効きを弱める
         let hs = max(0, min(1, (headOn - 0.55) / 0.25)), side = hs * hs * (3 - 2 * hs)   // 進む線の正面に近いほど、ななめ横へ回す力を強く
         let k = (out * (1 - exp(-dt * 1.5 * followSpeed)) + (1 - exp(-dt * 0.15 * followDrift)) + side * (1 - exp(-dt * 1.2 * followSpeed))) * sure
-        viewYaw = Self.norm(viewYaw + Self.norm(toYaw - viewYaw) * k); viewPitch += (toPit - viewPitch) * k; version &+= 1
+        // ゆらーっと：決まった分をすぐ動かさず、回る速さになめらかに乗せる（動き出しと止まりがやわらかく、少し遅れて追う）
+        let now = CACurrentMediaTime(); if now - folT > 0.25 { folVY = 0; folVP = 0 }; folT = now
+        guard dt > 1e-6 else { return }
+        let wantY = Self.norm(toYaw - viewYaw) * k / dt, wantP = (toPit - viewPitch) * k / dt, a = 1 - exp(-dt * 1.3)
+        folVY += (wantY - folVY) * a; folVP += (wantP - folVP) * a
+        viewYaw = Self.norm(viewYaw + folVY * dt); viewPitch = max(-1.2, min(1.2, viewPitch + folVP * dt)); version &+= 1
     }
+    private var folVY = 0.0, folVP = 0.0, folT = -9.0
     /// 右の 3D の画面での進む向き（4D の遠近も入れて、今いる所から少し進んだ所との差）。進んでいない・向きがない時は nil
     func moveDir3(_ w: Walk) -> SIMD3<Double>? {
         guard simd_length(w.fwd) > 1e-6 else { return nil }

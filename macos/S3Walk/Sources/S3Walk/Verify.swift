@@ -220,6 +220,23 @@ enum Verify {
                       String(format: "z(w) の札（アナロジーを捨てる）：右だけ Z-W −90°（押した瞬間 %.3f → 0.6 秒で 1）・アナ極が (%.0f, %.0f, %.0f, %.0f)＝z の＋ へ・左の輪 %d 本の形はそのまま（ずれ %.1e）・保存する Z-W は %.1f のまま・影でも・両方（新）はしない・潰してどう回してもアナ極は真ん中（ずれ %.1e）・右の遠近はいつもどおり（目の距離 %.1f のまま、戻しても %.1f）・戻すと元どおり", mid, a1.x, a1.y, a1.z, a1.w, n0, abs(s1 - s0), zwKept, drift, cwOn, cwOff))
             }
         }
+        do {                                                             // 停止・一時停止：一時停止は歩く計算を進めない。停止はアナ極へ戻って跡を消し、景色をすぐ隠す（一人称を出していても）
+            if let wr = Renderer(device: MTLCreateSystemDefaultDevice()!) {
+                let keepGet = HyperLabState.walkRendererGet; HyperLabState.walkRendererGet = { wr }
+                let st = HyperLabState(); st.hideIdleWalk = true
+                wr.cam.w.p = simd_normalize(SIMD4<Double>(0.4, -0.3, 0.5, 0.7)); wr.journey.trail = [wr.cam.w.p, simd_normalize(SIMD4<Double>(0.3, -0.3, 0.5, 0.75))]; wr.walking = true; wr.railCache = ("x", [wr.cam.w.p, wr.cam.w.p])
+                st.setPaused(true); let p0 = wr.cam.w.p; wr.driveIfIdle(); let frozen = simd_distance(wr.cam.w.p, p0) < 1e-12
+                st.stopAll(wr)
+                let home = simd_distance(wr.cam.w.p, Camera().w.p) < 1e-9, clean = wr.journey.trail.isEmpty && wr.railCache.pts.isEmpty, hid = st.walkHidden, unp = !HyperLabState.pauseNow && !st.paused && !wr.walking
+                st.tickWalkIdle(CACurrentMediaTime()); let keepHid = st.walkHidden
+                st.lowFirst = true; let firstHid = st.walkHidden
+                wr.cam.w.p = simd_normalize(SIMD4<Double>(0.1, 0, 0, 1)); st.tickWalkIdle(CACurrentMediaTime()); let shown = !st.walkHidden
+                st.stopHide = false; st.walkIdleNow = true; let idleFirst = st.walkHidden
+                HyperLabState.walkRendererGet = keepGet; HyperLabState.pauseNow = false
+                check(frozen && home && clean && hid && unp && keepHid && firstHid && shown && idleFirst,
+                      "停止・一時停止：一時停止の間は歩く計算が進まない・停止でアナ極へ戻り跡と予定の道を消して景色をすぐ隠す（一人称を出していても）・歩き出すと戻る・止まって待つと一人称でも隠す")
+            }
+        }
         do {                                                             // 潰した時の遠近（玉ねぎ）：潰すと、捨てた z の向きの深さで殻ごと camW／(camW − 深さ) 倍。潰していない時・アナロジーを捨てるモードでは変わらない
             let st = HyperLabState(); st.lzw = 3; st.hide3 = 2
             if let r = HyperLabRenderer(side: .left, state: st, view: nil) {

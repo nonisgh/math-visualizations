@@ -131,6 +131,7 @@ struct HLCard<C: View>: View {
 
 // MARK: - 下の基本操作の帯：さんぽの「歩く・停止・最初から」など（半秒ごとに様子を読む）
 struct HLBasicWalk: View {
+    @ObservedObject var st: HyperLabState
     @State private var tick = 0
     @ObservedObject private var store = RouteStore.shared
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
@@ -139,14 +140,27 @@ struct HLBasicWalk: View {
         HStack(spacing: 6) {
             Image(systemName: "figure.walk").foregroundStyle(Color(red: 0.55, green: 0.8, blue: 1.0))
             if let r = HyperLabState.walkRendererGet?() {
-                Button { r.walkFromHere(); tick &+= 1 } label: { Image(systemName: "play.fill") }.help("歩く：道の設定に入っている道を、今いる所から作り直して歩く。道がなければ、ただ歩く")
-                Button { r.stopWalking(); tick &+= 1 } label: { Image(systemName: "stop.fill") }.help("停止：止まる。道の設定は残るので、▶（歩く）でその場から続けられる")
-                Button { r.restartRoute(); tick &+= 1 } label: { Image(systemName: "backward.end.fill") }.help("最初から：道の設定に入っている道を、最初の点から走り直す。跡と周回も初めから")
-                Picker("道", selection: Binding<UUID?>(get: { r.routePickID(store) }, set: { id in r.routePick(id, store); tick &+= 1 })) {
+                // 再生と最初からは 1 つのボタン：止まっている時は ▶（歩く）、歩いている間は ⏮（最初から）
+                let going = (r.walking || r.pathMode != .none || r.roaming) && !st.paused
+                Button { if st.paused { st.setPaused(false) } else if going { r.restartRoute() } else { r.walkFromHere() }; tick &+= 1 } label: {
+                    Image(systemName: going ? "backward.end.fill" : "play.fill").imageScale(.large).frame(width: 18).padding(.horizontal, 2)
+                }
+                    .help(going ? "最初から：道の設定に入っている道を、最初の点から走り直す。跡と周回も初めから" : "歩く：道の設定に入っている道を、今いる所から作り直して歩く。道がなければ、ただ歩く。一時停止中は、止めた所から続ける")
+                Button { st.setPaused(!st.paused); tick &+= 1 } label: { Image(systemName: "pause.fill") }
+                    .tint(st.paused ? Color(red: 1.0, green: 0.75, blue: 0.3) : nil)
+                    .help(st.paused ? "一時停止中：もう一度押すか ▶ で、止めた所から続ける" : "一時停止：絵をそのままぴたっと止める（歩く・回る・彗星もすべて）")
+                Button { st.stopAll(r); tick &+= 1 } label: { Image(systemName: "stop.fill") }
+                    .help("停止：全部はじめに戻す。アナ極へ戻って跡を消し（置いた目印は残す）、さんぽの景色を隠す。▶ でアナ極から歩き出す")
+                // 道を選んだら、すぐ最初から走る（アナ極へ戻して跡を消してから。道なしは、アナ極からただ歩く）
+                Picker("道", selection: Binding<UUID?>(get: { r.routePickID(store) }, set: { id in
+                    st.setPaused(false)
+                    if id == nil { st.stopAll(r); r.walking = true } else { r.routePick(id, store); r.restartRoute() }
+                    tick &+= 1
+                })) {
                     Text(r.savableRoute == nil ? "道なし" : "保存していない道").tag(UUID?.none)
                     Text("飛び回る（その場で道を作る）").tag(UUID?.some(RouteStore.roamID))
                     ForEach(store.routes.filter { !$0.pts.isEmpty }) { Text($0.name).tag(UUID?.some($0.id)) }
-                }.labelsHidden().frame(width: 140).help("保存した道を呼び出す。「歩く」で今いる所から、「最初から」で最初の点から走る")
+                }.labelsHidden().frame(width: 140).help("道を選ぶと、アナ極へ戻って跡を消し、その道を最初から走る")
                 Slider(value: Binding(get: { r.set.cruise }, set: { r.set.cruise = $0; if r.walking { r.autoSpeed = $0 }; tick &+= 1 }), in: 0.2...8).frame(width: 90).help("歩く速さ")
                 Text(String(format: "×%.1f", r.set.cruise)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
                 let moving = r.walking || r.pathMode != .none || r.roaming
@@ -213,7 +227,8 @@ struct HLCutButton<C: View>: View {
             .onHover { hover = $0 }
             .onTapGesture { st.cutOn.toggle(); if st.cutOn && st.cutKind == 0 && st.cutRef == 2 { st.polyArm &+= 1 }; st.bump() }
             .onLongPressGesture(minimumDuration: 0.45) { open = true }
-            .help("押す：断面カットの入・切。長押し：切るの設定（くさび・平面・4D、切る角度など。右のパネルの「切る」と同じ）")
+            .hlOnRightClick { open = true }
+            .help("押す：断面カットの入・切。右クリック・長押し：切るの設定（くさび・平面・4D、切る角度など。右のパネルの「切る」と同じ）")
             .popover(isPresented: $open, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 9) { content() }
                     .environment(\.hlVertical, true)
@@ -221,6 +236,60 @@ struct HLCutButton<C: View>: View {
             }
     }
 }
+
+// MARK: - 宇宙ボタン（下の帯）：押すと宇宙モードの入・切。右クリック・長押しで、見た目の設定（宇宙・球層の形・星・4D の遠近）
+struct HLSpaceButton<C: View>: View {
+    @ObservedObject var st: HyperLabState
+    @ViewBuilder let content: () -> C
+    @State private var open = false
+    @State private var hover = false
+    var body: some View {
+        let on = st.spaceMode == 1 || (st.spaceMode == 0 && st.spaceNow), blue = Color(red: 0.45, green: 0.6, blue: 1.0)
+        Image(systemName: "sparkles")
+            .font(.system(size: 11.5, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5).fill(on ? blue.opacity(0.55) : Color.white.opacity(hover ? 0.2 : 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(on ? blue : Color.clear, lineWidth: 1))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .onTapGesture { st.spaceMode = on ? 2 : 1; st.bump() }          // 「さんぽと同じ」の時も、押したら今と反対にはっきり決める
+            .onLongPressGesture(minimumDuration: 0.45) { open = true }
+            .hlOnRightClick { open = true }
+            .help("押す：宇宙モードの入・切。右クリック・長押し：見た目の設定（宇宙・球層の形〈緯度・経度・円錐…〉・星・4D の遠近）")
+            .popover(isPresented: $open, arrowEdge: .top) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 9) { content() }
+                        .environment(\.hlVertical, true)
+                        .padding(.leading, 12).padding(.trailing, 22).padding(.vertical, 12).frame(width: 352, alignment: .leading)
+                }
+                .frame(maxHeight: 560)
+            }
+    }
+}
+
+/// 右クリックを受ける（Mac）。左クリック・長押しはそのまま下のものへ通す。iPad では何もしない（長押しで開く）
+extension View {
+    func hlOnRightClick(_ f: @escaping () -> Void) -> some View {
+        #if os(macOS)
+        overlay(HLRightClick(action: f))
+        #else
+        self
+        #endif
+    }
+}
+#if os(macOS)
+struct HLRightClick: NSViewRepresentable {
+    let action: () -> Void
+    final class Catcher: NSView {
+        var action: (() -> Void)?
+        override func hitTest(_ p: NSPoint) -> NSView? { NSApp.currentEvent?.type == .rightMouseDown ? super.hitTest(p) : nil }   // 右クリックの時だけ受ける
+        override func rightMouseDown(with e: NSEvent) { action?() }
+    }
+    func makeNSView(context: Context) -> Catcher { let v = Catcher(); v.action = action; return v }
+    func updateNSView(_ v: Catcher, context: Context) { v.action = action }
+}
+#endif
 
 // MARK: - タブの取り外し（Adobe のソフトのように、右のパネルのタブを景色の上に浮かべる。場所は覚えておく）
 final class HLFloats: ObservableObject {
@@ -259,7 +328,7 @@ struct HLFloatPanel: View {
     let area: CGSize
     @State private var drag: CGSize = .zero
     var body: some View {
-        let s = CGFloat(st.uiScale), W: CGFloat = 340
+        let s = CGFloat(st.uiScale), W = HyperLabView.sideW
         let p0 = HLFloats.shared.tabs[tab] ?? CGPoint(x: 40, y: 60)
         // 窓の外へ出て見失わないように、見出しが必ず見える所に
         let x = min(max(p0.x + drag.width, -W * s + 80), area.width - 80), y = min(max(p0.y + drag.height, 0), area.height - 40)
@@ -281,12 +350,12 @@ struct HLFloatPanel: View {
             Rectangle().fill(Color(red: 0.16, green: 0.21, blue: 0.3)).frame(height: 1)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 10) { view.sideContentFor(tab) }
-                    .padding(10).frame(width: W, alignment: .topLeading)
+                    .padding(.leading, 10).padding(.trailing, HyperLabView.sideBarGap).padding(.vertical, 10).frame(width: W, alignment: .topLeading)
             }
             .frame(height: min(560, max(160, area.height / s - 80)))
         }
         .frame(width: W)
-        .environment(\.hlVertical, true).environment(\.hlPanelW, W - 20).environment(\.hlAlpha, st.sideSee ? st.sideAlpha : 1)
+        .environment(\.hlVertical, true).environment(\.hlPanelW, W - 10 - HyperLabView.sideBarGap).environment(\.hlAlpha, st.sideSee ? st.sideAlpha : 1)
         .controlSize(.small).font(.caption)
         .background(Color(red: 0.02, green: 0.04, blue: 0.09).opacity(st.sideSee ? max(0.35, st.sideAlpha) : 0.96), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.3, green: 0.4, blue: 0.55).opacity(0.6)))
@@ -470,7 +539,7 @@ extension HyperLabView {
     /// 地の濃さ（透かさない時は 1）
     var sideA: Double { st.sideSee ? st.sideAlpha : 1 }
     var sidePanel: some View {
-        let s = CGFloat(st.uiScale), W: CGFloat = 340
+        let s = CGFloat(st.uiScale), W = Self.sideW
         return GeometryReader { g in
             VStack(spacing: 0) {
                 sideTabBar.padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
@@ -487,14 +556,14 @@ extension HyperLabView {
                             sideContent
                         }
                     }
-                        .padding(10).frame(width: W, alignment: .topLeading)
+                        .padding(.leading, 10).padding(.trailing, Self.sideBarGap).padding(.vertical, 10).frame(width: W, alignment: .topLeading)
                 }
             }
             .frame(width: W, height: g.size.height / s, alignment: .top)
             .scaleEffect(s, anchor: .topLeading)
         }
         .frame(width: W * s)
-        .environment(\.hlVertical, true).environment(\.hlPanelW, W - 20).environment(\.hlAlpha, sideA)
+        .environment(\.hlVertical, true).environment(\.hlPanelW, W - 10 - Self.sideBarGap).environment(\.hlAlpha, sideA)
         .controlSize(.small).font(.caption)
         .background(Color(red: 0.02, green: 0.04, blue: 0.09).opacity(sideA))
         .overlay(alignment: .leading) { Rectangle().fill(Color(red: 0.16, green: 0.21, blue: 0.3)).frame(width: 1) }
@@ -567,7 +636,7 @@ extension HyperLabView {
     var basicBar: some View {
         HLScaled(s: CGFloat(st.uiScale), maxH: 80) {
             HStack(spacing: 6) {
-                HLBasicWalk()
+                HLBasicWalk(st: st)
                 Rectangle().fill(Color(red: 0.2, green: 0.25, blue: 0.33)).frame(width: 1, height: 18)
                 hlDiveButton
                 Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
@@ -575,6 +644,7 @@ extension HyperLabView {
                 hlRotateMenu
                 HLWalkPopButton(st: st)
                 HLCutButton(st: st) { panelTab3 }
+                HLSpaceButton(st: st) { panelTab4; setSpace }
                 RecordPanelButton()
                 Button("初期位置") { st.reset() }
                 Spacer(minLength: 4)
@@ -628,7 +698,7 @@ extension HyperLabView {
         }
         for i in sideTabs.indices {
             st.sideTab = i
-            shot(HyperLabView(st: st).sidePanel, CGSize(width: 340, height: H), String(format: "side_%d_", i) + sideTabs[i].name)
+            shot(HyperLabView(st: st).sidePanel, CGSize(width: HyperLabView.sideW, height: H), String(format: "side_%d_", i) + sideTabs[i].name)
         }
         shot(HyperLabView(st: st).basicBar, CGSize(width: 1700, height: 46), "bar")
     }
