@@ -386,6 +386,16 @@ struct HLHooks: ViewModifier {
                 st.bump()
             }
             HyperLabState.toggleWalkMode = { [weak hs] in if let st = hs { st.setWalkMode(!st.walkMode) } }
+            HyperLabState.viewAction = { [weak hs] a in
+                guard let st = hs else { return }
+                switch a {
+                case "panel": withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden.toggle() }
+                case "zoomIn": st.zoomUI(1)
+                case "zoomOut": st.zoomUI(-1)
+                case "zoom0": st.zoomUI(0)
+                default: break
+                }
+            }
             #if os(macOS)
             if st.hideWalkWin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { HyperLabWindow.hideWalk() } }   // さんぽの窓（前の形）は隠しておく
             #endif
@@ -420,7 +430,7 @@ struct HLHooks: ViewModifier {
         .onChange(of: st.wipeLow) { _, v in HyperLabState.wipeLow = v }
         // 窓を閉じた（iPad は全画面を閉じた）：さんぽはまた描く・音も止める
         .onChange(of: st.opMode) { _, v in HyperLabState.opModeNow = v }
-        .onDisappear { HyperLabState.walkModeNow = false; HyperLabState.toggleWalkMode = nil; HyperLabState.opModeNow = false; HyperLabState.walkShut = false; HyperLabState.shutAuto = false; HyperLabState.hyperIdle = false; HyperSound.shared.stop() }
+        .onDisappear { HyperLabState.walkModeNow = false; HyperLabState.toggleWalkMode = nil; HyperLabState.viewAction = nil; HyperLabState.opModeNow = false; HyperLabState.walkShut = false; HyperLabState.shutAuto = false; HyperLabState.hyperIdle = false; HyperSound.shared.stop() }
     }
 }
 

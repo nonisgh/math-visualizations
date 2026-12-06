@@ -725,6 +725,8 @@ final class HyperLabState: ObservableObject {
     static var walkModeView: (() -> AnyView)? = nil
     /// メニューの「超球 ⇄ さんぽ」から切りかえる
     static var toggleWalkMode: (() -> Void)? = nil
+    /// メニューの「表示」から、この窓のパネルを隠す・大きさを変える（panel・zoomIn・zoomOut・zoom0）
+    static var viewAction: ((String) -> Void)? = nil
     /// さんぽの景色の画面（ワイプ）を低負荷で描く（WalkWipe が読む）
     static var wipeLow = true
     static var quietNow = false                                        // 今、超球の窓を静かに描くか（hyperQ とさんぽの静かモードから。持ち主の画面が毎コマ決める）

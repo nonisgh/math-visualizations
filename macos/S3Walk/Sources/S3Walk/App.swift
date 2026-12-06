@@ -321,8 +321,31 @@ struct S3WalkApp: App {
         .defaultSize(width: 1440, height: 860)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            // メニューのキーは表示のため（押したキーは景色の窓が先に受ける）
-            CommandMenu("歩く") {
+            // 表示：この窓（超球｜さんぽ）の見せ方と、地図の置き方
+            CommandGroup(after: .sidebar) {
+                Button("超球 ⇄ さんぽ（Tab）") { HyperLabWindow.flip() }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button("パネルを隠す・出す（スペース）") { HyperLabState.viewAction?("panel") }.keyboardShortcut("p", modifiers: [.command, .option])
+                Divider()
+                Button("パネルを大きく") { HyperLabState.viewAction?("zoomIn") }.keyboardShortcut("=", modifiers: .command)
+                Button("パネルを小さく") { HyperLabState.viewAction?("zoomOut") }.keyboardShortcut("-", modifiers: .command)
+                Button("パネルを元の大きさに") { HyperLabState.viewAction?("zoom0") }.keyboardShortcut("0", modifiers: .command)
+                Divider()
+                Menu("地図の置き方（さんぽ）") {
+                    Button("景色だけ") { model.setMap(.hidden) }.keyboardShortcut("1", modifiers: .command)
+                    Button("地図を並べる") { model.setMap(.docked) }.keyboardShortcut("2", modifiers: .command)
+                    Button("地図を浮かせる") { model.setMap(.floating) }.keyboardShortcut("3", modifiers: .command)
+                    Button("地図を景色のすみに") { model.setMap(.corner) }.keyboardShortcut("5", modifiers: .command)
+                    Toggle("地図を景色の左に", isOn: model.b(\.mapLeft)).keyboardShortcut("4", modifiers: .command)
+                    Divider()
+                    Toggle("自分を真ん中に", isOn: model.b(\.mapFollow))
+                    Button("地図を元の向きに") { model.mapRenderer.home(); model.mapRenderer2.home(); model.s2Renderer.home() }
+                    Toggle("2 枚目の地図", isOn: model.b(\.map2On))
+                }
+                Toggle("fps などの表示（さんぽ）", isOn: Binding(get: { model.showHUD }, set: { model.showHUD = $0 }))
+                Divider()
+            }
+            // さんぽ：歩く操作と録画（メニューのキーは表示のため。押したキーは景色が先に受ける）
+            CommandMenu("さんぽ") {
                 Toggle("歩き続ける", isOn: model.rb(\.walking)).keyboardShortcut("k", modifiers: [])
                 Toggle("縦横無尽", isOn: model.rb(\.roaming)).keyboardShortcut("u", modifiers: [])
                 Divider()
@@ -330,44 +353,19 @@ struct S3WalkApp: App {
                 Button("アナ極へ戻る") { model.r.resetNorth(); model.changed() }.keyboardShortcut("r", modifiers: [])
                 Button("見回しを戻す") { model.r.cam.hy = 0; model.r.cam.hp = 0 }.keyboardShortcut("h", modifiers: [])
                 Button("見回した向きへ進む") { model.r.cam.headGo() }.keyboardShortcut(.return, modifiers: [])
-            }
-            CommandMenu("地図") {
-                Button("景色だけ") { model.setMap(.hidden) }.keyboardShortcut("1", modifiers: .command)
-                Button("地図を並べる") { model.setMap(.docked) }.keyboardShortcut("2", modifiers: .command)
-                Button("地図を浮かせる") { model.setMap(.floating) }.keyboardShortcut("3", modifiers: .command)
-                Button("地図を景色のすみに") { model.setMap(.corner) }.keyboardShortcut("5", modifiers: .command)
-                Toggle("地図を景色の左に", isOn: model.b(\.mapLeft)).keyboardShortcut("4", modifiers: .command)
                 Divider()
-                Toggle("自分を真ん中に", isOn: model.b(\.mapFollow))
-                Button("地図を元の向きに") { model.mapRenderer.home(); model.mapRenderer2.home(); model.s2Renderer.home() }
-                Toggle("2 枚目の地図", isOn: model.b(\.map2On))
+                RecordMenuItem()
             }
-            // 試作（Metal で描き直しているもの）
-            CommandMenu("試作") {
-                Button("超球 ⇄ さんぽ（1 つの窓で切りかえ）") { HyperLabWindow.flip() }.keyboardShortcut("j", modifiers: [.command, .shift])
+            // ウインドウ：隠しているさんぽの窓（前の形）と、その窓のパネル
+            CommandGroup(before: .windowArrangement) {
                 Button("さんぽの窓（前の形）を出す") { HyperLabWindow.showWalkWindow() }
-                Button("次元おりがみ（光で描く）") { ProtoWindows.open("tess", "次元おりがみ（光で描く試作）", TessLabView()) }.keyboardShortcut("k", modifiers: [.command, .shift])
-                Button("次元おりがみ（ネイティブ版・移植の第 1 歩）") { ProtoWindows.open("origami", "次元おりがみ（ネイティブ版）", OrigamiView()) }.keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("超立方体の 8 部屋を歩く") { ProtoWindows.open("tesswalk", "超立方体の 8 部屋を歩く（試作）", TessWalkView()) }.keyboardShortcut("u", modifiers: [.command, .shift])
-            }
-            CommandMenu("録画") { RecordMenuItem() }
-            CommandMenu("数学") {
-                Button("超球（2 次元とのアナロジー）") { WebLabWindows.shared.open("hypersphere_beta", title: WebLab.hypersphereTitle) }.keyboardShortcut("h", modifiers: [.command, .shift])
-                // ウェブ版の数学アプリ（サイトの一覧に載っているもの全部）：まとまりごとに、別の窓で開く
-                ForEach(WebLab.groups, id: \.self) { g in
-                    Divider()
-                    Section(g) {
-                        ForEach(WebLab.apps.filter { $0.group == g }) { a in Button(a.title) { WebLabWindows.shared.open(a.id, title: a.title) } }
-                    }
+                Menu("前の形の窓のパネル") {
+                    Toggle("設定のパネル", isOn: Binding(get: { model.showPanel }, set: { model.showPanel = $0 })).keyboardShortcut("i", modifiers: [.command, .option])
+                    Button("パネルと地図を全部隠す／戻す") { model.toggleAllPanels() }.keyboardShortcut(.tab, modifiers: [])
+                    Button("パネルをすべてたたむ") { model.dock.collapsed = Set(PanelID.allCases) }
+                    Button("パネルをすべてひらく") { model.dock.collapsed = [] }
+                    Button("パネルの並びを元に戻す") { model.dock.reset() }
                 }
-            }
-            CommandGroup(after: .sidebar) {
-                Toggle("設定のパネル", isOn: Binding(get: { model.showPanel }, set: { model.showPanel = $0 })).keyboardShortcut("i", modifiers: [.command, .option])
-                Button("パネルと地図を全部隠す／戻す") { model.toggleAllPanels() }.keyboardShortcut(.tab, modifiers: [])
-                Button("パネルをすべてたたむ") { model.dock.collapsed = Set(PanelID.allCases) }
-                Button("パネルをすべてひらく") { model.dock.collapsed = [] }
-                Button("パネルの並びを元に戻す") { model.dock.reset() }
-                Toggle("fps などの表示", isOn: Binding(get: { model.showHUD }, set: { model.showHUD = $0 }))
                 Divider()
             }
         }
