@@ -232,16 +232,56 @@ final class HyperLabState: ObservableObject {
     @Published var planeAx = 0                                        // 平面の向き（物体に固定）：0 x・1 y・2 z（その軸のプラス側を消す）
     var planeN = SIMD3<Double>(0, 0, 1)                               // 平面の向き（ポリゴンカット）：押した時に手前を向いていた向き（右の超球の座標）
     /// ポリゴンカット（くさび・平面）：今の手前で切り直す（決めるのは右の超球を描く係）
+    /// 3D のくさび（cutRef 3）の軸：芯 W-X・W-Y・W-Z は x・y・z 軸のまわり。4D らしい芯（3〜5）の時は y 軸
+    var cut3Axis: Int { cutSpine < 3 ? cutSpine : 1 }
+    /// 3D のくさびの真ん中の向き（右の 3D）：y 軸のまわりは +z から +x へ、x 軸のまわりは +y から +z へ、z 軸のまわりは +x から +y へ
+    static func cut3Dir(_ a: Double, _ k: Int) -> SIMD3<Double> {
+        switch k { case 0: return SIMD3(0, cos(a), sin(a)); case 2: return SIMD3(cos(a), sin(a), 0); default: return SIMD3(sin(a), 0, cos(a)) }
+    }
     func armPoly() { if cutOn && cutKind <= 1 && cutRef == 2 { polyArm &+= 1 } }
     @Published var cutPos = 0.0                                       // 切り口の位置（−1〜1。平面は半径の何倍か、4D は w′ ＝ cutPos × R）
     @Published var cutSweep = false                                   // 切り口を自動で行ったり来たり
     @Published var cut4Axis = 3                                       // 4D で切る向き（超平面の法線）：0 x′・1 y′・2 z′・3 w′（見る人の向き。回すと斜めの切断にも）
     private var cutPhase = 0.0
+    @Published var sweepSpeed = 1.0                                   // 切り口を自動で動かす速さ（1 で 1 往復およそ 14 秒）
+    /// 切り口の自動の行ったり来たりを始める・止める。始める時は今の位置から続ける（ぱっと飛ばない）
+    func setSweep(_ on: Bool) {
+        if on && !cutSweep { cutPhase = asin(max(-1, min(1, cutPos / 0.95))); if cutPos > 0.949 { cutPhase = .pi / 2 } }
+        cutSweep = on; bump()
+    }
+    /// 切る向きを変える。切り口だけの時は、球の向きを少し回して、変わらない軸（もう 1 本の見る人の軸と w′）の画面の向きをそのまま保つ
+    func setCutAxis(_ k: Int) {
+        let o = cut4Axis
+        if cutOn && cutKind == 2 && cut4Keep == 0 && o != k && o < 3 && k < 3 {   // w′ と入れかえる時は、残りの 3 本がそのままなので回さない
+            var en = SIMD3<Double>(0, 0, 0), eo = SIMD3<Double>(0, 0, 0); en[k] = 1; eo[o] = 1
+            sliceQ = simd_normalize(sliceQ * simd_quatd(from: en, to: eo)); slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)   // 新しく w′ が入る所を、今まで w′ があった向きへ
+        }
+        cut4Axis = k; bump()
+    }
+    private var wasSliceOnly = false, wasBassari = false
+    /// 切り口だけの球の w′ の向き（＋1 か −1）。切る位置がマイナスの時は、切り口の 3D の向きを外向き（マイナス側）の法線で決めて、
+    ///   w′ がマイナス側へのびる（ばっさりで見えていたとおり）。入った時に決めて、切り口だけの間は変えない（行ったり来たりで裏返らない）
+    var sliceFlip = 1.0
+    var faceFlip = 1.0                                                // ばっさりのレンズで w が＋の半分が見えている側（描く係が毎コマ）。引きはがすと sliceFlip に
+    /// 切り口だけに入った時の球の向き：ばっさりからなら切り口の面の向き（faceQ。面の上の軸がそのまま）、ほかからなら回さない向き
+    ///   （見る人の軸と同じ。切った軸の所に w′ が入るので、残りの 2 本は超球の画面と同じ向き）
+    func noteSliceEntry() {
+        let now = cutOn && cutKind == 2 && cut4Keep == 0
+        if now && !wasSliceOnly && faceMode == 0 {
+            sliceQ = wasBassari ? faceQ : simd_quatd(ix: 0, iy: 0, iz: 0, r: 1); sliceFlip = wasBassari ? faceFlip : cutPos < 0 ? -1 : 1
+            slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1); sliceVel = .zero
+        }
+        if !now && wasSliceOnly { warpMem = matrix_identity_double3x3; if faceMode != 3 { sliceWarp = matrix_identity_double3x3; warpK = 1 } }   // 切り口だけを出たら ゆがみはおしまい（軸の名前で戻る間は 戻りきってから）
+        wasSliceOnly = now; wasBassari = bassariNow
+    }
+    /// 切り口を少しだけ動かす（一時停止のまま）
+    func stepCut(_ d: Double) { cutSweep = false; cutPos = max(-0.99, min(0.99, cutPos + d)); bump() }
     // 4D で切った切り口を、本当の球（中身のつまった立体）で描く。殻の所は殻の色の帯、殻と殻のあいだは黒っぽいつやつや
     @Published var cut4Solid = true
+    @Published var cutFlat = true                                     // ばっさりの切り口をまっすぐに（x′・y′・z′ で真ん中からずれて切ると、4D の遠近で切り口がレンズのようにふくらむ。殻を刃の向きにすべらせて、横から見て線になるように。殻は丸いまま）
     @Published var cut4Keep = 0                                       // 4D で切った時の見せ方：0 切り口だけ・1 ばっさり（4D の超平面で玉全体をまっぷたつにして、半分を残す）
-    @Published var sliceGap = 0                                       // 切り口の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）・3 殻のまま（ばっさりだけ。面を描かず切れ目のふちを光らせる）
-    @Published var sliceThick = 0.0                                   // 宇宙のまま：切り口の厚さ（R に対する割合）。0 は本物の超平面（殻は輪・線は点）、厚くすると殻は帯・線は短い棒・星も厚みのぶん
+    @Published var sliceGap = 0                                       // 切り口の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）・3 宇宙（面を描かず切れ目の輪と粒）・4 ステンド・5 宇宙ステンド・6 ネオン（太い光る管の輪）・7 リボン（宇宙を 2 ％ の厚さの板で切る：うすい帯の輪）・8 ホップ（ホップの輪が刃を貫く虹の点）・9 ビーズ（殻の切り口の輪を くっきりした丸の列で）
+    var sliceThick: Double { sliceGap == 7 ? 0.02 : 0 }   // 切り口の厚さ（R に対する割合）：宇宙は 0（本物の超平面。殻は輪・線は点）、リボンは 2 ％ のうすい板（殻は帯・線は はしごの段）
     @Published var sliceSpin = true                                   // くるくる：切り口の球がゆっくり回り続ける
     var sliceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                // 切り口の球の向き（右の 3D の座標。はじめは軸にそろう）
     var slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)             // まだ球に足していない回し（画面の向きで。右・上・手前）。描く係がカメラの向きで sliceQ へ
@@ -265,6 +305,86 @@ final class HyperLabState: ObservableObject {
         let l = simd_length(sliceVel); if l > 8 { sliceVel *= 8 / l }
     }
     var sliceSolidNow: Bool { cutOn && cutKind == 2 && cut4Keep == 0 && cut4Solid }
+    // ---- ばっさりの切り口を引きはなす：切り口の面をつまんで外へ引き出す。はなすと、切り口だけ（くるくる回せる球）へなめらかに変わる ----
+    var bassariNow: Bool { cutOn && cutKind == 2 && cut4Keep == 1 }
+    static var faceHit: [CGPoint]? = nil                              // 右の画面の上の切り口の面の輪郭（凸包・0〜1 の割合）。描く係が毎コマ
+    var faceGrab = false                                              // 切り口の面をつまんでいる
+    var faceDrag = CGSize.zero                                        // 面をずらしている量（画面の画素）
+    var faceDrag0 = CGSize.zero                                       // はなした時のずれ（ここから戻す・切り口だけへ変わる）
+    var faceMorph = 0.0                                               // 0 ばっさりの切り口の形 → 1 切り口だけの球（真ん中・殻は消える）
+    var sliceWarp = matrix_identity_double3x3                          // 切り口だけの球のゆがみ（⇧ を押しながら引きはがした時の断面の形のまま。球の向き sliceQ の前にかける。切り口の 3D の座標で）
+    var faceW = matrix_identity_double3x3                              // ばっさりの面の形（切り口の 3D → 画面のうち、向き faceQ をのぞいた所）。描く係が毎コマ
+    var unwarpFrom = matrix_identity_double3x3, unwarpTo = matrix_identity_double3x3, unwarpT = 1.0   // ⇧ クリック：切り口だけの球の形を 行き来する途中（0 → 1）
+    var warpK = 1.0, warpKFrom = 1.0, warpKTo = 1.0                     // 切り口だけの球の丸さ（0 断面の形のまま … 1 丸）。リボンの幅もこれで（つぶれた形はばっさりと同じ細さ）
+    var warpMem = matrix_identity_double3x3                            // ⇧ で引きはがした時の断面の形（⇧ クリックで 丸 ↔ この形）。切り口だけを出たら忘れる
+    /// ⇧ クリック：切り口だけのまま、断面の形 ↔ 丸い球 を行き来する（0.45 秒で）。軸もいっしょに
+    func unwarpSlice() {
+        guard cutOn && cutKind == 2 && cut4Keep == 0 && faceMode == 0 else { return }
+        func ident(_ a: simd_double3x3) -> Bool { !(0..<3).contains(where: { c in (0..<3).contains { abs(a[c][$0] - (c == $0 ? 1 : 0)) > 1e-9 } }) }
+        let goal = unwarpT < 1 ? unwarpTo : sliceWarp                  // 動いている途中に押したら、向かう先を見て決める
+        if !ident(goal) { unwarpTo = matrix_identity_double3x3 } else if !ident(warpMem) { unwarpTo = warpMem } else { return }
+        unwarpFrom = sliceWarp; unwarpT = 0; warpKFrom = warpK; warpKTo = ident(unwarpTo) ? 1 : 0; bump()
+    }
+    static var cursorOnRight = false                                  // マウスのカーソルが右の超球の上にある（⇧ は右の操作：引きはがす・⇧ クリック）
+    var faceKeep = false                                              // ⇧ で引きはがした：球にせず、断面の形のまま切り口だけへ
+    /// 引きはがす・戻る間の 球の形のゆがみ（⇧ で引きはがす間は 断面の形、ゆがんだ切り口だけから戻る間は そのゆがみ）
+    var faceWarpNow: simd_double3x3 { faceMode == 1 && faceKeep ? faceW : faceMode == 3 ? sliceWarp : matrix_identity_double3x3 }
+    var faceMode = 0, faceT = 0.0                                     // 0 なし・1 切り口だけへ変わる途中・2 元へ戻る途中・3 切り口だけからばっさりへ戻る途中
+    var faceBackQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)             // ばっさりへ戻り始めた時の切り口の球の向き（ここから断面の向きへ回しながら戻す）
+    static var sliceAxisHit: [Int: CGPoint] = [:]                     // 切り口だけの軸の名前の画面の場所（0〜1 の割合。押すとその軸で切ったばっさりへ）
+    static var sliceCenterHit: CGPoint? = nil                         // 切り口だけの真ん中（つぶれた軸の名前・点）の画面の場所（押すと元のばっさりへ戻る）
+    /// 切り口だけの軸の名前を押した：球が断面の場所・形へ動きながら戻り、殻が現れて、ばっさりに（引きはなすの逆）
+    func sliceBack() {
+        guard cutOn && cutKind == 2 && cut4Keep == 0 && faceMode == 0 else { return }
+        faceBackQ = sliceQ; sliceVel = .zero
+        cut4Keep = 1; faceMode = 3; faceT = 0; faceMorph = 1; faceDrag = .zero; faceDrag0 = .zero
+        Self.sliceAxisHit = [:]; Self.sliceCenterHit = nil; bump()
+    }
+    /// 切り口だけの軸の名前 k を押した：その向き（x → x′・w → w′）で切り直したばっさりへ、回しながら戻る
+    func sliceTo(_ k: Int) {
+        guard cutOn && cutKind == 2 && cut4Keep == 0 && faceMode == 0, (0...3).contains(k) else { return }
+        cut4Axis = k; sliceBack()
+    }
+    var faceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                 // 切り口だけの球の向き（今の切り口の面の向きにそろえる。描く係が求める）
+    /// 右の画面のこの点（画素）が切り口の面の上か
+    func faceHitAt(_ p: CGPoint) -> Bool {
+        guard let h = Self.faceHit, h.count >= 3, faceMode == 0 else { return false }
+        let sz = Self.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return false }
+        let q = CGPoint(x: p.x / sz.width, y: p.y / sz.height)          // 輪郭の内側だけ（どの辺に対しても同じ側）
+        var pos = false, neg = false
+        for i in h.indices {
+            let a = h[i], b = h[(i + 1) % h.count], c = (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)
+            if c > 0 { pos = true } else if c < 0 { neg = true }
+            if pos && neg { return false }
+        }
+        return true
+    }
+    func faceDragTo(_ t: CGSize) { faceGrab = true; faceDrag = t; faceMorph = 0; version &+= 1 }
+    /// はなした：十分に引き出していたら切り口だけへ変わる。少しだけなら元へ戻る
+    func faceRelease(keep: Bool = false) {
+        guard faceGrab else { return }
+        faceGrab = false; faceDrag0 = faceDrag; faceT = 0
+        faceMode = hypot(faceDrag.width, faceDrag.height) > 40 ? 1 : 2; faceKeep = keep && faceMode == 1; version &+= 1
+    }
+    func tickFace(_ dt: Double) {
+        guard faceMode != 0 else { return }
+        if !bassariNow { faceMode = 0; faceMorph = 0; faceDrag = .zero; faceKeep = false; return }
+        faceT = min(1, faceT + dt / (faceMode == 2 ? 0.35 : 1.3))
+        let k = faceT * faceT * (3 - 2 * faceT)
+        faceDrag = CGSize(width: faceDrag0.width * (1 - k), height: faceDrag0.height * (1 - k))
+        if faceMode == 1 { faceMorph = k }
+        if faceMode == 3 { faceMorph = 1 - k }                           // ばっさりへ戻る：球から断面の形へ
+        if faceT >= 1 {
+            if faceMode == 1 {                                            // 切り口だけへ：今の面の向きのまま、くるくる回せる球に
+                sliceQ = faceQ; slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1); sliceVel = .zero
+                cut4Solid = true; cut4Keep = 0; bump()
+                sliceWarp = faceKeep ? faceW : matrix_identity_double3x3; warpMem = faceW; warpK = faceKeep ? 0 : 1   // ⇧：断面の形のまま（軸もいっしょにゆがむ）。⇧ なしでも 断面の形を覚えて、⇧ クリックで行き来できる
+            }
+            if faceMode == 3 { sliceWarp = matrix_identity_double3x3; warpK = 1 }   // ばっさりへ戻った
+            faceMode = 0; faceMorph = 0; faceDrag = .zero; faceKeep = false
+        }
+        version &+= 1
+    }
     /// 切り口を自動で動かす・切り口の球を回す（左の画面が毎コマ呼ぶ）
     func tickCut(_ dt: Double) {
         let tgt = cutOn && cutSplit ? cutPull : 0                        // 分ける・もどす：1.1 秒で、ゆっくり始まってゆっくり止まる
@@ -278,8 +398,15 @@ final class HyperLabState: ObservableObject {
             let w = sliceVel + (sliceSpin ? SIMD2(0.32, 0.11) : .zero)
             if simd_length(w) > 1e-4 { sliceTurn(w.x * dt, w.y * dt); version &+= 1 }
         }
+        if unwarpT < 1 {
+            unwarpT = min(1, unwarpT + dt / 0.45); let k = 1 - pow(1 - unwarpT, 3)   // さっと動き出して、やわらかく止まる
+            sliceWarp = unwarpFrom * (1 - k) + unwarpTo * k; warpK = warpKFrom + (warpKTo - warpKFrom) * k; version &+= 1
+            if !(cutOn && cutKind == 2 && cut4Keep == 0) && faceMode != 3 { unwarpT = 1; sliceWarp = matrix_identity_double3x3; warpK = 1 }
+        }
+        tickFace(dt)
+        noteSliceEntry()
         guard cutOn && cutSweep && cutKind != 0 else { return }
-        cutPhase += dt * 0.45; cutPos = sin(cutPhase) * 0.95; version &+= 1
+        cutPhase += dt * 0.45 * sweepSpeed; cutPos = sin(cutPhase) * 0.95; version &+= 1
     }
     @Published var gloss = 1.0                                        // 光沢（照り返しライト・映り込み）の強さ。0 で今までの見た目
     @Published var glare = true                                       // グレア（色を深く・ふちが白く光る・斜めの映り込みの帯）
@@ -942,8 +1069,8 @@ final class HyperLabState: ObservableObject {
     static let savedKeys: [Saved] = [
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
-        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .d("sliceThick", \.sliceThick), .b("cutSweep", \.cutSweep), .b("axes", \.axes), .b("axPlus", \.axPlus),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
+        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
@@ -1037,7 +1164,7 @@ final class HyperLabState: ObservableObject {
     @Published var fillOn = false
     var fillA = 1.0                                                    // どこまで詰めたか（残っている内側の半径。1 → 0）
     @Published var fillLayers = 4 { didSet { version &+= 1 } }        // 内側の超球（詰める・拡張のステージ）の球層の数：R ＝ 1 の層の数のうち何層ぶん描くか（1〜R ＝ 1 の層の数。多いほど重い）
-    @Published var fillCount = 10 { didSet { version &+= 1 } }        // 詰める数：外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（2〜30。多いほど重い）
+    @Published var fillCount = 20 { didSet { version &+= 1 } }        // 詰める数：外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（2〜30。多いほど重い）
     @Published var fillAuto = true                                    // 内側の球層を自動で（VBR）：重い時は減らし、余裕があれば R ＝ 1 の層の数まで増やす
     // 超球面拡張（試作）：超球の中の小さい S³（ステージ）と、下のステージへの入口のブラックホール。第 1 段階は外から見る絵だけ（HyperLabExpand.swift）
     @Published var expandOn = false { didSet { if expandOn { fillOn = false }; version &+= 1 } }

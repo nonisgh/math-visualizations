@@ -231,9 +231,9 @@ extension HyperLabView {
                     .help("くさび：くさび形に切り欠く。平面：1 枚の平面より手前を消す（輪切り）。くさびと平面は、画面に固定・物体に固定・ポリゴンカットから選ぶ。4D：見る人に固定の超平面 w′ ＝ 一定で切った 3D の切り口だけを見る（左は平面 z′ ＝ 一定と、輪がそれを貫く点）")
                 if st.cutKind != 2 {
                     Picker("", selection: Binding(get: { st.cutRef }, set: { r in
-                        st.cutRef = r; if r == 2 { st.cutOn = true; if st.cutKind == 0 { st.cutWDeg = 90 } }; st.armPoly(); st.bump() })) { Text("画面に固定").tag(0); Text("物体に固定").tag(1); Text("ポリゴンカット").tag(2) }
-                        .hlSeg(300).labelsHidden()
-                        .help("画面に固定：見る人から見て同じ側を切る（回しても切り口は画面の同じ所）。物体に固定：超球に付いた向きで切る（回すと切り口も動く）。ポリゴンカット：押した時に手前を向いている所を切って、そのあとは超球に固定（もう一度押すと今の手前で切り直す）。くさびは芯の面のまわりの角度で、どの殻も同じ経度を切る（すいかの 1 切れ）。平面は押した時の手前を向いた平面")
+                        st.cutRef = r; if r == 2 { st.cutOn = true; if st.cutKind == 0 { st.cutWDeg = 90 } }; st.armPoly(); st.bump() })) { Text("画面に固定").tag(0); Text("物体に固定").tag(1); Text("ポリゴンカット").tag(2); if st.cutKind == 0 { Text("3D").tag(3) } }
+                        .hlSeg(st.cutKind == 0 ? 340 : 300).labelsHidden()
+                        .help("画面に固定：見る人から見て同じ側を切る（回しても切り口は画面の同じ所）。物体に固定：超球に付いた向きで切る（回すと切り口も動く）。ポリゴンカット：押した時に手前を向いている所を切って、そのあとは超球に固定（もう一度押すと今の手前で切り直す）。3D（くさびだけ）：絵の x・y・z 軸のまわりのくさびで、殻も中の玉も全部同じ所を 3 次元のまま切る（芯の選び窓で軸、切り欠きの位置・開き具合で形）。くさびは芯の面のまわりの角度で、どの殻も同じ経度を切る（すいかの 1 切れ）。平面は押した時の手前を向いた平面")
                 }
             }
             HLLine {
@@ -246,7 +246,7 @@ extension HyperLabView {
                             Section("4D らしい切り方（層ごとにずれる）") { ForEach(3..<6, id: \.self) { k in Text("芯 " + HyperLabState.spineNames[k]).tag(k) } }
                         }.pickerStyle(.inline).labelsHidden()
                     } label: { spineLabel(st.cutSpine) }                 // 選び窓のラベルは Text 1 つだけ描かれるので、つないだ 1 つの Text で
-                    .menuStyle(.borderlessButton).fixedSize().disabled(st.cutRef == 0)
+                    .menuStyle(.borderlessButton).fixedSize().disabled(st.cutRef == 0)   // 3D のくさびの時は、上の 3 つ（x・y・z 軸のまわり）が軸
                     .help("くさびの芯（2 枚の切り口が合わさる面）。3D の「y 軸のまわり」は、4D では芯 W-Y。芯 W-X・W-Z は x・z 軸のまわりで殻をむく。芯 X-Y・X-Z・Y-Z は角度の面に w が入るので、アナ側とカタ側の殻で切れる所がずれる（ナイフは芯に w がある 3 つだけ）。画面に固定では使わない")
                     slider("切り欠きの位置", Binding(get: { st.cutRef == 2 ? (st.cutPhi * 180 / .pi).truncatingRemainder(dividingBy: 360) + (st.cutPhi < 0 ? 360 : 0) : st.cutAngDeg },
                                                    set: { if st.cutRef == 2 { st.cutPhi = $0 * .pi / 180; st.bump() } else { st.cutAngDeg = $0 } }), 0, 360, fmt: "%.0f°").disabled(!st.cutOn)   // ポリゴンカットは中心の経度
@@ -260,13 +260,13 @@ extension HyperLabView {
                             .help("切る平面の向き（物体に固定）：その軸のプラス側を消す（左は球と一緒に傾く）")
                     }
                     slider("切り口の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cutRef == 1 ? st.planeAx : nil)
-                    Toggle("自動で動かす", isOn: $st.cutSweep).hlToggle()
+                    Toggle("自動で動かす", isOn: Binding(get: { st.cutSweep }, set: { st.setSweep($0) })).hlToggle()
                         .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
                 default:
-                    HLAxisSeg(items: [("x′", 0), ("y′", 1), ("z′", 2), ("w′", 3)], sel: Binding(get: { st.cut4Axis }, set: { st.cut4Axis = $0; st.cutOn = true; st.bump() }))
+                    HLAxisSeg(items: [("x′", 0), ("y′", 1), ("z′", 2), ("w′", 3)], sel: Binding(get: { st.cut4Axis }, set: { st.setCutAxis($0); st.cutOn = true; st.bump() }))
                         .help("4D で切る向き（超平面に垂直な軸）。w′：見る人の 4 次元の奥行きの向き。x′・y′・z′：層を積んだ向きと直角に切るので、殻が円になって積み重なる（左の輪を積んだ球のアナロジー）。4D で回すと斜めの切断にも")
                     slider(["x′", "y′", "z′", "w′"][max(0, min(3, st.cut4Axis))] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cut4Axis)
-                    Toggle("自動で動かす", isOn: $st.cutSweep).hlToggle()
+                    Toggle("自動で動かす", isOn: Binding(get: { st.cutSweep }, set: { st.setSweep($0) })).hlToggle()
                         .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
                 }
             }
@@ -282,15 +282,9 @@ extension HyperLabView {
                             .help("切り口の球が、ひとりでにゆっくり回り続ける")
                     }
                     Picker("", selection: Binding(get: { st.sliceGap }, set: { st.sliceGap = $0; st.bump() })) {
-                        Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text(st.cut4Keep == 1 ? "殻のまま" : "宇宙のまま").tag(3); Text("ステンド").tag(4) }
-                        .hlSeg(310).labelsHidden().disabled(st.cut4Keep == 0 && !st.cut4Solid)
-                        .help("切り口の殻と殻のすき間：黒（つやつやの黒でふさぐ）・ガラス（すける光。奥の面のしまも見える）・帯だけ（すき間もふちも描かない。殻が切り口を通る所だけなので、いちばん本物に近い。形は目と脳がおぎなう）・殻のまま（ばっさりの時。殻は厚さのない膜なので本当は切り口の面はできない。面を描かず、殻が刃で終わる切れ目のふち（円）だけを殻の色で光らせる。宇宙モードのままで切った本当の姿。網目の線は刃を貫く所が光る粒に）・宇宙のまま（切り口だけの時。殻は輪、網目の線は点になる。殻の輪の上に、線が刺さった光る粒がならぶ）・ステンド（ステンドグラスの球。殻ごとの色ガラスを、殻の網目（経度・緯度）の続きの鉛の枠で区切る。本当の殻の切れ目は光る線。宇宙モードで星といっしょに）")
-                }
-            }
-            if st.cutKind == 2 && st.cut4Keep == 0 && st.sliceGap == 3 && st.cut4Solid {
-                HLLine {
-                    slider("切り口の厚さ", Binding(get: { st.sliceThick * 100 }, set: { st.sliceThick = $0 / 100; st.bump() }), 0, 30, fmt: "%.0f%%")
-                        .help("刃を 1 枚の超平面ではなく、うすい板にする（超球の半径に対する割合）。0 ％ が本物の切り口：殻（膜）は輪、網目の線は点。厚くすると、殻は帯に、線は短い棒に、星も厚みのぶん入る")
+                        Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text("宇宙").tag(3); Text("リボン").tag(7); Text("ビーズ").tag(9); Text("ホップ").tag(8); Text("ネオン").tag(6); Text("ステンド").tag(4); Text("宇宙ステンド").tag(5) }
+                        .hlSeg(630).labelsHidden().disabled(st.cut4Keep == 0 && !st.cut4Solid)
+                        .help("切り口の殻と殻のすき間：黒（つやつやの黒でふさぐ）・ガラス（すける光。奥の面のしまも見える）・帯だけ（すき間もふちも描かない。殻が切り口を通る所だけなので、いちばん本物に近い。形は目と脳がおぎなう）・宇宙（殻は厚さのない膜なので本当は切り口の面はできない。面を描かず、殻が刃で終わる切れ目（輪）を細く光らせ、網目の線が刃を貫く所は光る粒に。宇宙モードのままで切った本当の姿。ばっさりでも切り口だけでも同じ）・リボン（宇宙の切り口を、刃を 2 ％ の厚さのうすい板にして見る。殻の切れ目は、両はしの光るふちとまん中の光る芯のうすい帯に、網目の線は帯を渡るはしごの段に。ばっさりの面も同じ）・ビーズ（宇宙・リボンと同じ 殻の切り口の輪を、くっきりした丸を糸に通したように ならべて描く。色は殻の色。経度・円錐・正 120 胞体の線も 丸の列に）・ホップ（S³ をすき間なくうめる ホップの輪（たがいに 1 回ずつからみあった大円）を 3000 本描いておいて切る。輪は線なので、切り口では 1 本が 2 つの光る点に。同じ色の 2 つは同じ輪の仲間。刃を動かすと 2 つずつダンスして、くっついて消えたり生まれたりする。4D の向きから光を当てて、昼の側は明るく夜の側はほんのり）・ネオン（宇宙の輪を、アナロジー球のような太い光る管に。ばっさりから引きはがしても、ネオンのまま球に広がる）・ステンド（ステンドグラスの球。殻ごとの色ガラスを、殻の網目（経度・緯度）の続きの鉛の枠で区切る。本当の殻の切れ目は光る線。宇宙モードで星といっしょに）・宇宙ステンド（本物だけでできたステンドグラス。鉛の枠は殻の本当の切り口（中に光る芯）と、網目の線を殻から殻へのばした座標の面の切り口。ガラスの板は、となりの殻と殻のあいだの層の切り口で、色は座標の値でなめらかに変わる。枠が交わる宝石は、網目の線が切り口を貫く点（宇宙の光る粒と同じ所）。ガラスはうすく、後ろの宇宙と、切り口の中の星が透ける）")
                 }
             }
             if st.cutKind == 0 || (st.cutKind == 2 && st.cut4Keep == 1) {
@@ -298,6 +292,14 @@ extension HyperLabView {
                     Toggle("分ける", isOn: Binding(get: { st.cutSplit }, set: { st.setSplit($0) })).hlToggle().disabled(!st.cutOn)
                         .help(st.cutKind == 0 ? "切った 1 切れを消さずに、するっと外へ引き出す（すいかの 1 切れを引き出すように）。切ると、するっと元へもどる。本体の切り口と 1 切れの切り口は同じ形" : "ばっさり切った反対の半分を消さずに、するっと外へずらす（りんごを半分に切って、両方の切り口を見るように）。切ると、するっと元へもどる")
                     slider("分ける距離", Binding(get: { st.cutPull * 100 }, set: { st.setPull($0 / 100) }), 0, 100, fmt: "%.0f%%").disabled(!st.cutOn)
+                }
+            }
+            if st.cutKind == 2 && st.cut4Keep == 1 {
+                HLLine {
+                    Text("切り口").font(.caption).foregroundStyle(.secondary)
+                    Picker("", selection: Binding(get: { st.cutFlat }, set: { st.cutFlat = $0; st.bump() })) { Text("遠近").tag(false); Text("平ら").tag(true) }
+                        .hlSeg(120).labelsHidden().disabled(!st.cutOn || st.cut4Axis == 3)
+                        .help("遠近：4D の遠近のまま（w の手前は大きく、奥は小さく写るので、真ん中からずれて切ると切り口がレンズのようにふくらむ）。平ら：殻を刃の向きにだけ少しすべらせて、切り口を平らに（横から見ると 1 本の線）。殻は丸いまま。真ん中で切る時と w′ で切る時は、もともとまっすぐなので変わらない")
                 }
             }
             HLLine {
@@ -517,7 +519,7 @@ extension HyperLabView {
                 }
                 if st.fillOn {
                     slider("詰める数", Binding(get: { Double(st.fillCount) }, set: { st.fillCount = Int($0.rounded()); st.bump() }), 2, 30, fmt: "%.0f")
-                        .help("外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（ふつう 10 枚）。重さは「詰める数 × 内側の球層」。内側の球層を自動にしておくと、詰める数を増やしても重さが同じくらいになるよう、内側の球層が減る")
+                        .help("外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（ふつう 20 枚）。重さは「詰める数 × 内側の球層」。内側の球層を自動にしておくと、詰める数を増やしても重さが同じくらいになるよう、内側の球層が減る")
                 }
                 if st.fillOn || st.expandOn {
                     slider("内側の球層", Binding(get: { Double(st.fillLayers) }, set: { st.fillLayers = Int($0.rounded()); st.fillAuto = false; st.bump() }), 1, Double(max(2, st.layers)), fmt: "%.0f")

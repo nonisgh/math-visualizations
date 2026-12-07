@@ -6,7 +6,7 @@ import simd
 
 let args = CommandLine.arguments
 let outDir = args.count > 1 ? args[1] : "."
-let variant = args.count > 2 ? Int(args[2]) ?? 42 : 42                      // 決めたのは 42（写真の球を単純化・輪 7 本。2026-12-06 ユーザーが選んだ）
+let variant = args.count > 2 ? Int(args[2]) ?? 44 : 44                      // 決めたのは 44（輪 9 本・アナは太くカタは少し細い遠近。2026-12-07 ユーザーが選んだ。前は 42）
 
 func hex(_ h: UInt32, _ a: Double = 1) -> CGColor { CGColor(srgbRed: Double((h >> 16) & 255) / 255, green: Double((h >> 8) & 255) / 255, blue: Double(h & 255) / 255, alpha: a) }
 // 外から内へ：紫・水色・緑・黄・赤（次元おりがみの胞の色＋黄）
@@ -65,10 +65,10 @@ func hsl(_ h: Double, _ s: Double, _ l: Double, _ k: Double = 1) -> CGColor {
 }
 /// 写真の 4D の球をそのまま単純に：アナ極（左上・手前）からカタ極（右下・奥）へ、緯線の輪を太い管で。色は赤 → 黄 → 緑 → 水色 → 青 → 紫。
 ///   輪を小さな区切りに分けて、奥から手前の順に描く（重なりが正しく見える）。管は色の太い線＋明るい芯
-func ringSphere(_ c: CGContext, _ S: Double, _ cx: Double, _ cy: Double, _ R: Double, n: Int, w: Double) {
+func ringSphere(_ c: CGContext, _ S: Double, _ cx: Double, _ cy: Double, _ R: Double, n: Int, w: Double, persp: Bool = false) {
     let a = simd_normalize(SIMD3<Double>(-0.58, 0.48, 0.66))
     let u = simd_normalize(simd_cross(a, SIMD3(0, 0, 1))), v = simd_cross(a, u)
-    struct Seg { var p0: SIMD3<Double>; var p1: SIMD3<Double>; var t: Double }
+    struct Seg { var p0: SIMD3<Double>; var p1: SIMD3<Double>; var t: Double; var al: Double }   // al：アナ（＋1）〜カタ（−1）
     var segs: [Seg] = []
     let m = 96
     for i in 0..<n {
@@ -76,7 +76,7 @@ func ringSphere(_ c: CGContext, _ S: Double, _ cx: Double, _ cy: Double, _ R: Do
         let cen = a * cos(th) * R, r = sin(th) * R
         for j in 0..<m {
             let t0 = 2 * Double.pi * (Double(j) - 0.15) / Double(m), t1 = 2 * Double.pi * (Double(j) + 1.15) / Double(m)   // 少し重ねて、つなぎ目をなくす
-            segs.append(Seg(p0: cen + (u * cos(t0) + v * sin(t0)) * r, p1: cen + (u * cos(t1) + v * sin(t1)) * r, t: t))
+            segs.append(Seg(p0: cen + (u * cos(t0) + v * sin(t0)) * r, p1: cen + (u * cos(t1) + v * sin(t1)) * r, t: t, al: cos(th)))
         }
     }
     segs.sort { $0.p0.z + $0.p1.z < $1.p0.z + $1.p1.z }
@@ -85,8 +85,10 @@ func ringSphere(_ c: CGContext, _ S: Double, _ cx: Double, _ cy: Double, _ R: Do
         let z = (sg.p0.z + sg.p1.z) / (2 * R), k = 0.5 + 0.5 * (z + 1) / 2       // 奥ほど暗く
         let hue = pow(sg.t, 0.9) * 285
         let q0 = CGPoint(x: cx + sg.p0.x, y: cy + sg.p0.y), q1 = CGPoint(x: cx + sg.p1.x, y: cy + sg.p1.y)
-        c.setStrokeColor(hsl(hue, 1, 0.5, k)); c.setLineWidth(w); c.move(to: q0); c.addLine(to: q1); c.strokePath()
-        c.setStrokeColor(hsl(hue, 1, 0.78, k)); c.setLineWidth(w * 0.32); c.move(to: q0); c.addLine(to: q1); c.strokePath()
+        // 遠近（persp）：アナの側の輪ほど太く、カタの側は少しだけ細く。同じ輪でも手前の所を少し太く
+        let wk = persp ? (sg.al > 0 ? 1 + 0.32 * sg.al : 1 + 0.16 * sg.al) * (1 + 0.08 * z) : 1, ws = w * wk
+        c.setStrokeColor(hsl(hue, 1, 0.5, k)); c.setLineWidth(ws); c.move(to: q0); c.addLine(to: q1); c.strokePath()
+        c.setStrokeColor(hsl(hue, 1, 0.78, k)); c.setLineWidth(ws * 0.32); c.move(to: q0); c.addLine(to: q1); c.strokePath()
     }
     // アナ極（手前で光る）とカタ極（奥で紫に光る）
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -134,9 +136,10 @@ func draw(_ c: CGContext, _ S: Double, mac: Bool) {
     let cx = S / 2, cy = S / 2, R = S * (mac ? 0.29 : 0.34)
     if variant >= 30 { spaceBG(c, S) }
     switch variant {
-    case 40, 41, 42:   // 写真の球を単純化（40：輪 12 本、41：9 本で太く、42：7 本でもっと太く）
-        let nn = variant == 40 ? 12 : variant == 41 ? 9 : 7, ww = S * (variant == 40 ? 0.016 : variant == 41 ? 0.022 : 0.03)
-        ringSphere(c, S, cx + S * 0.01, cy - S * 0.01, R * 1.12, n: nn, w: ww)
+    case 40, 41, 42, 43, 44, 45:   // 写真の球を単純化（40：輪 12 本、41：9 本で太く、42：7 本でもっと太く、43：42 にアナは太く・カタは少し細い遠近、
+                                   //   44：遠近つきで 9 本（立体感）、45：遠近つきで 11 本）
+        let nn = [40: 12, 41: 9, 44: 9, 45: 11][variant] ?? 7, ww = S * ([40: 0.016, 41: 0.022, 44: 0.026, 45: 0.022][variant] ?? 0.03)
+        ringSphere(c, S, cx + S * 0.01, cy - S * 0.01, R * 1.12, n: nn, w: ww, persp: variant >= 43)
     case 30:     // アナ星（左下・大）とカタ星（右上）、アナからカタへ彗星
         ringedStar(c, S, cx - R * 0.42, cy - R * 0.38, R * 0.62, anaRings, tilt: 0.35, star: 0xff2b2b)
         ringedStar(c, S, cx + R * 0.52, cy + R * 0.5, R * 0.42, kataRings, tilt: 0.35, star: 0xa855f7)

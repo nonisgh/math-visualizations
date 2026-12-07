@@ -167,6 +167,9 @@ struct HyperLabView: View {
             else if st.paneBoth && st.lowSwap { bothDivePane }
             else { scenePane }
         default: pane(.right, "【観察側】4D の超球（球殻を積む）　ドラッグで見る向き").id(2)
+            .overlay(alignment: .bottom) {                              // 4D で切る間：切り口をさぐる再生の帯（下の真ん中）
+                if st.cutOn && st.cutKind == 2 && !st.walkMode { HLCutPlayer(st: st).padding(.bottom, 3).transition(.opacity) }
+            }
         }
     }
     /// 景色の場所：さんぽの景色か、一人称のダイブ画面
@@ -222,7 +225,12 @@ struct HyperLabView: View {
     func pane(_ side: HyperLabRenderer.Side, _ tag: String, overview: Bool = false, motion: Bool = false, wipe: Bool = false, wipeMain: Bool = false, wipeFirst: Bool = false) -> some View {
         ZStack(alignment: .topLeading) {
             HyperPane(side: side, st: st, overview: overview, motion: motion, wipe: wipe, wipeMain: wipeMain, wipeFirst: wipeFirst)
+                .onContinuousHover { ph in                              // 右の超球の上にカーソルがある間は、⇧ を左のアナロジー球（z の矢印など）に使わない
+                    guard side == .right && !overview else { return }
+                    switch ph { case .active: HyperLabState.cursorOnRight = true; case .ended: HyperLabState.cursorOnRight = false }
+                }
                 .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                    let first = last == .zero                          // つまみ始め（切り口の面をつまんだか見る）
                     let d = CGSize(width: g.translation.width - last.width, height: g.translation.height - last.height); last = g.translation
                     #if os(macOS)
                     let opt = NSEvent.modifierFlags.contains(.option)
@@ -285,6 +293,8 @@ struct HyperLabView: View {
                         // ズーム中：自分のまわりを回す（鏡に合わせて左右の向きをそろえる）。離すと所定の角度へゆっくり戻る
                         st.diveDragging = true
                         st.diveYawOff += Double(d.width) * 0.008 * (st.diveLive > 0.65 ? 1 : -1); st.divePitchOff = max(-1.4, min(1.4, st.divePitchOff + Double(d.height) * 0.008))
+                    } else if side == .right && st.bassariNow && !overview && !wipe && (st.faceGrab || (first && st.faceHitAt(g.startLocation))) {   // ばっさりの切り口の面をつまんで引きはなす
+                        st.faceDragTo(g.translation)
                     } else if st.sliceSolidNow && !overview && !wipe {  // 4D の切り口の球：つまんで 3D にぐるぐる回す（見る向きは回さない）
                         st.sliceDrag(Double(d.width) * 0.01, Double(d.height) * 0.01)
                     } else if st.knifeOn && !overview && !wipe {        // ナイフモード：超球をドラッグすると、その経度から切れていく（見る向きは回さない）
@@ -293,8 +303,24 @@ struct HyperLabView: View {
                         st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch + Double(d.height) * 0.008))
                     }
                     st.bump()
-                }.onEnded { _ in last = .zero; st.sliceRelease(); st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
+                }.onEnded { _ in last = .zero; st.sliceRelease()
+                    #if os(macOS)
+                    st.faceRelease(keep: NSEvent.modifierFlags.contains(.shift))   // ⇧ を押しながらはなす：断面の形のまま切り口だけへ
+                    #else
+                    st.faceRelease()
+                    #endif
+                    st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                    #if os(macOS)
+                    if side == .right && !overview && !wipe && !motion && NSEvent.modifierFlags.contains(.shift) && st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 { st.unwarpSlice(); return }   // ⇧ クリック：断面の形のままの球を 丸い球へ
+                    #endif
+                    if side == .right && !overview && !wipe && !motion && st.axes && st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 {   // 切り口だけの軸の名前：その軸で切ったばっさりへ。真ん中（つぶれた軸）：元のばっさりへ戻る
+                        let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
+                        func d(_ p: CGPoint) -> CGFloat { hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y) }
+                        if let best = HyperLabState.sliceAxisHit.min(by: { d($0.value) < d($1.value) }), d(best.value) < 30 { st.sliceTo(best.key) }
+                        else if let c = HyperLabState.sliceCenterHit, d(c) < 40 { st.sliceBack() }
+                        return
+                    }
                     if side == .right && !overview && !wipe && !motion && st.axes {   // 右の超球の x・y・z の札：押すと w と入れかえる（もう一度で戻す）
                         let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
                         var best = -1, bd: CGFloat = 34
@@ -440,3 +466,43 @@ enum HyperLabWindow {
     }
 }
 #endif
+
+/// 4D で切る間だけ、右の超球の画面の下に出る「切り口さがし」の帯：切る向き・戻る・再生／一時停止・進む・位置・速さ
+struct HLCutPlayer: View {
+    @ObservedObject var st: HyperLabState
+    static let speeds: [Double] = [0.25, 0.5, 1, 2]
+    var body: some View {
+        let ax = max(0, min(3, st.cut4Axis)), name = ["x′", "y′", "z′", "w′"][ax]
+        let cols = [Color(red: 1, green: 0.42, blue: 0.42), Color(red: 0.4, green: 0.95, blue: 0.5), Color(red: 0.45, green: 0.7, blue: 1), Color(red: 0.75, green: 0.55, blue: 1)], tint = cols[ax]
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {                                        // 切る向き
+                ForEach(0..<4, id: \.self) { k in
+                    Button { st.setCutAxis(k) } label: {
+                        Text(["x′", "y′", "z′", "w′"][k]).font(.system(size: 12, weight: k == ax ? .bold : .regular, design: .serif)).italic()
+                            .foregroundStyle(cols[k].opacity(k == ax ? 1 : 0.6))   // 軸の色の文字
+                            .frame(width: 22, height: 18)
+                            .background(k == ax ? Color.white.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    }.buttonStyle(.plain).help("この向きで切る（超平面の向き）")
+                }
+            }
+            Button { st.stepCut(-0.05) } label: { Image(systemName: "backward.frame.fill") }.buttonStyle(.plain).help("少しもどす（−0.05）")
+            Button { st.setSweep(!st.cutSweep) } label: {
+                Image(systemName: st.cutSweep ? "pause.fill" : "play.fill").font(.system(size: 14)).frame(width: 24, height: 20)
+                    .background(Color.white.opacity(0.12), in: Circle())
+            }.buttonStyle(.plain).help(st.cutSweep ? "一時停止" : "再生：切り口を行ったり来たり動かす（今の位置から）")
+            Button { st.stepCut(0.05) } label: { Image(systemName: "forward.frame.fill") }.buttonStyle(.plain).help("少し進める（＋0.05）")
+            Slider(value: Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), in: -1...1).controlSize(.small).frame(width: 170)
+                .help("切り口の位置（ドラッグで止めて動かす）")
+            Text(String(format: "%@ = %+.2f", name, st.cutPos)).font(.system(size: 12, design: .monospaced)).foregroundStyle(tint).frame(width: 76, alignment: .leading)
+            Menu {
+                ForEach(Self.speeds, id: \.self) { v in Button(String(format: "×%g", v)) { st.sweepSpeed = v; st.bump() } }
+            } label: { Text(String(format: "×%g", st.sweepSpeed)).font(.system(size: 12)) }
+            .menuStyle(.borderlessButton).fixedSize().help("再生の速さ")
+        }
+        .foregroundStyle(Color(red: 0.8, green: 0.88, blue: 1))
+        .font(.system(size: 11))
+        .padding(.horizontal, 10).padding(.vertical, 3)                     // 低く小さく（球にかからないように）
+        .background(Color(red: 0.05, green: 0.08, blue: 0.15).opacity(0.72), in: Capsule())
+        .overlay(Capsule().stroke(Color(red: 0.2, green: 0.26, blue: 0.36)))
+    }
+}

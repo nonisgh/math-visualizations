@@ -38,6 +38,56 @@ enum Verify {
         print("== パネルのドック（並べかえ・たたみ・保存）==")
         dockChecks()
         print("== スライダー（数字の入力・矢印キー）==")
+        do {   // マイナス側の切り口：ばっさりから切り口だけへ移ると、w′ はマイナス側へ（見えていたとおり）。切り口だけの間は変えない
+            let st = HyperLabState(); st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = -0.3; st.faceFlip = -1
+            st.noteSliceEntry(); st.cut4Keep = 0; st.noteSliceEntry(); let f0 = st.sliceFlip
+            st.cutPos = 0.4; st.noteSliceEntry(); let f1 = st.sliceFlip
+            check(f0 == -1 && f1 == -1, "レンズの見えている側（マイナス）で切り口だけへ：w′ の向き −1、行ったり来たりしても変えない（\(f0)・\(f1)）")
+        }
+        do {   // ⇧ で引きはがす：断面の形のまま切り口だけへ（ゆがみを引きつぐ）。⇧ クリックで丸へ。ばっさりへ戻るとゆがみはおしまい
+            let st = HyperLabState(); st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.3
+            let W = simd_double3x3(columns: (SIMD3(0.1, 0, 0), SIMD3(0, 1, 0), SIMD3(0.2, 0, 0.9)))
+            st.noteSliceEntry(); st.faceW = W; st.faceGrab = true; st.faceDrag = CGSize(width: 120, height: 0); st.faceRelease(keep: true)
+            let keep = st.faceKeep, mid = st.faceWarpNow == W
+            for _ in 0..<20 { st.tickCut(0.1) }
+            let got = st.cut4Keep == 0 && st.sliceWarp == W && !st.faceKeep
+            st.unwarpSlice(); for _ in 0..<6 { st.tickCut(0.1) }
+            var round = st.sliceWarp == matrix_identity_double3x3
+            st.unwarpSlice(); for _ in 0..<6 { st.tickCut(0.1) }
+            round = round && (0..<3).allSatisfy { c in (0..<3).allSatisfy { abs(st.sliceWarp[c][$0] - W[c][$0]) < 1e-9 } }   // もう一度で また断面の形に
+            st.unwarpSlice(); for _ in 0..<6 { st.tickCut(0.1) }
+            round = round && st.sliceWarp == matrix_identity_double3x3
+            st.sliceWarp = W; st.sliceBack(); let back0 = st.faceWarpNow == W
+            for _ in 0..<20 { st.tickCut(0.1) }
+            let back = st.cut4Keep == 1 && st.sliceWarp == matrix_identity_double3x3
+            check(keep && mid && got && round && back0 && back, "⇧ で引きはがす：断面の形のまま切り口だけへ（\(keep)・\(mid)・\(got)）、⇧ クリックのたびに 丸い球 ↔ 断面の形（\(round)）、ばっさりへ戻るとゆがみはおしまい（\(back0)・\(back)）")
+        }
+        do {   // ⇧ なしで引きはがしても 断面の形を覚えて、⇧ クリックで つぶす ↔ 丸
+            let st = HyperLabState(); st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.3
+            let W = simd_double3x3(columns: (SIMD3(0.1, 0, 0), SIMD3(0, 1, 0), SIMD3(0.2, 0, 0.9)))
+            st.noteSliceEntry(); st.faceW = W; st.faceGrab = true; st.faceDrag = CGSize(width: 120, height: 0); st.faceRelease(keep: false)
+            for _ in 0..<20 { st.tickCut(0.1) }
+            let round0 = st.cut4Keep == 0 && st.sliceWarp == matrix_identity_double3x3
+            st.unwarpSlice(); for _ in 0..<6 { st.tickCut(0.1) }
+            let sq = (0..<3).allSatisfy { c in (0..<3).allSatisfy { abs(st.sliceWarp[c][$0] - W[c][$0]) < 1e-9 } } && st.warpK == 0   // リボンもばっさりと同じ細さへ
+            check(round0 && sq, "⇧ なしで引きはがす：丸い球（\(round0)）、⇧ クリックで 断面の形へつぶせる（\(sq)）")
+        }
+        do {   // 色の場の濃さ：刃が緯度の殻とぴったり平行で 1、傾けるほど なめらかに下がって、ふつうに交わる時は 0
+            let R = HyperLabRenderer.R, c = 0.1 * R
+            let ks = stride(from: 0.0, through: 90.0, by: 1.0).map { HyperLabRenderer.parallelK(a4w: cos($0 * Double.pi / 180), c: c, rr: R, n: 7) }
+            let mono = zip(ks, ks.dropFirst()).allSatisfy { $0 >= $1 - 1e-12 }, step = zip(ks, ks.dropFirst()).map { $0 - $1 }.max() ?? 1
+            check(ks[0] == 1 && ks[90] == 0 && mono && step < 0.15 && ks[5] > 0.5 && ks[30] < 0.05,
+                  String(format: "色の場の濃さ：平行で %.2f・5° で %.2f・10° で %.2f・20° で %.2f・90° で %.2f（1° でいちばん大きく変わっても %.3f。ぱっと消えない）", ks[0], ks[5], ks[10], ks[20], ks[90], step))
+        }
+        do {   // 切る向きを変えても、変わらない軸（もう 1 本と w′）の画面の向きはそのまま
+            let st = HyperLabState(); st.cutOn = true; st.cutKind = 2; st.cut4Keep = 0; st.cut4Axis = 0
+            let q0 = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3<Double>(1, 2, 0.5))); st.sliceQ = q0
+            st.setCutAxis(1)
+            let wOld = q0.act(SIMD3(1, 0, 0)), wNew = st.sliceQ.act(SIMD3(0, 1, 0)), zOld = q0.act(SIMD3(0, 0, 1)), zNew = st.sliceQ.act(SIMD3(0, 0, 1))
+            let q1 = st.sliceQ; st.setCutAxis(3)
+            check(simd_length(wOld - wNew) < 1e-9 && simd_length(zOld - zNew) < 1e-9 && simd_length(q1.vector - st.sliceQ.vector) < 1e-12,
+                  "切り口だけで x′ → y′：w′ と z′ の向きはそのまま（w′ と入れかえる時は回さない）")
+        }
         check(HLSlider.parse("15", 3, 41) == 15 && HLSlider.parse("９", 0, 1.5) == 1.5 && HLSlider.parse("−30°", -180, 180) == -30 && HLSlider.parse("abc", 0, 1) == nil,
               "数字の入力：15 → 15、全角の ９（範囲 0〜1.5）→ 1.5、−30° → −30、文字だけ → 変えない")
         check(HLSlider.nudged(11, 1, "%.0f", 3, 41) == 12 && abs(HLSlider.nudged(0.82, -1, "%.2f", 0, 1.5) - 0.81) < 1e-9
@@ -544,13 +594,30 @@ enum Verify {
                 var inc = true; for i in 1..<k.count where k[i][0] <= k[i - 1][0] { inc = false }
                 check(inc && p0[0] == 0 && p0[1] == 0 && abs(p1[0] + 90) < 1e-9 && p2[0] == 0 && p2[1] == 0 && HyperLabState.demoLen > 55 && HyperLabState.demoLen < 80, "超球デモ：真正面から赤玉を表へ出して、真正面へ戻る（約 1 分強）")
             }
+            do {   // ホップのビーズ：輪が刃を貫く点は、超球面の上で刃の超平面の上。輪はどれも大円で、2 本ずつ 1 回からみあう（どの 2 本も交わらない）
+                let mr = simd_double4x4(simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3<Double>(1, 2, 0.5))))
+                var onS = true, onH = true, n = 0
+                for (ax, c) in [(0, 0.3), (3, -0.5), (1, 0.0)] {
+                    let a4 = SIMD4<Double>(mr.columns.0[ax], mr.columns.1[ax], mr.columns.2[ax], mr.columns.3[ax])
+                    for h in HyperLabRenderer.hopfHits(mr, ax: ax, c: c, rr: 1.3, count: 400) { n += 1; if abs(simd_length(h.p) - 1.3) > 1e-9 { onS = false }; if abs(simd_dot(a4, h.p) - c) > 1e-9 { onH = false } }
+                }
+                let F = HyperLabRenderer.hopfFibers(50)
+                let unit = F.allSatisfy { abs(simd_length($0.A) - 1) < 1e-12 && abs(simd_length($0.B) - 1) < 1e-12 && abs(simd_dot($0.A, $0.B)) < 1e-12 }
+                var apart = true                                          // 2 本の輪の いちばん近い所も はなれている（交わらない）
+                for i in 0..<10 { for j in (i + 1)..<10 { var dmin = 9.0; for s in 0..<90 { for t in 0..<90 {
+                    let a = Double(s) / 90 * 2 * .pi, b = Double(t) / 90 * 2 * .pi
+                    let pa: SIMD4<Double> = F[i].A * cos(a) + F[i].B * sin(a), pb: SIMD4<Double> = F[j].A * cos(b) + F[j].B * sin(b)
+                    dmin = min(dmin, simd_length(pa - pb))
+                } }; if dmin < 0.02 { apart = false } } }
+                check(onS && onH && n > 1000 && unit && apart, "ホップのビーズ：輪が刃を貫く点は超球面の上で刃の上（\(n) 個）、輪は大円で、どの 2 本も交わらない")
+            }
             do {   // 超球（試作）：殻の広がり 2π²r³ を足すと超球の体積 π²/2。殻は 10 枚、最後の 0.1 まで
                 var sum = 0.0; let n = 20000
                 for i in 0..<n { let r = (Double(i) + 0.5) / Double(n); sum += 2 * .pi * .pi * r * r * r / Double(n) }
                 var w = 0.0
                 for i in 0..<n { let t = -1 + 2 * (Double(i) + 0.5) / Double(n); w += 4.0 / 3 * .pi * pow(1 - t * t, 1.5) * 2 / Double(n) }
                 let s = HyperLabState(); s.fillA = 0; let c = s.fillShells(); s.fillA = 1
-                check(abs(sum - HyperLabState.fillVolume(0)) < 1e-6 && abs(w - HyperLabState.fillVolume(0)) < 1e-5 && abs(HyperLabState.fillVolume(0.5) / HyperLabState.fillVolume(0) - 0.9375) < 1e-12 && c.count == 10 && s.fillShells().count == 1, String(format: "超球の積分：超球面の積み重ねも輪切りも π²/2（%.5f・%.5f）", sum, w))
+                check(abs(sum - HyperLabState.fillVolume(0)) < 1e-6 && abs(w - HyperLabState.fillVolume(0)) < 1e-5 && abs(HyperLabState.fillVolume(0.5) / HyperLabState.fillVolume(0) - 0.9375) < 1e-12 && c.count == 20 && s.fillShells().count == 1, String(format: "超球の積分：超球面の積み重ねも輪切りも π²/2（%.5f・%.5f）", sum, w))
             }
             do {   // 超立方体の 8 部屋：まっすぐ 4 部屋で元の所へ。辺のまわりは 3 部屋で、向きが 90° ずれる。部屋の中心は 8 つの極
                 var c = TWFrame.start; let c0 = c, n = TWFrame.move(&c, c.f, 8)
@@ -580,7 +647,7 @@ enum Verify {
                 s.stageOnly = true; let solo = s.expandShells(); s.stageOnly = false
                 s.toggleFill(); let other = s.fillOn && !s.expandOn
                 let sf = HyperLabState(); sf.toggleFill(); sf.fillA = 0; let n10 = sf.fillShells().count; sf.fillCount = 20; let n20 = sf.fillShells().map { $0.r }
-                check(n10 == 10 && n20.count == 20 && abs(n20[1] - 0.95) < 1e-12 && abs(n20[19] - 0.05) < 1e-12, "詰める数：ふつう 10 枚、20 枚にすると 1, 0.95, … 0.05 の等しい間隔")
+                check(n10 == 20 && n20.count == 20 && abs(n20[1] - 0.95) < 1e-12 && abs(n20[19] - 0.05) < 1e-12, "詰める数：ふつう 20 枚、20 枚にすると 1, 0.95, … 0.05 の等しい間隔")
                 check(R == [1, 0.8, 0.6, 0.4, 0.2] && B.count == R.count && onShell && one && other && sh.map { $0.r } == R && sh[2].k == 1 && sh[0].k < 1 && solo.count == 1 && solo[0].r == 0.6 && solo[0].k == 1, "超球面拡張：5 つのステージ・入口は自分のステージ、出口は 1 つ下のステージの上・詰めるとどちらか一方・ほかのステージを消すと光らせるステージだけ")
             }
             do {   // ナイフ：画面の点から殻の経度を読む（4D で回していても）・引いて広げる・付いてくる・殻の外は読まない
@@ -2251,9 +2318,10 @@ enum Verify {
     /// 超球（Metal 版の試作）の絵：光沢なし・あり、左（リングの球）と右（球殻の超球）
     static func hyperPNG(_ dir: String) {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        HyperLabRenderer.instantAnim = true
         let scenes: [(String, Double, Bool, Int)] = [   // 型を書いておく（書かないと型の推論だけで約 100 秒かかる）
            ("ポリゴン・傾き", 1.0, true, 0), ("拡張A", 1.0, true, 0), ("拡張C", 1.0, true, 0), ("拡張C・ほかを消す", 1.0, true, 0), ("ポリゴン・正面", 1.0, true, 0), ("ポリゴン・上から", 1.0, true, 0), ("ポリゴン・4D回転", 1.0, true, 0), ("ナイフ", 1.0, true, 0), ("R0.6の世界・歩いた跡", 1.0, true, 0), ("このRだけ0.4", 1.0, true, 0), ("ダイブ0.50・R0.4", 1.0, true, 0), ("ダイブ1.00・R0.4・三人称", 1.0, true, 0), ("ダイブ0.45・くるくる", 1.0, true, 0), ("ダイブ1.00・くるくる・三人称", 1.0, true, 0), ("ドリル途中・歩いた跡", 1.0, true, 0), ("ダイブ0.45・ドリル途中", 1.0, true, 0), ("内核・R0.3の世界・歩いた跡", 1.0, true, 0), ("内核・ドリル途中・歩いた跡", 1.0, true, 0), ("北極からドリル", 1.0, true, 0), ("北極からドリル・ダイブ0.45", 1.0, true, 0), ("トンネル・すれすれ", 1.0, true, 0), ("トンネル・すき間", 1.0, true, 0), ("トンネル・すき間の奥", 1.0, true, 0), ("トンネル・炉", 1.0, true, 0), ("トンネル・脱出", 1.0, true, 0), ("トンネル・脱出のあと", 1.0, true, 0), ("トンネル・ドリル", 1.0, true, 0), ("ランをダイブで・すき間", 1.0, true, 0), ("ランをダイブで・すき間の奥", 1.0, true, 0), ("ランをダイブで・炉", 1.0, true, 0), ("ランをダイブで・脱出", 1.0, true, 0), ("詰める・内側4層", 1.0, true, 0), ("詰める・内側11層", 1.0, true, 0), ("詰める20枚・自動", 1.0, true, 0), ("視点X", 1.0, true, 0), ("WZ90極・正面・歩いた跡", 1.0, true, 0), ("芯WX・ポリゴン・上から", 1.0, true, 0), ("芯WY・ポリゴン・上から", 1.0, true, 0), ("芯XY・物体・斜め", 1.0, true, 0), ("WX90極・正面・歩いた跡", 1.0, true, 0), ("WY90極・正面・歩いた跡", 1.0, true, 0), ("WZ90極・横・歩いた跡", 1.0, true, 0), ("WZ90極・横・宇宙・歩いた跡", 1.0, true, 0), ("WZ90極・斜め・歩いた跡", 1.0, true, 0), ("視点Z", 1.0, true, 0), ("2重回転A", 1.0, true, 0), ("2重回転B", 1.0, true, 0), ("光沢なし", 0.0, false, 0), ("光沢", 1.0, false, 0), ("光沢とグレア", 1.0, true, 0), ("光沢とグレア・半透明", 1.0, true, 2),
-                                           ("経度面・ハイブリッド", 1.0, true, 0), ("経度面・ワイヤー", 1.0, true, 1), ("経度面・半透明", 1.0, true, 2), ("経度面・4D回転", 1.0, true, 0), ("経度面・両方", 1.0, true, 0), ("経度面・120胞体", 1.0, true, 0), ("ダイブ0.50・120胞体", 1.0, true, 0), ("ダイブ1.00・120胞体・三人称", 1.0, true, 0), ("経度面・120胞体・ワイヤー", 1.0, true, 1), ("経度面・120胞体・半透明", 1.0, true, 2), ("経度面・120胞体・宇宙", 1.0, true, 0), ("経度面・120胞体・高さの色", 1.0, true, 0), ("経度面・120胞体・輪・ワイヤー", 1.0, true, 1), ("経度面・4方向", 1.0, true, 0), ("経度面・軸の色", 1.0, true, 0), ("経度面・円錐", 1.0, true, 0), ("経度面・全部", 1.0, true, 0), ("正面・光沢なし", 0.0, false, 0), ("正面・光沢とグレア", 1.0, true, 0), ("光沢とグレア・歩いた跡", 1.0, true, 0), ("彗星・歩いた跡", 1.0, true, 0), ("巨大彗星・歩いた跡", 1.0, true, 0), ("大彗星・歩いた跡", 1.0, true, 0), ("予定の道・歩いた跡", 1.0, true, 0), ("線の彗星・歩いた跡", 1.0, true, 0), ("極・前の丸・歩いた跡", 1.0, true, 0), ("跡・白い光・歩いた跡", 1.0, true, 0), ("極・英語・歩いた跡", 1.0, true, 0), ("同じ道・前方を消す", 1.0, true, 0), ("極・通った札・歩いた跡", 1.0, true, 0), ("光る瞬間", 1.0, true, 0), ("光る瞬間・軸の色", 1.0, true, 0), ("同じ道・消さない", 1.0, true, 0), ("跡・軸の色・宇宙・歩いた跡", 1.0, true, 0), ("極・光・宇宙・歩いた跡", 1.0, true, 0), ("4D遠近・かすみ", 1.0, true, 0), ("4D遠近・ぼかし・ワイヤー", 0.0, false, 1), ("4D遠近・両方", 1.0, true, 0), ("4D遠近・両方・宇宙", 1.0, true, 0), ("彗星・宇宙・歩いた跡", 1.0, true, 0), ("さんぽ印・歩いた跡", 1.0, true, 0), ("ZW影", 1.0, true, 0), ("ZW両方", 1.0, true, 0), ("ZW奥行き", 1.0, true, 0), ("ZW奥行き90", 1.0, true, 0), ("ZW奥行き150", 1.0, true, 0), ("投影新・yを捨てる", 1.0, true, 0), ("投影新・zを捨てる", 1.0, true, 0), ("輪郭・40", 1.0, true, 0), ("輪郭・90", 1.0, true, 0), ("輪郭・0・斜め", 1.0, true, 0), ("輪郭・0・斜め・のばさない", 1.0, true, 0), ("軸入れかえ・xy", 1.0, true, 0), ("軸入れかえ・yz", 1.0, true, 0), ("軸入れかえ・ZW残り", 1.0, true, 0), ("軸入れかえ・途中", 1.0, true, 0), ("ZW奥行き・回す間", 1.0, true, 0), ("ZW回転", 1.0, true, 0), ("ZW回転90", 1.0, true, 0), ("ZW回転・途中", 1.0, true, 0), ("ZW回転・戻り", 1.0, true, 0), ("4軸", 1.0, true, 0), ("4軸・0度", 1.0, true, 0), ("4軸・w斜め", 1.0, true, 0), ("沈む輪", 1.0, true, 0), ("沈む輪・回す間", 1.0, true, 0), ("沈む輪・つぶれた", 1.0, true, 0), ("沈む輪・回す間・初期", 1.0, true, 0), ("4軸・ふだん", 1.0, true, 0), ("4D変身・ふだん", 1.0, true, 0), ("4D変身・変身中", 1.0, true, 0), ("4D変身・戻った", 1.0, true, 0), ("4軸・遠近なし", 1.0, true, 0), ("4軸・短い", 1.0, true, 0), ("沈む輪・パンケーキ", 1.0, true, 0), ("沈む輪・遠近", 1.0, true, 0), ("沈む輪90", 1.0, true, 0), ("4軸・まっすぐ", 1.0, true, 0), ("4軸・まっすぐ0度", 1.0, true, 0), ("ZW回転・つぶす途中", 1.0, true, 0), ("ZW回転・つぶれた", 1.0, true, 0), ("ZW回転・x化け", 1.0, true, 0), ("ZW回転150・右z・回す間", 1.0, true, 0), ("ZW回転150・右z・つぶす途中", 1.0, true, 0), ("ZW回転150・右z・つぶれた", 1.0, true, 0), ("超球輪郭150・つぶす途中", 1.0, true, 0), ("超球輪郭150・つぶれた", 1.0, true, 0), ("超球輪郭60・つぶれた", 1.0, true, 0), ("超球輪郭60・斜め", 1.0, true, 0), ("超球輪郭90・つぶれた", 1.0, true, 0), ("投影新・回した・歩いた跡", 1.0, true, 0), ("投影新・yを捨てる・歩いた跡", 1.0, true, 0), ("投影新・傾けた・歩いた跡", 1.0, true, 0), ("輪郭40・歩いた跡", 1.0, true, 0), ("輪郭こま・0・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・回る・歩いた跡", 1.0, true, 0), ("経度輪郭・0", 1.0, true, 0), ("経度輪郭・XW", 1.0, true, 0), ("経度投影・YW", 1.0, true, 0), ("両方輪郭・XW", 1.0, true, 0), ("円錐輪郭・0", 1.0, true, 0), ("円錐輪郭・XW", 1.0, true, 0), ("円錐投影・YW", 1.0, true, 0), ("120胞体・傾けた", 1.0, true, 0), ("120胞体輪郭・0", 1.0, true, 0), ("120胞体輪郭・XW", 1.0, true, 0), ("120胞体投影・YW", 1.0, true, 0), ("120胞体輪郭・ZW", 1.0, true, 0), ("正円・輪郭40", 1.0, true, 0), ("正円・輪郭0", 1.0, true, 0), ("正円・輪郭傾けた", 1.0, true, 0), ("投影新・回さない・歩いた跡", 1.0, true, 0), ("超球輪郭60・歩いた跡", 1.0, true, 0), ("ZW回転60・つぶす・歩いた跡", 1.0, true, 0), ("ZW回転60・回す間・歩いた跡", 1.0, true, 0), ("ZW回転・y化け", 1.0, true, 0), ("断面カット・画面", 1.0, true, 0), ("断面カット・物体", 1.0, true, 0), ("ポリゴンカット", 1.0, true, 0), ("引き出す・物体", 1.0, true, 0), ("引き出す・ポリゴン", 1.0, true, 0), ("ばっさり・x", 1.0, true, 0), ("ばっさり・w・回した", 1.0, true, 0), ("ばっさり・分ける", 1.0, true, 0), ("ばっさり・帯だけ", 1.0, true, 0), ("ばっさり・殻のまま・宇宙", 1.0, true, 0), ("ばっさり・殻のまま", 1.0, true, 0), ("座標軸・プラスのみ", 1.0, true, 0), ("座標軸・立体", 1.0, true, 0), ("宇宙", 1.0, true, 0), ("宇宙・正面", 1.0, true, 0), ("宇宙・半透明・星の遠近", 1.0, true, 2), ("平面・手前", 1.0, true, 0), ("平面・x", 1.0, true, 0), ("平面・ポリゴン", 1.0, true, 0), ("4D切断", 1.0, true, 0), ("4D切断・宇宙", 1.0, true, 0), ("4D切断x・正面", 1.0, true, 0), ("4D切断x", 1.0, true, 0), ("4D切断・立体・回した", 1.0, true, 0), ("4D切断・線", 1.0, true, 0), ("4D切断・立体・宇宙", 1.0, true, 0), ("4D切断・立体・帯だけ", 1.0, true, 0), ("4D切断・ステンド・宇宙", 1.0, true, 0), ("4D切断・宇宙のまま", 1.0, true, 0), ("4D切断・宇宙のまま・厚み", 1.0, true, 0), ("4D切断・宇宙のまま・平行", 1.0, true, 0), ("4D切断・宇宙のまま・平行のすき間", 1.0, true, 0), ("4D切断・ステンド", 1.0, true, 0), ("ばっさり・ステンド・宇宙", 1.0, true, 0), ("ワイヤー", 0.0, false, 1), ("ワイヤー・宇宙", 1.0, true, 1), ("ハイブリッド・宇宙", 1.0, true, 0), ("ダイブ0.2", 1.0, true, 0), ("ダイブ0.45", 1.0, true, 0), ("ダイブ0.60", 1.0, true, 0), ("ダイブ0.70", 1.0, true, 0), ("ダイブ0.75", 1.0, true, 0), ("ダイブ0.50・三人称", 1.0, true, 0), ("ダイブ0.65・三人称", 1.0, true, 0), ("ダイブ0.80・三人称", 1.0, true, 0), ("ダイブ0.65", 1.0, true, 0), ("ダイブ0.8", 1.0, true, 0), ("ダイブ0.9", 1.0, true, 0), ("ダイブ0.65・軸なし", 1.0, true, 0), ("ダイブ1.00・三人称", 1.0, true, 0), ("ダイブ1.00・地平球・三人称", 1.0, true, 0), ("4D地上・歩いた跡", 1.0, true, 0), ("4D地上・宇宙・歩いた跡", 1.0, true, 0), ("4D地上・正面・歩いた跡", 1.0, true, 0), ("4D地上・ダイブ・歩いた跡", 1.0, true, 0), ("4D地上・首振り・歩いた跡", 1.0, true, 0), ("4D地上・入る途中・歩いた跡", 1.0, true, 0), ("ダイブ0.80・地平球・三人称", 1.0, true, 0), ("ダイブ0.65・地平球", 1.0, true, 0), ("ダイブ1.00・予定の道・三人称", 1.0, true, 0), ("ダイブ1.00・予定の道・急カーブ・三人称", 1.0, true, 0), ("ダイブ0.00・予定の道・急カーブ", 1.0, true, 0), ("ダイブ0.00・予定の道", 1.0, true, 0), ("ダイブ1.00・巨大彗星・三人称", 1.0, true, 0), ("ダイブ1.00・右へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・上へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・三人称", 1.0, true, 0), ("ダイブ0.80・南へ・三人称", 1.0, true, 0), ("ダイブ0.60・三人称", 1.0, true, 0), ("球層・4方向", 1.0, true, 0), ("ダイブ0.60・4方向", 1.0, true, 0), ("ダイブ1.00・4方向・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・4方向・三人称", 1.0, true, 0), ("ダイブ0.60・軸の色", 1.0, true, 0), ("球層・軸の色・宇宙", 1.0, true, 0), ("ダイブ0.60・4方向・深海", 1.0, true, 0), ("球層・4方向・深海", 1.0, true, 0), ("球層・4方向・宇宙", 1.0, true, 0), ("球層・4方向・宇宙・天の川の中心", 1.0, true, 0), ("球層・軸の色", 1.0, true, 0), ("球層・軸の色・ワイヤー", 0.0, false, 1)]
+                                           ("経度面・ハイブリッド", 1.0, true, 0), ("経度面・ワイヤー", 1.0, true, 1), ("経度面・半透明", 1.0, true, 2), ("経度面・4D回転", 1.0, true, 0), ("経度面・両方", 1.0, true, 0), ("経度面・120胞体", 1.0, true, 0), ("ダイブ0.50・120胞体", 1.0, true, 0), ("ダイブ1.00・120胞体・三人称", 1.0, true, 0), ("経度面・120胞体・ワイヤー", 1.0, true, 1), ("経度面・120胞体・半透明", 1.0, true, 2), ("経度面・120胞体・宇宙", 1.0, true, 0), ("経度面・120胞体・高さの色", 1.0, true, 0), ("経度面・120胞体・輪・ワイヤー", 1.0, true, 1), ("経度面・4方向", 1.0, true, 0), ("経度面・軸の色", 1.0, true, 0), ("経度面・円錐", 1.0, true, 0), ("経度面・全部", 1.0, true, 0), ("正面・光沢なし", 0.0, false, 0), ("正面・光沢とグレア", 1.0, true, 0), ("光沢とグレア・歩いた跡", 1.0, true, 0), ("彗星・歩いた跡", 1.0, true, 0), ("巨大彗星・歩いた跡", 1.0, true, 0), ("大彗星・歩いた跡", 1.0, true, 0), ("予定の道・歩いた跡", 1.0, true, 0), ("線の彗星・歩いた跡", 1.0, true, 0), ("極・前の丸・歩いた跡", 1.0, true, 0), ("跡・白い光・歩いた跡", 1.0, true, 0), ("極・英語・歩いた跡", 1.0, true, 0), ("同じ道・前方を消す", 1.0, true, 0), ("極・通った札・歩いた跡", 1.0, true, 0), ("光る瞬間", 1.0, true, 0), ("光る瞬間・軸の色", 1.0, true, 0), ("同じ道・消さない", 1.0, true, 0), ("跡・軸の色・宇宙・歩いた跡", 1.0, true, 0), ("極・光・宇宙・歩いた跡", 1.0, true, 0), ("4D遠近・かすみ", 1.0, true, 0), ("4D遠近・ぼかし・ワイヤー", 0.0, false, 1), ("4D遠近・両方", 1.0, true, 0), ("4D遠近・両方・宇宙", 1.0, true, 0), ("彗星・宇宙・歩いた跡", 1.0, true, 0), ("さんぽ印・歩いた跡", 1.0, true, 0), ("ZW影", 1.0, true, 0), ("ZW両方", 1.0, true, 0), ("ZW奥行き", 1.0, true, 0), ("ZW奥行き90", 1.0, true, 0), ("ZW奥行き150", 1.0, true, 0), ("投影新・yを捨てる", 1.0, true, 0), ("投影新・zを捨てる", 1.0, true, 0), ("輪郭・40", 1.0, true, 0), ("輪郭・90", 1.0, true, 0), ("輪郭・0・斜め", 1.0, true, 0), ("輪郭・0・斜め・のばさない", 1.0, true, 0), ("軸入れかえ・xy", 1.0, true, 0), ("軸入れかえ・yz", 1.0, true, 0), ("軸入れかえ・ZW残り", 1.0, true, 0), ("軸入れかえ・途中", 1.0, true, 0), ("ZW奥行き・回す間", 1.0, true, 0), ("ZW回転", 1.0, true, 0), ("ZW回転90", 1.0, true, 0), ("ZW回転・途中", 1.0, true, 0), ("ZW回転・戻り", 1.0, true, 0), ("4軸", 1.0, true, 0), ("4軸・0度", 1.0, true, 0), ("4軸・w斜め", 1.0, true, 0), ("沈む輪", 1.0, true, 0), ("沈む輪・回す間", 1.0, true, 0), ("沈む輪・つぶれた", 1.0, true, 0), ("沈む輪・回す間・初期", 1.0, true, 0), ("4軸・ふだん", 1.0, true, 0), ("4D変身・ふだん", 1.0, true, 0), ("4D変身・変身中", 1.0, true, 0), ("4D変身・戻った", 1.0, true, 0), ("4軸・遠近なし", 1.0, true, 0), ("4軸・短い", 1.0, true, 0), ("沈む輪・パンケーキ", 1.0, true, 0), ("沈む輪・遠近", 1.0, true, 0), ("沈む輪90", 1.0, true, 0), ("4軸・まっすぐ", 1.0, true, 0), ("4軸・まっすぐ0度", 1.0, true, 0), ("ZW回転・つぶす途中", 1.0, true, 0), ("ZW回転・つぶれた", 1.0, true, 0), ("ZW回転・x化け", 1.0, true, 0), ("ZW回転150・右z・回す間", 1.0, true, 0), ("ZW回転150・右z・つぶす途中", 1.0, true, 0), ("ZW回転150・右z・つぶれた", 1.0, true, 0), ("超球輪郭150・つぶす途中", 1.0, true, 0), ("超球輪郭150・つぶれた", 1.0, true, 0), ("超球輪郭60・つぶれた", 1.0, true, 0), ("超球輪郭60・斜め", 1.0, true, 0), ("超球輪郭90・つぶれた", 1.0, true, 0), ("投影新・回した・歩いた跡", 1.0, true, 0), ("投影新・yを捨てる・歩いた跡", 1.0, true, 0), ("投影新・傾けた・歩いた跡", 1.0, true, 0), ("輪郭40・歩いた跡", 1.0, true, 0), ("輪郭こま・0・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・回る・歩いた跡", 1.0, true, 0), ("経度輪郭・0", 1.0, true, 0), ("経度輪郭・XW", 1.0, true, 0), ("経度投影・YW", 1.0, true, 0), ("両方輪郭・XW", 1.0, true, 0), ("円錐輪郭・0", 1.0, true, 0), ("円錐輪郭・XW", 1.0, true, 0), ("円錐投影・YW", 1.0, true, 0), ("120胞体・傾けた", 1.0, true, 0), ("120胞体輪郭・0", 1.0, true, 0), ("120胞体輪郭・XW", 1.0, true, 0), ("120胞体投影・YW", 1.0, true, 0), ("120胞体輪郭・ZW", 1.0, true, 0), ("正円・輪郭40", 1.0, true, 0), ("正円・輪郭0", 1.0, true, 0), ("正円・輪郭傾けた", 1.0, true, 0), ("投影新・回さない・歩いた跡", 1.0, true, 0), ("超球輪郭60・歩いた跡", 1.0, true, 0), ("ZW回転60・つぶす・歩いた跡", 1.0, true, 0), ("ZW回転60・回す間・歩いた跡", 1.0, true, 0), ("ZW回転・y化け", 1.0, true, 0), ("断面カット・画面", 1.0, true, 0), ("断面カット・物体", 1.0, true, 0), ("ポリゴンカット", 1.0, true, 0), ("断面カット・3D・y90", 1.0, true, 0), ("断面カット・3D・y90・回した", 1.0, true, 0), ("断面カット・物体・y90", 1.0, true, 0), ("引き出す・物体", 1.0, true, 0), ("引き出す・ポリゴン", 1.0, true, 0), ("ばっさり・x", 1.0, true, 0), ("ばっさり・引きはなす", 1.0, true, 0), ("ばっさり・軸の名前で戻る途中", 1.0, true, 0), ("ばっさり・yマイナス", 1.0, true, 0), ("ばっさり・yプラス", 1.0, true, 0), ("ばっさり・yマイナス・回した", 1.0, true, 0), ("宇宙ステンド", 1.0, true, 0), ("宇宙ステンド・厚み", 1.0, true, 0), ("宇宙ステンド・経度", 1.0, true, 0), ("宇宙ステンド・120胞体", 1.0, true, 0), ("宇宙ステンド・ばっさり", 1.0, true, 0), ("宇宙ステンド・平行", 1.0, true, 0), ("切り口だけ・真ん中の軸", 1.0, true, 0), ("切り口だけ・真ん中の軸・傾けた", 1.0, true, 0), ("ばっさり・xで切り直す途中", 1.0, true, 0), ("ばっさり・切り口だけへ", 1.0, true, 0), ("ばっさり・w・回した", 1.0, true, 0), ("ばっさり・分ける", 1.0, true, 0), ("ばっさり・帯だけ", 1.0, true, 0), ("ばっさり・殻のまま・宇宙", 1.0, true, 0), ("ばっさり・ネオン・宇宙", 1.0, true, 0), ("ばっさり・ネオン・切り口だけへ", 1.0, true, 0), ("4D切断・ネオン", 1.0, true, 0), ("4D切断・ネオン・平行", 1.0, true, 0), ("4D切断・ネオン・平行のすき間", 1.0, true, 0), ("4D切断・ネオン・正面A", 1.0, true, 0), ("4D切断・ネオン・正面B", 1.0, true, 0), ("ばっさり・ネオン・W正面", 1.0, true, 0), ("ばっさり・ネオン・W正面・引きはがす途中", 1.0, true, 0), ("ばっさり・ネオン・W正面・ほぼ球", 1.0, true, 0), ("4D切断・ネオン・経度", 1.0, true, 0), ("4D切断・ネオン・円錐", 1.0, true, 0), ("4D切断・ネオン・全部", 1.0, true, 0), ("4D切断・ネオン・120胞体", 1.0, true, 0), ("ばっさり・ネオン・経度", 1.0, true, 0), ("4D切断・リボン", 1.0, true, 0), ("4D切断・ホップ", 1.0, true, 0), ("4D切断・ビーズ", 1.0, true, 0), ("4D切断・ビーズ・詰めた", 1.0, true, 0), ("4D切断・ビーズ・正面", 1.0, true, 0), ("形のまま・宇宙", 1.0, true, 0), ("形のまま・ビーズ", 1.0, true, 0), ("形のまま・経度", 1.0, true, 0), ("形のまま・円錐", 1.0, true, 0), ("形のまま・全部", 1.0, true, 0), ("形のまま・120胞体", 1.0, true, 0), ("形のまま・詰めた内核", 1.0, true, 0), ("形のまま・ネオン", 1.0, true, 0), ("形のまま・リボン", 1.0, true, 0), ("ばっさり・ビーズ・詰めた", 1.0, true, 0), ("ばっさり・ビーズ・正面", 1.0, true, 0), ("原点またぎ・リボン・＋15", 1.0, true, 0), ("原点またぎ・リボン・＋3", 1.0, true, 0), ("原点またぎ・リボン・＋1", 1.0, true, 0), ("原点またぎ・リボン・−1", 1.0, true, 0), ("原点またぎ・リボン・−3", 1.0, true, 0), ("原点またぎ・リボン・−15", 1.0, true, 0), ("原点またぎ・宇宙・＋15", 1.0, true, 0), ("原点またぎ・宇宙・＋3", 1.0, true, 0), ("原点またぎ・宇宙・＋1", 1.0, true, 0), ("原点またぎ・宇宙・−1", 1.0, true, 0), ("原点またぎ・宇宙・−3", 1.0, true, 0), ("原点またぎ・宇宙・−15", 1.0, true, 0), ("はがす表裏・宇宙・x", 1.0, true, 0), ("はがす表裏・宇宙・y", 1.0, true, 0), ("はがす表裏・宇宙・z", 1.0, true, 0), ("はがす表裏・宇宙・w", 1.0, true, 0), ("はがす表裏・リボン・x", 1.0, true, 0), ("はがす表裏・リボン・y", 1.0, true, 0), ("はがす表裏・リボン・z", 1.0, true, 0), ("はがす表裏・リボン・w", 1.0, true, 0), ("はがす表裏・リボン・z・面のまま", 1.0, true, 0), ("はがす表裏・リボン・z・裏から", 1.0, true, 0), ("はがす表裏・宇宙・y・裏から", 1.0, true, 0), ("色の場・リボン・平行", 1.0, true, 0), ("色の場・リボン・傾き3", 1.0, true, 0), ("色の場・リボン・傾き8", 1.0, true, 0), ("色の場・リボン・傾き15", 1.0, true, 0), ("色の場・宇宙・平行", 1.0, true, 0), ("色の場・宇宙・傾き8", 1.0, true, 0), ("色の場・ネオン・傾き8", 1.0, true, 0), ("色の場・ビーズ・傾き3", 1.0, true, 0), ("色の場・ビーズ・傾き8", 1.0, true, 0), ("色の場・ビーズ・傾き15", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転・裏", 1.0, true, 0), ("色の場・ばっさり・宇宙・Z回転・裏", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転80・裏", 1.0, true, 0), ("色の場・ばっさり・ビーズ・Z回転85・裏", 1.0, true, 0), ("色の場・ばっさり・宇宙・Z回転", 1.0, true, 0), ("色の場・ばっさり・ネオン・Z回転", 1.0, true, 0), ("色の場・ばっさり・ビーズ・Z回転85", 1.0, true, 0), ("色の場・リボン・詰めた・傾き3", 1.0, true, 0), ("ばっさり・ビーズ", 1.0, true, 0), ("4D切断・ホップ・詰めた", 1.0, true, 0), ("ばっさり・ホップ", 1.0, true, 0), ("ばっさり・ホップ・引きはがす途中", 1.0, true, 0), ("4D切断・詰めた・宇宙", 1.0, true, 0), ("4D切断・詰めた・リボン・内核", 1.0, true, 0), ("ばっさり・詰めた・宇宙", 1.0, true, 0), ("ばっさり・詰めた・内核", 1.0, true, 0), ("ばっさり・詰めた・引きはがす途中", 1.0, true, 0), ("4D切断・リボン・正面", 1.0, true, 0), ("4D切断・リボン・120胞体", 1.0, true, 0), ("ばっさり・リボン", 1.0, true, 0), ("ばっさり・リボン・引きはがす途中", 1.0, true, 0), ("ばっさり・リボン・円錐", 1.0, true, 0), ("ばっさり・リボン・120胞体", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・横A", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・横B", 1.0, true, 0), ("ばっさり・ネオン・まっすぐなし・横A", 1.0, true, 0), ("ばっさり・ネオン・まっすぐなし・横B", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・斜め", 1.0, true, 0), ("ばっさり・まっすぐ・黒", 1.0, true, 0), ("ばっさり・ネオン・120胞体", 1.0, true, 0), ("ばっさり・ネオン", 1.0, true, 0), ("ばっさり・殻のまま", 1.0, true, 0), ("座標軸・プラスのみ", 1.0, true, 0), ("座標軸・立体", 1.0, true, 0), ("宇宙", 1.0, true, 0), ("宇宙・正面", 1.0, true, 0), ("宇宙・半透明・星の遠近", 1.0, true, 2), ("平面・手前", 1.0, true, 0), ("平面・x", 1.0, true, 0), ("平面・ポリゴン", 1.0, true, 0), ("4D切断", 1.0, true, 0), ("4D切断・宇宙", 1.0, true, 0), ("4D切断x・正面", 1.0, true, 0), ("4D切断x", 1.0, true, 0), ("4D切断・立体・回した", 1.0, true, 0), ("4D切断・線", 1.0, true, 0), ("4D切断・立体・宇宙", 1.0, true, 0), ("4D切断・立体・帯だけ", 1.0, true, 0), ("4D切断・ステンド・宇宙", 1.0, true, 0), ("4D切断・宇宙のまま", 1.0, true, 0), ("4D切断・宇宙のまま・厚み", 1.0, true, 0), ("4D切断・宇宙のまま・平行", 1.0, true, 0), ("4D切断・宇宙のまま・平行のすき間", 1.0, true, 0), ("4D切断・ステンド", 1.0, true, 0), ("4D切断・経度", 1.0, true, 0), ("4D切断・円錐", 1.0, true, 0), ("4D切断・全部", 1.0, true, 0), ("4D切断・120胞体", 1.0, true, 0), ("4D切断・120胞体・輪", 1.0, true, 0), ("4D切断・120胞体・ステンド", 1.0, true, 0), ("4D切断・経度・宇宙のまま", 1.0, true, 0), ("4D切断・120胞体・宇宙のまま", 1.0, true, 0), ("ばっさり・120胞体", 1.0, true, 0), ("ばっさり・経度・ステンド", 1.0, true, 0), ("ばっさり・ステンド・宇宙", 1.0, true, 0), ("ワイヤー", 0.0, false, 1), ("ワイヤー・宇宙", 1.0, true, 1), ("ハイブリッド・宇宙", 1.0, true, 0), ("ダイブ0.2", 1.0, true, 0), ("ダイブ0.45", 1.0, true, 0), ("ダイブ0.60", 1.0, true, 0), ("ダイブ0.70", 1.0, true, 0), ("ダイブ0.75", 1.0, true, 0), ("ダイブ0.50・三人称", 1.0, true, 0), ("ダイブ0.65・三人称", 1.0, true, 0), ("ダイブ0.80・三人称", 1.0, true, 0), ("ダイブ0.65", 1.0, true, 0), ("ダイブ0.8", 1.0, true, 0), ("ダイブ0.9", 1.0, true, 0), ("ダイブ0.65・軸なし", 1.0, true, 0), ("ダイブ1.00・三人称", 1.0, true, 0), ("ダイブ1.00・地平球・三人称", 1.0, true, 0), ("4D地上・歩いた跡", 1.0, true, 0), ("4D地上・宇宙・歩いた跡", 1.0, true, 0), ("4D地上・正面・歩いた跡", 1.0, true, 0), ("4D地上・ダイブ・歩いた跡", 1.0, true, 0), ("4D地上・首振り・歩いた跡", 1.0, true, 0), ("4D地上・入る途中・歩いた跡", 1.0, true, 0), ("ダイブ0.80・地平球・三人称", 1.0, true, 0), ("ダイブ0.65・地平球", 1.0, true, 0), ("ダイブ1.00・予定の道・三人称", 1.0, true, 0), ("ダイブ1.00・予定の道・急カーブ・三人称", 1.0, true, 0), ("ダイブ0.00・予定の道・急カーブ", 1.0, true, 0), ("ダイブ0.00・予定の道", 1.0, true, 0), ("ダイブ1.00・巨大彗星・三人称", 1.0, true, 0), ("ダイブ1.00・右へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・上へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・三人称", 1.0, true, 0), ("ダイブ0.80・南へ・三人称", 1.0, true, 0), ("ダイブ0.60・三人称", 1.0, true, 0), ("球層・4方向", 1.0, true, 0), ("ダイブ0.60・4方向", 1.0, true, 0), ("ダイブ1.00・4方向・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・4方向・三人称", 1.0, true, 0), ("ダイブ0.60・軸の色", 1.0, true, 0), ("球層・軸の色・宇宙", 1.0, true, 0), ("ダイブ0.60・4方向・深海", 1.0, true, 0), ("球層・4方向・深海", 1.0, true, 0), ("球層・4方向・宇宙", 1.0, true, 0), ("球層・4方向・宇宙・天の川の中心", 1.0, true, 0), ("球層・軸の色", 1.0, true, 0), ("球層・軸の色・ワイヤー", 0.0, false, 1)]
         for (name, gloss, glare, mode) in scenes {
             if let o = ProcessInfo.processInfo.environment["S3_PNG_ONLY"], !name.contains(o) { continue }   // 名前にこの文字を含む場面だけ
             for side in [HyperLabRenderer.Side.left, .right] {
@@ -2402,12 +2470,119 @@ enum Verify {
                 case "ZW回転・戻り": st.zwBack = 0; st.zw = 0.7; st.lzw = 4                                              // ⇧ を離したあと（元の目）
                 case "断面カット・画面": st.cutOn = true; st.cutRef = 0; st.cutAngDeg = 0; st.cutWDeg = 120
                 case "断面カット・物体": st.cutOn = true; st.cutRef = 1; st.cutAngDeg = 90; st.cutWDeg = 120
+                case "断面カット・3D・y90", "断面カット・3D・y90・回した", "断面カット・物体・y90":
+                    st.cutOn = true; st.cutKind = 0; st.cutRef = name.contains("3D") ? 3 : 1; st.cutSpine = 1; st.cutAngDeg = 45; st.cutWDeg = 90
+                    if name.hasSuffix("回した") { st.pitch = 0.6; st.roll = 0.4 }
                 case "ポリゴンカット": st.cutOn = true; st.cutRef = 2; st.polyArm = 1; st.cutWDeg = 200
                 case "引き出す・物体": st.cutOn = true; st.cutRef = 1; st.cutAngDeg = 300; st.cutWDeg = 90; st.cutSplit = true; st.cutPull = 0.6; st.pullNow = 0.6
                 case "引き出す・ポリゴン": st.cutOn = true; st.cutRef = 2; st.polyArm = 1; st.cutWDeg = 90; st.cutSplit = true; st.cutPull = 0.7; st.pullNow = 0.7; st.viewYaw = 0.5; st.viewPitch = 0.35
-                case "ばっさり・x": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                case "ばっさり・軸の名前で戻る途中":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0.6; st.roll = 0.4; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                    st.faceMode = 3; st.faceMorph = 0.55; st.faceBackQ = simd_quatd(angle: 1.2, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                case "切り口だけ・真ん中の軸", "切り口だけ・真ん中の軸・傾けた":   // 切り口に垂直な軸（w）は真ん中につぶれて、名前だけ
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.cutPos = 0.1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    if name.hasSuffix("傾けた") { st.pitch = 0.5; st.roll = 0.35 } else { st.pitch = 0; st.roll = 0 }
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                case "ばっさり・yマイナス", "ばっさり・yプラス", "ばっさり・yマイナス・回した":   // レンズで w が＋の半分の見えている側（faceFlip）
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 1; st.cutPos = name.contains("マイナス") ? -0.48 : 0.48; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    if name.hasSuffix("回した") { st.pitch = 0.6; st.roll = 0.4 } else { st.pitch = 0; st.roll = 0 }
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                case "ばっさり・xで切り直す途中":   // 切り口だけ（w′ で切った）で x を押した：x′ で切ったばっさりへ回しながら
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.pitch = 0.6; st.roll = 0.4; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                    st.faceMode = 3; st.faceMorph = 0.55; st.faceBackQ = simd_quatd(angle: 1.2, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                case "ばっさり・引きはなす", "ばっさり・切り口だけへ":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0.6; st.roll = 0.4; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                    if name.hasSuffix("引きはなす") { st.faceDrag = CGSize(width: 230, height: -110) } else { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.5 }
+                case "ばっさり・x": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.viewYaw = 0.5; st.viewPitch = 0.3; HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
                 case "ばっさり・w・回した": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.0; st.pitch = 0.6; st.roll = 0.4; st.viewYaw = 0.5; st.viewPitch = 0.3
                 case "ばっさり・分ける": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.cutSplit = true; st.cutPull = 0.8; st.pullNow = 0.8; st.viewYaw = 0.5; st.viewPitch = 0.3
+                case "ばっさり・ネオン・宇宙", "ばっさり・ネオン": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 6; st.spaceMode = name.hasSuffix("宇宙") ? 1 : 0; st.viewYaw = 0.5; st.viewPitch = 0.3
+                case "ばっさり・ネオン・切り口だけへ":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0.6; st.roll = 0.4; st.viewYaw = 0.5; st.viewPitch = 0.3; st.sliceGap = 6; st.spaceMode = 1
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                    st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.5
+                case "ばっさり・ネオン・W正面", "ばっさり・ネオン・W正面・引きはがす途中", "ばっさり・ネオン・W正面・ほぼ球":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.pitch = 0; st.roll = 0; st.zw = 0; st.yaw = 0; st.viewYaw = 0.5; st.viewPitch = 0.3; st.sliceGap = 6; st.spaceMode = 1
+                    HyperLabState.rightViewSize = CGSize(width: 900, height: 760)
+                    if name.hasSuffix("途中") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.3 }
+                    if name.hasSuffix("ほぼ球") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.8 }
+                case "4D切断・ネオン・正面A", "4D切断・ネオン・正面B":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.1; st.pitch = 0; st.roll = 0; st.zw = 0; st.yaw = 0; st.spaceMode = 1; st.sliceGap = 6
+                    st.sliceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1); st.viewPitch = 0.05; st.viewYaw = name.hasSuffix("A") ? .pi / 2 : 0
+                case "4D切断・ネオン", "4D切断・ネオン・経度", "4D切断・ネオン・円錐", "4D切断・ネオン・全部", "4D切断・ネオン・120胞体":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 6; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    if name.hasSuffix("経度") { st.coordModel = 1 }
+                    if name.hasSuffix("円錐") { st.coordModel = 3 }
+                    if name.hasSuffix("全部") { st.coordModel = 4 }
+                    if name.hasSuffix("120胞体") { st.coordModel = 5 }
+                case "ばっさり・ネオン・まっすぐ・横A", "ばっさり・ネオン・まっすぐ・横B", "ばっさり・ネオン・まっすぐなし・横A", "ばっさり・ネオン・まっすぐなし・横B", "ばっさり・ネオン・まっすぐ・斜め", "ばっさり・まっすぐ・黒":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.5; st.sliceGap = name.hasSuffix("黒") ? 0 : 6; st.spaceMode = 1
+                    st.pitch = 0.5; st.roll = 0.35; st.viewPitch = 0.05
+                    st.viewYaw = name.hasSuffix("A") ? .pi / 2 : name.hasSuffix("B") ? 0 : 0.6
+                    st.cutFlat = !name.contains("まっすぐなし")
+                case "4D切断・詰めた・宇宙", "4D切断・詰めた・リボン・内核", "ばっさり・詰めた・宇宙", "ばっさり・詰めた・内核", "ばっさり・詰めた・引きはがす途中":   // 超球を詰めた時の切り口：中までつまった球体
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = name.contains("リボン") ? 7 : 3
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    st.fillOn = true; st.fillA = 0; st.chaosOn = name.hasSuffix("内核")
+                    if name.hasPrefix("ばっさり") { st.cut4Keep = 1; st.cutPos = 0.3; st.viewYaw = 0.5; st.viewPitch = 0.3 }
+                    if name.hasSuffix("引きはがす途中") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.4 }
+                case "4D切断・ホップ", "4D切断・ホップ・詰めた", "ばっさり・ホップ", "ばっさり・ホップ・引きはがす途中", "4D切断・ビーズ", "4D切断・ビーズ・詰めた", "ばっさり・ビーズ", "ばっさり・ビーズ・詰めた":   // ホップ・縦糸のビーズ
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = name.contains("ホップ") ? 8 : 9
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    if name.hasSuffix("詰めた") { st.fillOn = true; st.fillA = 0; st.chaosOn = true }
+                    if name.hasPrefix("ばっさり") { st.cut4Keep = 1; st.cutPos = 0.3; st.viewYaw = 0.5; st.viewPitch = 0.3 }
+                    if name.hasSuffix("引きはがす途中") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.4 }
+                case "4D切断・リボン", "4D切断・リボン・120胞体":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 7; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    if name.hasSuffix("120胞体") { st.coordModel = 5 }
+                case "形のまま・宇宙", "形のまま・ビーズ", "形のまま・経度", "形のまま・円錐", "形のまま・全部", "形のまま・120胞体", "形のまま・詰めた内核", "形のまま・ネオン", "形のまま・リボン":   // ⇧ で引きはがした時：断面の形のまま（w′ の向きがつぶれ、少しかたむいた）切り口だけ。軸もいっしょにゆがむ
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 0; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1
+                    st.sliceGap = name.contains("ビーズ") ? 9 : name.contains("ネオン") ? 6 : name.contains("リボン") ? 7 : 3
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    st.sliceWarp = simd_double3x3(columns: (SIMD3(0.22, 0, 0), SIMD3(0.1, 1, 0), SIMD3(0.15, 0.05, 0.95)))
+                    if name.hasSuffix("経度") { st.coordModel = 1 }
+                    if name.hasSuffix("円錐") { st.coordModel = 3 }
+                    if name.hasSuffix("全部") { st.coordModel = 4 }
+                    if name.hasSuffix("120胞体") { st.coordModel = 5 }
+                    if name.hasSuffix("詰めた内核") { st.fillOn = true; st.fillA = 0; st.chaosOn = true }
+                case "4D切断・ビーズ・正面", "ばっさり・ビーズ・正面":   // 刃が殻と平行：切り口の球をビーズで包む
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0; st.roll = 0; st.zw = 0; st.yaw = 0; st.spaceMode = 1; st.sliceGap = 9
+                    st.sliceQ = simd_quatd(angle: 0.5, axis: SIMD3<Double>(1, 0, 0)); st.viewPitch = 0.05; st.viewYaw = 0
+                    if name.hasPrefix("ばっさり") { st.cut4Keep = 1; st.viewYaw = 0.5; st.viewPitch = 0.3 }
+                case _ where name.hasPrefix("色の場・"):   // 刃が緯度の殻と平行に近い時：切り口を殻の色の光で包む。傾けると 輪のまわりの帯へ、輪だけへ なめらかに
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0; st.roll = 0; st.zw = 0; st.yaw = 0; st.spaceMode = 1
+                    st.sliceGap = name.contains("リボン") ? 7 : name.contains("ネオン") ? 6 : name.contains("ビーズ") ? 9 : 3
+                    st.sliceQ = simd_quatd(angle: 0.5, axis: SIMD3<Double>(1, 0, 0)); st.viewPitch = 0.05; st.viewYaw = 0
+                    for d in [3.0, 8.0, 15.0] where name.hasSuffix("傾き\(Int(d))") { st.zw = d * Double.pi / 180 }
+                    if name.contains("詰めた") { st.fillOn = true; st.fillA = 0 }
+                    if name.contains("ばっさり") {                       // Z-W を 90°（85°）回して z から切りこむ：z′ ＝ ∓w で 刃が殻と平行
+                        st.cut4Keep = 1; st.cut4Axis = 2; st.zw = (name.contains("85") ? 85 : name.contains("80") ? 80 : 90) * Double.pi / 180; st.viewYaw = name.hasSuffix("裏") ? 0.5 + Double.pi : 0.5; st.viewPitch = 0.3
+                    }
+                case _ where name.hasPrefix("はがす表裏・"):   // 引きはがして ほぼ球になった面：どの軸で切っても 手前の半分が明るい（切り口だけの球と同じ表・裏）
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cutPos = 0.3; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    st.sliceGap = name.contains("リボン") ? 7 : 3
+                    st.cut4Axis = name.contains("・x") ? 0 : name.contains("・y") ? 1 : name.contains("・z") ? 2 : 3
+                    if name.hasSuffix("裏から") { st.viewYaw = 0.5 + Double.pi }
+                    if !name.hasSuffix("面のまま") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.9 }
+                case _ where name.hasPrefix("原点またぎ・"):   // ばっさりの刃が原点をまたぐ：レンズの 2 枚の表裏が入れかわっても、明るさがぱっと変わらない（＋1 と −1 がほぼ同じ絵）
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    st.sliceGap = name.contains("リボン") ? 7 : 3
+                    for (k, v) in [("＋15", 0.15), ("＋3", 0.03), ("＋1", 0.01), ("−1", -0.01), ("−3", -0.03), ("−15", -0.15)] where name.hasSuffix(k) { st.cutPos = v }
+                case "4D切断・リボン・正面":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.cutPos = 0.1; st.pitch = 0; st.roll = 0; st.zw = 0; st.yaw = 0; st.spaceMode = 1; st.sliceGap = 7
+                    st.sliceQ = simd_quatd(angle: 0.5, axis: SIMD3<Double>(1, 0, 0)); st.viewPitch = 0.05; st.viewYaw = 0
+                case "ばっさり・リボン", "ばっさり・リボン・引きはがす途中", "ばっさり・リボン・円錐", "ばっさり・リボン・120胞体":
+                    if name.hasSuffix("120胞体") { st.coordModel = 5 }
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.3; st.sliceGap = 7; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    if name.hasSuffix("引きはがす途中") { st.faceDrag = CGSize(width: 110, height: -50); st.faceMorph = 0.4 }
+                    if name.hasSuffix("円錐") { st.coordModel = 3 }
+                case "ばっさり・ネオン・経度", "ばっさり・ネオン・120胞体":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 6; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
+                    st.coordModel = name.hasSuffix("経度") ? 1 : 5
                 case "ばっさり・殻のまま・宇宙": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 3; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
                 case "ばっさり・殻のまま": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 3; st.viewYaw = 0.5; st.viewPitch = 0.3
                 case "ばっさり・帯だけ": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 2; st.viewYaw = 0.5; st.viewPitch = 0.3
@@ -2446,12 +2621,27 @@ enum Verify {
                 case "4D切断x": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.2
                 case "4D切断・立体・回した": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
                 case "4D切断・宇宙のまま": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 3; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
-                case "4D切断・宇宙のまま・厚み": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 3; st.sliceThick = 0.06; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
-                case "4D切断・宇宙のまま・平行", "4D切断・宇宙のまま・平行のすき間":   // w′ で回さずに切る：刃が殻と平行。殻にぴったり（殻がまるごと）・殻と殻のすき間（星だけ）
+                case "4D切断・宇宙のまま・厚み": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 7; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                case "4D切断・宇宙のまま・平行", "4D切断・宇宙のまま・平行のすき間", "4D切断・ネオン・平行", "4D切断・ネオン・平行のすき間":   // w′ で回さずに切る：刃が殻と平行。殻にぴったり（殻がまるごと）・殻と殻のすき間（星だけ）
                     let n = max(2, st.layers), dth = (Double.pi / 2 - HyperLabRenderer.MIN_THETA) / Double(n - 1)
-                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.zw = 0; st.pitch = 0; st.roll = 0; st.spaceMode = 1; st.sliceGap = 3
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 3; st.zw = 0; st.pitch = 0; st.roll = 0; st.spaceMode = 1; st.sliceGap = name.contains("ネオン") ? 6 : 3
                     st.cutPos = cos(HyperLabRenderer.MIN_THETA + dth * (name.hasSuffix("すき間") ? 3.5 : 3))
                 case "4D切断・ステンド・宇宙": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 4; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                case "4D切断・経度", "4D切断・円錐", "4D切断・全部", "4D切断・120胞体", "4D切断・120胞体・輪", "4D切断・120胞体・ステンド", "4D切断・経度・宇宙のまま", "4D切断・120胞体・宇宙のまま", "ばっさり・120胞体", "ばっさり・経度・ステンド":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.sliceGap = 1
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    st.coordModel = name.contains("経度") ? 1 : name.contains("円錐") ? 3 : name.contains("全部") ? 4 : 5
+                    if name.hasSuffix("・輪") { st.c120Ring = true }
+                    if name.contains("ステンド") { st.sliceGap = 4 }
+                    if name.hasSuffix("宇宙のまま") { st.sliceGap = 3; st.spaceMode = 1 }
+                    if name.hasPrefix("ばっさり") { st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.1; st.viewYaw = 0.5; st.viewPitch = 0.3 }
+                case "宇宙ステンド", "宇宙ステンド・厚み", "宇宙ステンド・経度", "宇宙ステンド・120胞体", "宇宙ステンド・ばっさり", "宇宙ステンド・平行":
+                    st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 5
+                    st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
+                    if name.hasSuffix("経度") { st.coordModel = 1 }
+                    if name.hasSuffix("120胞体") { st.coordModel = 5 }
+                    if name.hasSuffix("ばっさり") { st.cut4Keep = 1; st.cut4Axis = 3; st.cutPos = 0.1; st.viewYaw = 0.5; st.viewPitch = 0.3 }
+                    if name.hasSuffix("平行") { st.cut4Axis = 3; st.pitch = 0; st.roll = 0; st.cutPos = 0.3 }   // 刃が殻と平行
                 case "4D切断・ステンド": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.sliceGap = 4; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
                 case "ばっさり・ステンド・宇宙": st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.sliceGap = 4; st.spaceMode = 1; st.viewYaw = 0.5; st.viewPitch = 0.3
                 case "4D切断・立体・宇宙": st.cutOn = true; st.cutKind = 2; st.cut4Axis = 0; st.cutPos = 0.25; st.pitch = 0.5; st.roll = 0.35; st.spaceMode = 1; st.sliceGap = 1; st.sliceQ = simd_quatd(angle: 0.6, axis: simd_normalize(SIMD3<Double>(1, 1, 0)))
@@ -2564,6 +2754,15 @@ enum Verify {
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("超球_\(name)_\(side == .left ? "左" : "右").png")
                 let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
                 CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d); print(url.path)
+                if side == .right && name.hasPrefix("ばっさり・y") { print("  \(name)：w が＋の半分の側 \(st.faceFlip)") }
+                if side == .right && name == "ばっさり・x", let h = HyperLabState.faceHit {   // 切り口の面の輪郭：中は つかめる・外は つかめない
+                    HyperLabState.rightViewSize = CGSize(width: 1000, height: 1000)
+                    let cx = h.map { $0.x }.reduce(0, +) / CGFloat(h.count), cy = h.map { $0.y }.reduce(0, +) / CGFloat(h.count)
+                    let mx = h.map { $0.x }.max()!, mn = h.map { $0.x }.min()!
+                    print(String(format: "  面の輪郭 %d 点 x %.3f〜%.3f 中心 %@ 右の外 %@", h.count, mn, mx,
+                                 st.faceHitAt(CGPoint(x: cx * 1000, y: cy * 1000)) ? "つかめる" : "✗つかめない",
+                                 st.faceHitAt(CGPoint(x: (mx + 0.02) * 1000, y: cy * 1000)) ? "✗つかめる" : "つかめない"))
+                }
                 tunRestore?()
             }
         }

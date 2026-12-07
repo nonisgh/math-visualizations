@@ -57,6 +57,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var wirePipe: MTLRenderPipelineState!, wirePipeAdd: MTLRenderPipelineState!, segPipe: MTLRenderPipelineState!
     var ringPipe: MTLRenderPipelineState!, ringMesh: MTLBuffer?, ringMeshCount = 0, rings: [HLRing] = []
     var leftRings: [(rho: Double, h: Double, col: SIMD3<Float>)] = []
+    var neonCacheC: [[Double]: [(p: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)]] = [:]   // 詰めた中の殻のビーズ用（刃の位置ごと）
+    var warpMeshC: (key: [Double], buf: MTLBuffer)? = nil             // ゆがんだ切り口だけの球の網（法線をゆがみに合わせたもの）
+    var faceThNow = 1.0   // ばっさりの切り口の面（レンズ）の厚み ÷ 大きさ（外の面で決めて、詰めた中の殻の面も同じに）
+    var faceMorphNow: (sm: Double, tq: simd_quatd, ff: Double, off: SIMD3<Double>)? = nil   // ばっさりの面を引きはがす動き（外の面で決めて、詰めた中の殻の面も同じに）
+    var neonCache: (key: [Double], curves: [(p: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)])?   // ネオンの線（物体の 4D の点）。切り方と面が変わらなければ使い回す
     var rPipeAdd: MTLRenderPipelineState!, starPipe: MTLRenderPipelineState!, bgPipe: MTLRenderPipelineState!, bgMakePipe: MTLRenderPipelineState!, gskyPipe: MTLRenderPipelineState!
     var bgTex: MTLTexture?                                    // 宇宙の背景の絵（大きさが変わった時だけ作る。毎コマ星雲を計算すると重い）
     var bgTex2: MTLTexture?
@@ -1360,7 +1365,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         #endif
         #if os(macOS)
-        let shiftNow = NSEvent.modifierFlags.contains(.shift)
+        let shiftNow = NSEvent.modifierFlags.contains(.shift) && !HyperLabState.cursorOnRight   // 右の超球の上では ⇧ は右の操作（アナロジー球の z の矢印などは出さない）
         if s.lzw == 6 {
             if side == .left && !overview {                              // 両方（新）：⇧ で Z-W の世界線へ。回したら離してもそのまま、ポンと押す（回さない）と元の世界へ
                 if shiftNow && !shiftWas { eyeWasOn = s.zwEyeOn; zwAtPress = s.zw; if !s.zwEyeOn { pickZDir(); s.zwEyeOn = true } }
@@ -1376,7 +1381,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         } else if s.zwEyeOn && !shiftNow { s.zwEyeOn = false }             // ⇧ を離した：元の目（x・y・w）へ戻り始める
         #endif
         if side == .left && !overview { HyperLabState.leftViewSize = view.bounds.size }   // クリックで軸を化けさせる時の、画面の大きさ
-        if side == .right && !overview { HyperLabState.rightViewSize = view.bounds.size }   // 右の札を押して w と入れかえる時の、画面の大きさ
+        if side == .right && !overview { HyperLabState.rightViewSize = view.bounds.size; HyperLabState.faceHit = nil }   // 切り口の面の場所は、ばっさりで描いた時だけ入る   // 右の札を押して w と入れかえる時の、画面の大きさ
         #if os(macOS)
         #endif
         s.alignStep()
@@ -1395,6 +1400,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if owner { HyperLabState.planWanted = s.walk && s.planOn; HyperLabState.railWanted = s.walk && s.railOn }
         if s.drillOn || s.drillK > 0 || s.runOn || s.tunnelNow || (s.chaosOn && (s.worldR < 0.9995 || s.expandOn || s.fillOn || s.rOnly)) { sig.append(CACurrentMediaTime()) }   // ドリル・内核の演出（ゆらぐ・脈打つ）の間は描き続ける
         if flashing || s.paneBusy || s.diveT != (s.diveOn ? 1 : 0) || (side == .right && (diveWipe || s.lightWrap || s.diveT > 0.05)) || (s.walk && [1, 3, 4].contains(s.cursor)) || (HyperLabState.planWanted && HyperLabState.planActive) { sig.append(CACurrentMediaTime()) }   // 光の彗星を出している間も（すじが流れる）   // 光っている間・寄っている間（星がまたたく）は、止まっていても描き続ける                 // 当たった瞬間の光の間は、止まっていても描き続ける
+        if s.unwarpT < 1 { sig.append(CACurrentMediaTime()) }   // ⇧ クリックで丸い球へもどる間も 描き続ける
+        if flatK > 0.001 && flatK < 0.969 { sig.append(CACurrentMediaTime()) }   // 切り口が平らになる間も 描き続ける
         // ほんの少しの違い（計算の誤差）は「同じ」とみなす
         let moved = sig.count != lastSig.count || zip(sig, lastSig).contains { abs($0 - $1) > 1e-7 }
         // 動いている時のコマ数：ふだんは画面のいちばん速いコマ数。実際のコマ数が 2 秒続けて目標の 8 割に届かなければ（GPU があふれて
@@ -1574,6 +1581,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let solidA: Float = st.mode == 1 ? 0 : (st.mode == 2 ? min(0.85, 0.22 * 1.5 * dens) : 0.22 * dens)
             let wireA: Float = st.mode == 2 ? 0 : min(0.95, 0.22 * (st.mode == 1 ? 3.5 : 2.8) * dens)
             let m = effM
+            do {                                                         // 切り口をまっすぐ：ばっさりで x′・y′・z′ を切る時だけ（w′ は もともと本物の丸い切り口）
+                let on = side == .right && !overview && dvT == 0 && st.cutOn && st.cutKind == 2 && st.cut4Keep == 1 && st.cutFlat && st.cut4Axis < 3
+                let now = CACurrentMediaTime(), dt = flatTime > 0 ? min(0.1, now - flatTime) : 0.1; flatTime = now
+                if on { flatAx = st.cut4Axis; flatC = st.cutPos * Self.R }
+                // 0.97：ほんの少しだけふくらみを残す（切り口の球は平らにすると 手前の半分と奥の半分が同じ平面に重なって ちらちらする。3% のふくらみで 4D の目に近い半分が前に）
+                let tgt = on ? 0.97 : 0.0
+                flatK += (tgt - flatK) * min(1, dt * 7); if abs(flatK - tgt) < 0.002 { flatK = tgt }
+                if Self.instantAnim { flatK = tgt }
+            }
             var hg = HLRight(), hl = HLRight()
             hg.m4 = simd_float4x4(SIMD4<Float>(m.columns.0), SIMD4<Float>(m.columns.1), SIMD4<Float>(m.columns.2), SIMD4<Float>(m.columns.3)); hl.m4 = hg.m4
             let sp = st.spaceNow
@@ -1589,6 +1605,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             }
             hg.bc = SIMD4(Float(hzK), groundNow ? Float(groundK) : 0, Float(Self.groundH), 0); hg.hp = SIMD4<Float>(hzPos); hg.gf = SIMD4<Float>(gF); hg.tr = SIMD4<Float>(effTr)
             hl.bc = hg.bc; hl.hp = hg.hp; hl.gf = hg.gf; hl.tr = hg.tr
+            hg.fl = SIMD4(Float(flatK), Float(flatAx), Float(flatC), 0); hl.fl = hg.fl
             if groundNow { let k = Float(1 - groundK); hg.e.x *= k; hg.e.y *= k; hl.e.x *= k; hl.e.y *= k }   // 4D の地上：4D の奥行きのかすみ・ぼかしは使わない（奥行きの向きがちがう）
             // 自分のいる所の近くの殻・網目を濃く（さんぽの跡を出している時。4 方向・4 軸は強め、ほかは控えめ）
             if st.walk, let w = wsrc?() {
@@ -1647,20 +1664,24 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var ul = u; ul.g.z = 0; ul.sd.z = ug.sd.z
             if st.cutOn && st.cutKind == 0 && dvT == 0 {             // ダイブ中（ダイブ画面も）は切らない。ポリゴンカットは物体に固定と同じ殻の経度で、真ん中を押した時の手前の経度（cutPhi）に
                 let poly = st.cutRef == 2
-                let c = SIMD4<Float>(Float(poly ? 2 : st.cutRef + 1), Float(poly ? st.cutPhi : st.cutAngDeg * .pi / 180), Float(st.cutWDeg * .pi / 360), Float(st.cutSpine))   // w：芯の面（シェーダーの cutPQ）
+                let c = st.cutRef == 3 ? SIMD4<Float>(6, Float(st.cutAngDeg * .pi / 180), Float(st.cutWDeg * .pi / 360), Float(st.cut3Axis))   // 3D のくさび：絵の軸のまわり（どの殻も同じ所を切る）
+                    : SIMD4<Float>(Float(poly ? 2 : st.cutRef + 1), Float(poly ? st.cutPhi : st.cutAngDeg * .pi / 180), Float(st.cutWDeg * .pi / 360), Float(st.cutSpine))   // w：芯の面（シェーダーの cutPQ）
                 ug.cut = c; ul.cut = c
             }
             let bassari = st.cutOn && st.cutKind == 2 && st.cut4Keep == 1 && dvT == 0 && !overview   // 4D ばっさり：超平面 v[軸] ＝ c の向こう側の殻を消す
             if bassari { let c = SIMD4<Float>(5, Float(st.cut4Axis), 1, Float(st.cutPos * Self.R)); ug.cut = c; ul.cut = c }
             let shift = pullShift()                                      // 分ける：くさびの 1 切れ・ばっさりの反対の半分をずらす量
+            if side == .right && !overview && !(st.cutOn && st.cutKind == 2 && st.cut4Keep == 0) { HyperLabState.sliceAxisHit = [:]; HyperLabState.sliceCenterHit = nil }   // 切り口だけでない時は、切り口の軸の名前は押せない
             if st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 && dvT == 0 {   // 4D で切る：超平面 w′ ＝ 一定の切り口だけ（殻・軸・跡は出さない）
                 drawSlice4(e, u, m)
-                var hs = hg; hs.r.z = Float(st.cutPos * Self.R); hs.r.w = Float(st.cut4Axis)
-                hs.r.y = st.sliceGap == 3 && st.cut4Solid ? Float(st.sliceThick * Self.R) : 0   // 宇宙のまま：切り口の厚さのぶんの星
+                var hs = hg; hs.r.z = Float(st.cutPos * Self.R); hs.r.w = Float(st.cut4Axis + (st.sliceFlip < 0 ? 4 : 0))
+                hs.r.y = (st.sliceGap == 3 || st.sliceGap == 5) && st.cut4Solid ? Float(st.sliceThick * Self.R) : 0   // 宇宙のまま：切り口の厚さのぶんの星
                 drawStars(e, u, hs, slice: true)
+                drawSliceAxes(e, u, m)                                   // もとの軸の向き（＋ だけ、細い線）
+                if side == .right && !overview { HyperLabState.rightAxisHit = [:] }   // 切り口だけ：ふつうの軸の札は描かないので、押せる場所も空に（前の画面の札の場所が残って、押すと w と入れかわっていた）
                 return
             }
-            if (dvT == 0 || st.axesDive) && !groundNow { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない
+            if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
             if bassari && st.sliceGap == 0 {                             // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
             }
@@ -1690,8 +1711,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let multiFam = (st.shellModeNow == 1 || st.shellModeNow == 2) && shellFams(left: false).count > 1   // 4 方向レインボー・軸の色（4 軸）
             // W 消失地図の玉ねぎ：外の殻から順に透明にして、波が内へ行って戻る（真ん中の殻は残す）
             hg.ms = SIMD4(1, Float(0.72 * ovPolyK), ovFxSeed, 0); hl.ms = SIMD4(1, 0, 0, 0)
+            let bodyK = Float(overview ? 1 : 1 - st.faceMorph)               // 切り口を引きはなして切り口だけへ変わる間：殻は消えていく
             func shellK(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) -> Float {
-                guard overview, ovOnionK > 0.002 else { return 1 }
+                guard overview, ovOnionK > 0.002 else { return bodyK }
                 let rn = simd_length(walkPlace(r.e).0 - walkPlace(r.c).0) / (Self.R * Self.SCALE), f = 0.6 + 0.35 * cos(nowT * 0.8)
                 return Float(1 - ovOnionK * 0.96 * smoothstep(f - 0.1, f + 0.1, rn))
             }
@@ -1797,12 +1819,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if multiFam { for r in order { drawFaces(r) }; for r in order { drawWires(r) } } else { for r in order { drawFaces(r); drawWires(r) } }
                 ug = sg; ul = sl
             }
-            if bassari && (st.sliceGap == 1 || st.sliceGap == 2 || st.sliceGap == 4) {   // ばっさりの切り口の面（ガラス・帯だけ・ステンドグラス）：殻のあとに重ねる
+            if bassari && (1...9).contains(st.sliceGap) {               // ばっさりの切り口の面（ガラス・帯だけ・宇宙のまま・ステンドグラス・宇宙ステンド・ネオン）：殻のあとに重ねる
+                // 超球を詰めた時：中の超球面の切り口の面も（引きはがす時もいっしょに）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
-            }
-            if bassari && st.sliceGap == 3 {                             // 殻のまま：面は描かず、殻の切れ目のふちだけ光らせる
-                drawCutRims4(e, u, m, .zero); if let t = shift { drawCutRims4(e, u, m, t) }
-                drawCutFace4(e, u, m, .zero, beads: true); if let t = shift { drawCutFace4(e, u, m, t, beads: true) }   // 網目の線が刃を貫く所の光る粒
+                for sh in fillCutShells(st.cutPos * Self.R) { drawCutFace4(e, u, m, .zero, inner: sh); if let t = shift { drawCutFace4(e, u, m, t, inner: sh) } }   // 外の面で引きはがす動きを決めてから   // 宇宙のまま・ネオンは面を塗らず、殻の切れ目の輪（ふち）と網目の線が貫く粒だけ。引きはがしても輪がいっしょに動く
             }
             u.halo = .zero
             if bassari {                                                 // 4D ばっさり：星も刃で切る（分けた半分の星は、ずらして向こう側だけ）
@@ -1816,7 +1836,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if dvT == 0 && !overview && st.rot2On && st.rot2Rings && !st.demoOn { drawRot2Rings(e, u) }
             if dvT == 0 && !overview && st.expandOn { drawExpand(e, u) }
             // 軸の名前は極より先に：軸がこちらを向くと札が真ん中に来て、同じ所にいる極（W-Z 90° のアナ極など）を隠していた
-            if (dvT == 0 || st.axesDive) && !groundNow { drawAxisLabels(e, u) }   // 4D の地上では軸の名前も出さない
+            if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxisLabels(e, u) }   // 4D の地上では軸の名前も出さない
             drawWalk(e, u); drawMarks(e, u)                               // ダイブの間も、跡をたどって背中へ寄る（玉は画面の上で大きくなりすぎないよう縮める）
             if st.spaceNow && st.shellModeNow == 1 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
             return
@@ -1905,7 +1925,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let R = Self.R, camW = side == .right ? effCamW : st.camW
         if side == .right {                                                // 右はカメラの向きを使わない（camBasis は重いので、左の時だけ求める）
             let v = effM * (p * R) + effTr, s = camW / max(effClamp, camW - v.w) * Self.SCALE
-            let fc = smoothstep(-0.1, 0.05, (v.w - R * R / camW) / R); return (SIMD3(v.x, v.y, v.z) * s, groundNow ? fc + (1 - fc) * groundK : fc)
+            var P = SIMD3(v.x, v.y, v.z) * s
+            if flatK > 0 { P[flatAx] -= flatK * flatC * (s - Self.SCALE) }   // 切り口をまっすぐ：刃の向きにだけ、w の遠近で広がった分を戻す（殻は丸いまま横にすべる。シェーダーの hproj と同じ）
+            let fc = smoothstep(-0.1, 0.05, (v.w - R * R / camW) / R); return (P, groundNow ? fc + (1 - fc) * groundK : fc)
         }
         if st.p3 {                                                       // 投影（新）・輪郭：輪と同じく 4D で回して、捨てる軸の向きから影を落とし、その球殻のずれ（演出）を足す（p3Place）
             let pl = p3Place(p)
@@ -1942,10 +1964,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var flashing: Bool { let now = ProcessInfo.processInfo.systemUptime; return Journey.hitPulse.contains { now - $0.t < 1.0 } }
     // ---- ダイブ ----
     var effM = matrix_identity_double4x4, effCamW = 3.8, effClamp = 0.6, diveFov = 70.0
+    var flatK = 0.0, flatAx = 0, flatC = 0.0, flatTime = 0.0          // 切り口をまっすぐ（ばっさり）：強さ（ふわっと 0→1）・刃の軸（x′ y′ z′）・刃の位置
     /// 地平球（さんぽの設定）：ダイブの間、自分から 90° より先を隠す強さ（寄るほど強く）と、そのコマの自分のいる所
     var hzK = 0.0, hzPos = SIMD4<Double>(0, 0, 0, 1)
     /// 4D の地上へ入る割合（0：全体の眺め → 1：地上の目）。入る・出る時に約 1 秒でなめらかに
     var groundK = 0.0, groundKT = -1.0
+    static var instantAnim = false   // 確かめの絵：ふわっと変わる所を すぐに終わらせる（切り口をまっすぐ）
     static var hzForce = false                                         // 確かめの絵用：さんぽの窓がなくても地平球にする
     /// 4D の地上：このコマで使っているか・4D の目の高さ（半径の倍。三人称のダイブと同じ）・目の場所へ動かす分・見る向き
     var groundNow = false, effTr = SIMD4<Double>(0, 0, 0, 0), gF = SIMD4<Double>(0, 0, 0, 0)

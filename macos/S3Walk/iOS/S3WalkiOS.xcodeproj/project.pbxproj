@@ -27,6 +27,7 @@
 		34C298991127BA3E35343C96 = {isa = PBXBuildFile; fileRef = 5EBDB1BC360DC6E0B5130506; };
 		C37D946ACC5C473DCD40B312 = {isa = PBXBuildFile; fileRef = 330B099344C91EE1594B9AD6; };
 		008DB200E3ADA43CC9530EF8 = {isa = PBXBuildFile; fileRef = DC38D0E8495DA16841B94420; };
+		B3AD5B1E0C0FFEE1B3AD5B1E = {isa = PBXBuildFile; fileRef = B3AD5B1E0C0FFEE0B3AD5B1E; };
 		B8D42F6C3E5A7B9C0D1E2F3A = {isa = PBXBuildFile; fileRef = A7C31E5B2D4F6A8B9C0D1E2F; };
 		6B2C3D4E5F60718293A4B5C6 = {isa = PBXBuildFile; fileRef = 5A1B2C3D4E5F60718293A4B5; };
 		8D4E5F60718293A4B5C6D7E8 = {isa = PBXBuildFile; fileRef = 7C3D4E5F60718293A4B5C6D7; };
@@ -80,6 +81,7 @@
 		5EBDB1BC360DC6E0B5130506 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/WebLab.swift"; sourceTree = "<group>"; name = "WebLab.swift"; };
 		330B099344C91EE1594B9AD6 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLab.swift"; sourceTree = "<group>"; name = "HyperLab.swift"; };
 		DC38D0E8495DA16841B94420 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabExpand.swift"; sourceTree = "<group>"; name = "HyperLabExpand.swift"; };
+		B3AD5B1E0C0FFEE0B3AD5B1E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabBeads.swift"; sourceTree = "<group>"; name = "HyperLabBeads.swift"; };
 		A7C31E5B2D4F6A8B9C0D1E2F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabTunnel.swift"; sourceTree = "<group>"; name = "HyperLabTunnel.swift"; };
 		5A1B2C3D4E5F60718293A4B5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabSuperMap.swift"; sourceTree = "<group>"; name = "HyperLabSuperMap.swift"; };
 		7C3D4E5F60718293A4B5C6D7 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/S3Walk/HyperLabSuper3D.swift"; sourceTree = "<group>"; name = "HyperLabSuper3D.swift"; };
@@ -137,6 +139,7 @@
 				5EBDB1BC360DC6E0B5130506,
 				330B099344C91EE1594B9AD6,
 				DC38D0E8495DA16841B94420,
+				B3AD5B1E0C0FFEE0B3AD5B1E,
 				A7C31E5B2D4F6A8B9C0D1E2F,
 				5A1B2C3D4E5F60718293A4B5,
 				7C3D4E5F60718293A4B5C6D7,
@@ -212,6 +215,7 @@
 				34C298991127BA3E35343C96,
 				C37D946ACC5C473DCD40B312,
 				008DB200E3ADA43CC9530EF8,
+				B3AD5B1E0C0FFEE1B3AD5B1E,
 				B8D42F6C3E5A7B9C0D1E2F3A,
 				6B2C3D4E5F60718293A4B5C6,
 				8D4E5F60718293A4B5C6D7E8,
