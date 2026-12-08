@@ -250,31 +250,56 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
 //   （k²＋1）w² − 2k²C w ＋ k²C² − R² ＝ 0（k ＝ |P|／（S・C））。2 つの根が その 2 点。どちらも同じ重みで色（4 軸の色まぜ）を足して平均する。
 //   濃さは 玉の中を通る長さだけで決まる（まん中が濃く、ふちが うすい）。緯度の殻・光・裏の暗さ・描く順番が無いので、ちがいは色だけ。
 //   h.q.y：全体の濃さ（宇宙では うすく）
+//   切った時（丸ごと と同じ もやのまま切る）：
+//   ・切り口をまっすぐ（h.fl ＝ 強さ k・軸 a・刃の位置 c）：絵は P_a ＝ v_a・s − k・c・（s − S）。u ＝ 1／s と置くと
+//       A u² ＋ B u ＋ D ＝ 0（A ＝ |P′|² ＋ S²C²、B ＝ 2kc・P′_a − 2SC²、D ＝ k²c² ＋ C² − R²、P′ ＝ P − e_a・kcS）。k ＝ 0 なら上の式と同じ。
+//       視線の上で 根がある範囲（B² − 4AD ≥ 0）は t の 2 次式なので、玉の中を通る区間を ぴったり求められる（ふちが段々にならない）
+//   ・4D ばっさり（u.cut ＝ 5・軸・1・c）：2 つの点それぞれ、v[軸] ＜ c の側だけを数える。区切りの両はしの値から 境目を直線で見つけて、段々にしない。
+//       ぬった切り口の面（h.sm.w ＝ 1。面は先に描いてある）は向こうが見えないので、視線が面に当たった所で止める（面の手前の もやだけ重ねる）
+//   ・平面で切る（u.cut.x ＝ 3、u.cutN ＝ 向き・位置）：視線の区間を平面で切る。平面から入る視線には、入った所の色の面（h.sm.x ＝ 面の濃さ）を重ねる
 fragment float4 fogf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]]) {
-    float C = h.q.z, S = h.q.w, R = h.r.x, Rb = S * R * C / sqrt(max(1e-4, C * C - R * R));
-    float3 ro = u.eye.xyz, rd = normalize(in.wp - ro);
-    float bq = dot(ro, rd), dq = bq * bq - (dot(ro, ro) - Rb * Rb);
-    if (dq <= 0.0) discard_fragment();
-    float sq = sqrt(dq), t0 = max(0.0, -bq - sq), t1 = -bq + sq;
-    if (t1 <= t0) discard_fragment();
-    const int N = 20; float dt = (t1 - t0) / float(N);
-    float3 acc = float3(0.0); float wsum = 0.0;
-    for (int i = 0; i < N; i++) {
-        float3 P = ro + rd * (t0 + (float(i) + 0.5) * dt);
-        float k = length(P) / (S * C), k2 = k * k, disc = R * R * (k2 + 1.0) - k2 * C * C;
-        if (disc < 0.0) continue;
-        float sd = sqrt(disc);
-        for (int j = 0; j < 2; j++) {
-            float w = (k2 * C + (j == 0 ? sd : -sd)) / (k2 + 1.0);
-            float4 v = float4(P / (S * C) * (C - w), w);
-            acc += smoothCol((v * h.m4) / R, h.sm.y, h.sm.z); wsum += 1.0;   // v * m4 ＝ m4 の逆（回転なので転置）で もとの 4D の点へ
-        }
+    float C = h.q.z, S = h.q.w, R = h.r.x, SC = S * C, Rb = SC * R / sqrt(max(1e-4, C * C - R * R));
+    int fx = clamp(int(h.fl.y + 0.5), 0, 2); float kc = h.fl.x > 0.0 ? h.fl.x * h.fl.z : 0.0;
+    float3 ro = u.eye.xyz, rd = normalize(in.wp - ro), rp = ro; rp[fx] -= kc * S;
+    float D = kc * kc + C * C - R * R, b0 = 2.0 * kc * rp[fx] - 2.0 * S * C * C, b1 = 2.0 * kc * rd[fx], pr = dot(rp, rd), pp = dot(rp, rp) + SC * SC;
+    float q2 = b1 * b1 - 4.0 * D, q1 = 2.0 * b0 * b1 - 8.0 * D * pr, q0 = b0 * b0 - 4.0 * D * pp, dq = q1 * q1 - 4.0 * q2 * q0;
+    if (dq <= 0.0 || q2 >= 0.0) discard_fragment();
+    float sq = sqrt(dq), t0 = max(0.0, (-q1 + sq) / (2.0 * q2)), t1 = (-q1 - sq) / (2.0 * q2);
+    bool plane = u.cut.x > 2.5 && u.cut.x < 3.5, bass = u.cut.x > 4.5 && u.cut.x < 5.5, inFace = false;
+    if (plane) {                                                       // 残すのは dot(P, n) ≤ d の側
+        float dn = dot(rd, u.cutN.xyz), on = dot(ro, u.cutN.xyz) - u.cutN.w;
+        if (abs(dn) < 1e-6) { if (on > 0.0) discard_fragment(); }
+        else { float tp = -on / dn; if (dn > 0.0) { t1 = min(t1, tp); } else if (tp > t0) { t0 = tp; inFace = true; } }
     }
-    if (wsum < 0.5) discard_fragment();
-    float3 col = acc / wsum; float L = dot(col, float3(0.299, 0.587, 0.114));
+    if (t1 <= t0) discard_fragment();
+    int ca = clamp(int(u.cut.y + 0.5), 0, 3); float cc = u.cut.w; bool opaque = h.sm.w > 0.5, stop = false;
+    const int N = 20; float dt = (t1 - t0) / float(N), len = 0.0, pg0 = 0.0, pg1 = 0.0;
+    float3 acc = float3(0.0), pc0 = float3(0.0), pc1 = float3(0.0), fcol = float3(0.0);
+    for (int i = 0; i <= N && !stop; i++) {
+        float3 Pp = rp + rd * (t0 + float(i) * dt);
+        float A = dot(Pp, Pp) + SC * SC, B = 2.0 * kc * Pp[fx] - 2.0 * S * C * C, sd = sqrt(max(0.0, B * B - 4.0 * A * D));
+        float ua = (-B - sd) / (2.0 * A), ub = (-B + sd) / (2.0 * A);     // 1／s：小さい方が 4D の手前がわの点
+        float4 va = float4(Pp * ua, C - SC * ua), vb = float4(Pp * ub, C - SC * ub); va[fx] += kc; vb[fx] += kc;
+        float3 c0 = smoothCol((va * h.m4) / R, h.sm.y, h.sm.z), c1 = smoothCol((vb * h.m4) / R, h.sm.y, h.sm.z);   // v * m4 ＝ m4 の逆（回転なので転置）で もとの 4D の点へ
+        float g0 = bass ? va[ca] - cc : -1.0, g1 = bass ? vb[ca] - cc : -1.0;                                      // 負：残す側
+        if (i == 0) { fcol = 0.5 * (c0 + c1); }
+        else {
+            bool x0 = (pg0 < 0.0) != (g0 < 0.0), x1 = (pg1 < 0.0) != (g1 < 0.0);
+            float s0 = x0 ? pg0 / (pg0 - g0) : 1.0, s1 = x1 ? pg1 / (pg1 - g1) : 1.0, lim = 1.0;
+            if (opaque && (x0 || x1)) { lim = min(s0, s1); stop = true; }
+            float f0 = pg0 < 0.0 ? min(s0, lim) : (g0 < 0.0 ? max(0.0, lim - s0) : 0.0);
+            float f1 = pg1 < 0.0 ? min(s1, lim) : (g1 < 0.0 ? max(0.0, lim - s1) : 0.0);
+            acc += (pc0 + c0) * (0.5 * f0) + (pc1 + c1) * (0.5 * f1); len += f0 + f1;
+        }
+        pc0 = c0; pc1 = c1; pg0 = g0; pg1 = g1;
+    }
+    float fk = inFace ? h.sm.x * smoothstep(0.0, 0.08 * Rb, t1 - t0) : 0.0;   // 平面の切り口の面（ふちは やわらかく）
+    if (len < 1e-4 && fk <= 0.0) discard_fragment();
+    float tau = len * dt * 0.5 / (2.0 * Rb), af = (1.0 - exp(-3.2 * tau)) * h.q.y, a = fk + af * (1.0 - fk);
+    float3 col = (fcol * fk + (len > 1e-4 ? acc / len : fcol) * af * (1.0 - fk)) / max(a, 1e-5);
+    float L = dot(col, float3(0.299, 0.587, 0.114));
     col = max(float3(0.0), mix(float3(L), col, 1.25));                 // 視線に沿って平均すると色が うすまるので、色みを少し戻す
-    float tau = (t1 - t0) / (2.0 * Rb);
-    return float4(col, (1.0 - exp(-3.2 * tau)) * h.q.y);
+    return float4(col, a);
 }
 // ---- 太さのある線（ワイヤー）：1 画素の線（.line）は Retina では髪の毛ほど細く、色が薄く見えるので、線分ごとに画面の上で帯に広げる ----
 //   ふちは 1 画素ぶんやわらかく。k：（画面の幅・高さ（画素）・線の太さの半分（画素）・未使用）

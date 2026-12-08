@@ -33,6 +33,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 今いる所の印（全体像は別に選べる。−1 ならふつうと同じ）
     var cur: Int { overview && st.ovCursor >= 0 ? st.ovCursor : st.cursor }
     /// ヘビーモードで描くか（小さい地図は普通のまま）
+    static var fogOff = false                                         // 確かめ用：なめらかの もやの玉を使わず、殻で描く（前の見え方と比べる）
     static var benchSkip = ""                                         // 測るだけ（--hyperbench の S3_SKIP）：faces・wires を描かずに重さを比べる
     var heavyHere: Bool { st.heavy && !overview && !diveWipe && side == .right }
     let device: MTLDevice, queue: MTLCommandQueue
@@ -1528,7 +1529,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if let a = st.spineAngle(ob) { st.cutPhi = a }                // 芯の面のまわりの角度（ふだんの芯 W-Y なら殻の経度）
             st.planeN = simd_normalize(Bv)                                // 平面のポリゴンカット：手前を向いた平面（そのあとは超球の座標に固定）
         }
-        let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : "")
+        let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "")
         let key = (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
@@ -1666,6 +1667,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 hg.v = SIMD4(1, Float(l.x), Float(l.y), Float(l.z)); hl.v = hg.v
                 hg.fd.w = Float(simd_length(eye)); hl.fd.w = hg.fd.w
                 hg.fd.y = ovMotion && st.ovView == 3 ? 1 : Float(naviBall)    // 面だけなので、線の定数には入れない
+                // なめらか：地図でも ちがいは色だけ。赤玉・紫玉（w の極）のまわりを透かす仕組み・上からの明かりの陰は使わない（極の所が暗く抜けて見えた）
+                if st.coordModel == 6 { hg.fd.y = 0; hg.v.x = 0; hg.e.w = 0; hl.e.w = 0 }
                 hg.ey.x = Float(Bv.x); hg.ey.y = Float(Bv.y); hg.ey.z = Float(Bv.z); hl.ey.x = hg.ey.x; hl.ey.y = hg.ey.y; hl.ey.z = hg.ey.z
             } else if dvT > 0 && st.wireAuto {                                // ダイブ画面：網目は近くだけ残して、遠くは色に任せる
                 let R3 = Float(Self.R * Self.SCALE), dz = Float(Self.diveEase(dvT).1)
@@ -1704,17 +1707,30 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 return
             }
             // なめらかを丸ごと見る時：殻の代わりに「もやの玉」を 1 枚の板で描く（軸・星・極より先に。もやは奥行きを書かない）。
-            //   切る・ダイブ・地上・詰める・内側の世界・寄りすぎの時は、今まで通り殻で（もやの玉は丸ごと専用）
-            let fogRb = Self.SCALE * Self.R * effCamW / max(1e-3, effCamW * effCamW - Self.R * Self.R).squareRoot()
-            let fogEye = camBasis().0, fogD = simd_length(fogEye)
-            let fogNow = st.coordModel == 6 && !overview && dvT == 0 && !st.cutOn && !groundNow && !st.fillOn && st.worldR > 0.9995 && flatK == 0 && st.faceMorph == 0
-                && simd_length(effTr) < 1e-9 && effCamW - Self.R > effClamp + 1e-6 && fogD > fogRb * 1.15 && !Self.benchSkip.contains("faces")
+            //   ダイブ中も同じ式で（4D の目が寄ると玉が大きくなって、3D のカメラが中に入る。視線の先の色＝自分のいる所の色＋進む先の色が集まる）。
+            //   ダイブで寄るほど うすく（景色の星・跡・極を主役に。殻も同じ）。板は目のすぐ前に画面いっぱい（玉の外の画素は fogf が捨てる）。
+            //   切る・地上・詰める・内側の世界の時は、今まで通り殻で（ダイブ中は もともと切らないので、もやの玉）。
+            //   地図（自分地図・W 消失地図）も同じ もやの玉で（地図は 4D の向きがちがうだけで、写し方は同じ）
+            //   地図は 切る・詰めるを入れていても もやの玉のまま（殻にもどすと、自分が w ＝ 0 の極のそばにいる時に、真横から見る殻のふちが透けて 黒い帯に見えた）
+            //   切る：4D ばっさり と 平面で切る は もやのまま切る（fogf）。くさび・分ける・切り口の面を引きはがしている間は、今まで通り殻で
+            let fogPlane = !overview && dvT == 0 && st.cutOn && st.cutKind == 1 && u.cut.x > 2.5 && u.cut.x < 3.5
+            let fogBass = bassari && st.faceMode == 0 && st.faceDrag == .zero
+            let fogCutOK = (fogPlane || fogBass) && shift == nil && st.faceMorph == 0
+            let fogCut = !overview && ((st.cutOn && dvT == 0 && !fogCutOK) || st.fillOn || st.faceMorph != 0)
+            let fogNow = st.coordModel == 6 && !fogCut && !groundNow && st.worldR > 0.9995
+                && simd_length(effTr) < 1e-9 && effCamW - Self.R > effClamp + 1e-6 && !Self.benchSkip.contains("faces") && !Self.fogOff
+            // ぬった切り口の面（ばっさり・宇宙でない時）：面 → もや → 軸 の順に（面は向こうを隠す。もやは 面の手前の分だけ重ねる）
+            let fogLate = fogNow && fogBass && st.cutOn && st.sliceGapNow == 0
+            if fogLate { drawCutFace4(e, u, m, .zero) }
             if fogNow {
-                let (_, Rv, Uv, _) = camBasis(), hs = fogRb * 1.06 * fogD / (fogD * fogD - fogRb * fogRb).squareRoot()
+                let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
                 let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
-                let vs: [HLVert] = quad.map { (x, y) in let p = Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
+                let vs: [HLVert] = quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
                 var uf = u; uf.model = matrix_identity_float4x4; uf.cut = .zero
-                var hf = hg; hf.q.y = (sp ? 0.6 : 1) * demoK
+                if !overview { if fogBass { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }   // 地図は切らない
+                var hf = hg; hf.q.y = (sp ? 0.6 : 1) * demoK * (1 - 0.25 * Float(Self.diveEase(dvT).1))
+                let faceA: Float = sp ? 0.3 : 0.85
+                hf.sm.x = fogPlane ? faceA * demoK : 0; hf.sm.w = fogLate ? 1 : 0   // 平面の切り口の面の濃さ・ぬった切り口の面で止める
                 e.setRenderPipelineState(fogPipe); e.setDepthStencilState(depthAlways)
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
@@ -1722,7 +1738,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
-            if bassari && st.sliceGapNow == 0 {                             // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
+            if bassari && st.sliceGapNow == 0 && !fogLate {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
             }
             // 地図のカーソルのまわり：殻と網目だけを薄くして、カーソルを目立たせる（星は消さない）。上の地図は、ポリゴンごと抜く穴（holeIn）
