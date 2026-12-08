@@ -30,6 +30,7 @@ final class VideoExport: ObservableObject {
         var ball = false                                                // 左上の窓に 3D の球を出していた
         var run: [Double] = []                                          // ダイブ画面の超球ラン：金色の線の点（x・y・z・w × 数）。空なら線なし
         var tun: [Double] = []                                          // トンネル：彗星の場所（断面の 3 つ）・断面の向き（12）・穴（半径・向き 3・開き × 数）。空ならトンネルでない
+        var cut: [Double] = []                                          // 切り口の見え方（HyperLabState.cutLook）。空なら書き出しを始めた時の設定のまま（決まった道から作る時）
         init(t: Double, dom: Double, walk: HyperLabState.Walk, rawTrail: [SIMD4<Double>], f: [Double], cometDir: SIMD3<Double>, showFrame: SIMD2<Double>,
              layers: Int, lzw: Int, version: Int, diveOn: Bool, dragging: Bool, padHolding: Bool, walkCam: Camera?, both: Bool = false, swap: Bool = false, first: Bool = false, pane: Bool = false, ball: Bool = false) {
             self.walkCam = walkCam; self.both = both; self.swap = swap; self.first = first; self.pane = pane; self.ball = ball
@@ -792,6 +793,9 @@ final class VideoExport: ObservableObject {
             let q = a.run; s.runLine = true
             s.runPathOverride = stride(from: 0, to: q.count - 3, by: 4).map { SIMD4(q[$0], q[$0 + 1], q[$0 + 2], q[$0 + 3]) }
         } else { s.runLine = false; s.runPathOverride = nil }
+        // 切り口の見え方：記録したその時のまま（切り口だけ ⇔ ばっさり・引きはがし・球の向き・すき間）。記録が無い時は、書き出しを始めた時の設定で
+        s.cutReplay = a.cut.count >= HyperLabState.cutLookN
+        if s.cutReplay { s.setCutLook(a.cut, b.cut, k) }
         s.cometDir = a.cometDir + (b.cometDir - a.cometDir) * k
         if s.layers != a.layers { s.layers = a.layers }; if s.lzw != a.lzw { s.lzw = a.lzw }
         s.version = a.version; if camera { s.diveOn = a.diveOn; s.diveDragging = a.dragging }; s.padHolding = a.padHolding
@@ -1054,6 +1058,7 @@ final class VideoExport: ObservableObject {
     /// 裏のさんぽを 1/60 秒進めて、1 コマ分を覚える
     private func genFrame() {
         guard pass != 2, let sim = gen, var f = genTpl else { return }
+        f.cut = []                                                         // 切り口の見え方は記録しない（書き出しの中で進める。今までどおり）
         let dt = 1.0 / 60
         let hits = Self.genAdvance(sim, frames.count)
         sim.frameCount += 1
@@ -1267,7 +1272,8 @@ final class VideoExport: ObservableObject {
     }
     static func selfTest(uhd: Bool, seconds seconds0: Double, layout: Int = 0, force: Bool = false) -> URL? {
         let ex = VideoExport.shared
-        let live = CommandLine.arguments.contains("--proxy"), seconds = live ? 12 : seconds0   // --proxy：走りと同じ速さで記録しながら描く
+        let cutSw = CommandLine.arguments.contains("--cutswitch")           // 途中で ばっさり → 引きはがす → 切り口だけ → ばっさりへ戻る（書き出しが記録のとおりに描くか）
+        let live = CommandLine.arguments.contains("--proxy"), seconds = live ? 12 : cutSw ? 6 : seconds0   // --proxy：走りと同じ速さで記録しながら描く
         ex.proxy = live
         let st = HyperLabState(); st.walk = true; st.diveOn = true; st.diveT = 1; st.diveThird = true; st.thirdK = 1; st.planOn = true; st.paneDive = true
         guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { return nil }
@@ -1297,6 +1303,13 @@ final class VideoExport: ObservableObject {
             if let di = CommandLine.arguments.firstIndex(of: "--fill") {         // 超球（試作）：--fill 内側の半径（0 で中心まで）
                 st.fillOn = true; st.fillA = Double(CommandLine.arguments[di + 1]) ?? 0
                 if CommandLine.arguments.contains("--fillcut") { st.cutOn = true; st.cutKind = 0; st.cutRef = 0; st.cutAngDeg = 45; st.cutWDeg = 110 }   // くさびで切って中を見る
+            }
+            if cutSw {
+                if i == 0 { st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.3; st.sliceGap = 7 }
+                st.viewYaw = 0.5; st.viewPitch = 0.3
+                if i == n / 4 { st.faceDragTo(CGSize(width: 120, height: -40)); st.faceRelease() }
+                if i == n * 5 / 8 { st.sliceBack() }
+                st.tickCut(1.0 / 30)
             }
             if CommandLine.arguments.contains("--first") { st.diveThird = false; st.thirdK = 0 }   // 一人称で走る
             let scan = CommandLine.arguments.contains("--zoomscan")         // 同じ場所のまま、ズームだけ 1 → 0（途中で絵が飛ばないか）

@@ -382,6 +382,18 @@ struct HLSplitBar: View {
 final class HLStats: ObservableObject { @Published var text = "" }
 /// 動いている間に変わる表示（角度の読み・景色の重ねぐあい）。パネル全体を描き直すと 40 ms ほど止まってカクつくので、ここだけ描き直す
 final class HLLive: ObservableObject { @Published var angles = ""; @Published var fade = 0.0; @Published var lap = ""; @Published var coords = ""; @Published var pass = ""; @Published var passA = 0.0; @Published var passCol = SIMD3<Float>(1, 1, 1); @Published var noteA = 0.0; @Published var meter = 1.0; @Published var meterA = 0.0; @Published var meterShow = false; @Published var meterTop = 1.6
+    /// 色の配合の札（なめらか）：自分のいる所の x・y・z・w（符号つき、0.005 きざみ）。札が 2 乗して割合にする
+    @Published var mixShow = false
+    @Published var mix = SIMD4<Double>(0, 0, 0, 1)
+    /// 割合（合計 100 にそろえる：切り捨ててから、端数の大きい順に 1 ずつ足す）
+    static func percents(_ v: [Double]) -> [Int] {
+        let s = max(1e-12, v.reduce(0, +)), x = v.map { $0 / s * 100 }
+        var f = x.map { Int($0.rounded(.down)) }
+        let rest = max(0, 100 - f.reduce(0, +))
+        for i in x.indices.sorted(by: { x[$0] - Double(f[$0]) > x[$1] - Double(f[$1]) }).prefix(rest) { f[i] += 1 }
+        return f
+    }
+    static func mixCol(_ i: Int, _ neg: Bool) -> Color { let c = HyperLabRenderer.axisSignCol(i, neg: neg); return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)) }
     /// 速度メーターの色：ふだん青緑、加速で明るく、減速で赤、上限で金
     static func meterRGB(_ m: Double, _ a: Double, _ top: Double) -> SIMD3<Double> {
         m >= top * 0.97 ? SIMD3(1, 0.82, 0.32) : a < -0.04 ? SIMD3(1, 0.36, 0.34) : a > 0.03 ? SIMD3(0.55, 1, 0.9) : SIMD3(0.3, 0.8, 0.86)
@@ -439,6 +451,32 @@ struct HLCoordLabel: View {
                 .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.4, green: 0.85, blue: 1.0).opacity(0.35), lineWidth: 1))
                 .padding(.top, 40).padding(.leading, 12).allowsHitTesting(false)
+        }
+    }
+}
+/// 色の配合の札（なめらか。右の画面の右下）：超球面の上では x² ＋ y² ＋ z² ＋ w² ＝ 1 なので、自分のいる所を「4 色の絵の具の割合（合計 100%）」として帯で出す。
+///   ＋ はあざやか、− はくすんだ色（殻の色まぜと同じ式）。左の玉は、その場所の色（＝まわりのもやの色）
+struct HLMixLabel: View {
+    @ObservedObject var live: HLLive
+    var scale: CGFloat = 1
+    var body: some View {
+        if live.mixShow {
+            let p = live.mix, sq = [p.x * p.x, p.y * p.y, p.z * p.z, p.w * p.w], sum = max(1e-9, sq.reduce(0, +)), pc = HLLive.percents(sq), W = 210 * scale
+            let me = HyperLabRenderer.smoothCol(p / sum.squareRoot()), meC = Color(red: Double(me.x), green: Double(me.y), blue: Double(me.z))
+            VStack(alignment: .leading, spacing: 5 * scale) {
+                HStack(spacing: 8 * scale) {
+                    Circle().fill(meC).frame(width: 18 * scale, height: 18 * scale).overlay(Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)).shadow(color: meC.opacity(0.9), radius: 6 * scale)
+                    HStack(spacing: 0) { ForEach(0..<4, id: \.self) { i in Rectangle().fill(HLLive.mixCol(i, p[i] < 0)).frame(width: W * sq[i] / sum) } }
+                        .frame(width: W, height: 11 * scale, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 3 * scale))
+                }
+                HStack(spacing: 9 * scale) {
+                    ForEach(0..<4, id: \.self) { i in Text(String(format: "%@%@%3d%%", HyperLabRenderer.axisName[i], p[i] < 0 ? "−" : "+", pc[i])).foregroundStyle(HLLive.mixCol(i, p[i] < 0)) }
+                }.font(.system(size: 10.5 * scale, weight: .semibold, design: .monospaced))
+            }
+            .padding(.horizontal, 9 * scale).padding(.vertical, 7 * scale)
+            .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.22), lineWidth: 1))
+            .padding(10).allowsHitTesting(false)
         }
     }
 }

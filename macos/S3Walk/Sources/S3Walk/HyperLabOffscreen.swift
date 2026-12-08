@@ -95,6 +95,7 @@ extension HyperLabRenderer {
                 Double(st.fillCount), st.fillAuto ? -1 : Double(st.fillLayers), st.chaosOn ? 1 : 0, st.worldR, st.drillK, st.drillS, st.drillR0],   // 詰める数・内側の球層（自動は −1）・内核の演出・R の世界・ドリル
             cometDir: st.cometDir, showFrame: st.showFrame, layers: st.layers, lzw: st.lzw, version: st.version,
             diveOn: st.diveOn, dragging: st.diveDragging || st.freeCam, padHolding: st.padHolding, walkCam: HyperLabState.walkRendererGet?()?.cam, both: st.paneBoth, swap: st.lowSwap, first: st.paneFirst, pane: st.paneDive, ball: st.show3D && !st.paneBoth && !(st.diveOverview && st.paneDive))
+        rec.cut = st.cutLook                                               // 切り口の見え方（途中で切りかえても・引きはがしても、その時のまま書き出す）
         if st.tunnelNow, let b = st.tunBase, let x = st.tunnelPos() {       // トンネル：断面の向きの座標で（右 c・上 a・前 b）
             func loc(_ v: SIMD4<Double>) -> [Double] { [simd_dot(v, b.c), simd_dot(v, b.a), simd_dot(v, b.b)] }
             var t = loc(x) + [b.a.x, b.a.y, b.a.z, b.a.w, b.b.x, b.b.y, b.b.z, b.b.w, b.c.x, b.c.y, b.c.z, b.c.w]

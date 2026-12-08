@@ -328,6 +328,7 @@ extension HyperLabRenderer {
     }
     /// 極の色：軸の色の球層の時は、その極が乗る軸の色（アナ・カタ＝w 紫、東西＝x 赤、北南＝y 緑、天地＝z 青）。ほかは地図と同じ色
     func poleColor(_ k: Int) -> SIMD3<Float> {
+        if st.coordModel == 6 { return Self.axisSignCol([3, 3, 0, 0, 1, 1, 2, 2][k], neg: k % 2 == 1) }   // なめらか：極星は軸の色（＋ はあざやか、− はくすんだ色。まわりのもやと同じ色）
         guard st.shellModeNow == 2 else { return MapRenderer.poleDotCol(k) }
         return Self.axisCol[[3, 3, 0, 0, 1, 1, 2, 2][k]]
     }
@@ -335,7 +336,8 @@ extension HyperLabRenderer {
     func drawMarks(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.marksOn || st.polesMode > 0, let src = wsrc else { return }
         let wk = src()
-        let poles = (0..<FIXED.count).filter { st.polesMode == 2 || (st.polesMode == 1 && wk.poles.contains($0)) }
+        let smooth = st.coordModel == 6                                  // なめらか：8 つの極星をいつも出す（向きの手がかりは色と極星だけ。「出さない」の時は出さない）
+        let poles = (0..<FIXED.count).filter { st.polesMode == 2 || (st.polesMode == 1 && (smooth || wk.poles.contains($0))) }
         guard (st.marksOn && !wk.marks.isEmpty) || !poles.isEmpty else { return }
         let (eye, _, Uv, _) = camBasis()
         var tri: [HLVert] = []
@@ -393,7 +395,8 @@ extension HyperLabRenderer {
             let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float((0.7 + 0.3 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
             let fl = flashOf(pole: k)
             // 光る星は足し算なので、明るい殻（黄緑・黄）の上では色が白く飛んで埋もれる：下に暗い丸を敷いて浮かせる
-            if !overview && !(ovMotion && st.ovView == 3 && k < 2) { disc(c, 0, 0.12, SIMD4(0.02, 0.03, 0.08, 0.6 * vis)) }
+            if smooth && !overview { disc(c, 0, 0.15, SIMD4(col, 0.3 * vis)); disc(c, 0, 0.07, SIMD4(col, 0.75 * vis)) }   // なめらか：暗い丸は敷かず（もやに穴があいて見える）、極の色の丸を敷く
+            else if !overview && !(ovMotion && st.ovView == 3 && k < 2) { disc(c, 0, 0.12, SIMD4(0.02, 0.03, 0.08, 0.6 * vis)) }
             flash(c, col, fl, 0.3)                                         // 当たった瞬間：ピカッ
             if ovMotion && st.ovView == 3 && k < 2 {                       // W 消失地図の真ん中：光は足さず、紫の点の上に赤の点を、そのままの場所に（2 つは同じ点に重なる）
                 if k == 0 { disc(c, 0, 0.07, SIMD4(poleColor(1), 1)); disc(c, 0, 0.04, SIMD4(poleColor(0), 1)) }
@@ -403,7 +406,7 @@ extension HyperLabRenderer {
             }
             if overview && k < 2 { disc(c, 0, 0.1, SIMD4(col, 0.45 * vis)); disc(c, 0, 0.055, SIMD4(col, vis)) }   // 地図の赤玉・紫玉：玉のまわりの殻（だいだい・黄色）に色が負けないよう、光の下に玉の色の丸を敷く
             if !overview && k < 2 { disc(c, 0, 0.16, SIMD4(col, 0.25 * vis)); disc(c, 0, 0.08, SIMD4(col, 0.6 * vis)) }   // ダイブ画面の赤星・紫星：光のにじみで、遠くでも見える
-            if st.symGlow { glow(c, col, hit, vis, 0.3 * Double(1 + 0.8 * fl)) }   // 光る星（極の色がほんのり。光っている間は少し大きく）
+            if st.symGlow { glow(c, col, hit || smooth, vis, 0.3 * Double(1 + 0.8 * fl)) }   // 光る星（極の色がほんのり。光っている間は少し大きく）
             else if hit { disc(c, 0, 0.11, SIMD4(col, 0.25 * vis)); disc(c, 0, 0.06, SIMD4(col, vis)); disc(c, 0.06, 0.072, SIMD4(1, 1, 1, 0.9 * vis)) }
             else { disc(c, 0, 0.06, SIMD4(col, 0.14 * vis)); disc(c, 0.045, 0.062, SIMD4(col, 0.9 * vis)) }
             let pn = (st.poleEN ? MapRenderer.poleNameEN(FIXED[k]) : MapRenderer.poleName(FIXED[k])) + " " + MapRenderer.poleAxis(FIXED[k]) + rTag
@@ -632,7 +635,7 @@ extension HyperLabRenderer {
     /// 殻の網目の線の本数（buildRight の MESH0 と同じ）：緯線・経線がこの本数、升目ごとに斜めの線
     static func meshM0(_ n: Int) -> Int { n > 61 ? 12 : n > 31 ? 16 : 24 }
     func drawSliceBall(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4) {
-        let R = Self.R, c = st.cutPos * R, (_, Rv, Uv, _) = camBasis()
+        let R = Self.R, c = st.cutPos * R, (eyeNow, Rv, Uv, _) = camBasis(), inK = sliceInNow
         if !overview {                                                   // 画面の向きでためた回しを、今のカメラの向きで球へ
             let cm = simd_double3x3(columns: (Rv, Uv, simd_cross(Rv, Uv))), cq = simd_quatd(cm)
             st.sliceQ = simd_normalize(cq * st.slicePend * cq.inverse * st.sliceQ); st.slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
@@ -650,14 +653,14 @@ extension HyperLabRenderer {
         }
         let rho = max(0, R * R - c * c).squareRoot()
         guard rho > 1e-3, let mesh = sliceMesh else { return }
-        if st.sliceGap == 8 || st.sliceGap == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（詰めた時は 中の超球面のぶんも少なめに）
+        if st.sliceGapNow == 8 || st.sliceGapNow == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（詰めた時は 中の超球面のぶんも少なめに）
             let ax = max(0, min(3, st.cut4Axis)), fl = st.sliceFlip, sq = st.sliceQ, wq3 = st.sliceWarp
             let place: (SIMD4<Double>) -> SIMD3<Double> = { p in
                 let v = m * p; var q = SIMD3(v.x, v.y, v.z); if ax < 3 { q[ax] = v.w * fl }
                 return sq.act(wq3 * q) * Self.SCALE
             }
-            drawCutBeads(e, u0, m, rr: R, count: st.sliceGap == 9 ? 8000 : 3000, center: .zero, place: place)
-            for sh in fillCutShells(c) { drawCutBeads(e, u0, m, rr: sh.r, count: st.sliceGap == 9 ? 1200 : 500, center: .zero, fade: sh.k, heat: st.chaosOn ? pow(max(0, 1 - sh.r / R), 0.8) : 0, place: place) }
+            drawCutBeads(e, u0, m, rr: R, count: st.sliceGapNow == 9 ? 8000 : 3000, center: .zero, place: place)
+            for sh in fillCutShells(c) { drawCutBeads(e, u0, m, rr: sh.r, count: st.sliceGapNow == 9 ? 1200 : 500, center: .zero, fade: sh.k, heat: st.chaosOn ? pow(max(0, 1 - sh.r / R), 0.8) : 0, place: place) }
             return
         }
         let n = max(2, st.layers)
@@ -676,13 +679,14 @@ extension HyperLabRenderer {
             let i = (st.cut4Axis + 1) % 3, j = (st.cut4Axis + 2) % 3, cr = simd_cross(wq3[i], wq3[j]), lc = simd_length(cr), gm = (simd_length(wq3[i]) * simd_length(wq3[j])).squareRoot()
             sl.g.x = Float(Self.smooth(0, 0.08, lc > 1e-12 && gm > 1e-12 ? min(1, abs(simd_dot(cr, wq3[st.cut4Axis])) / (lc * gm)) : 0))
         }
+        if inK > 0 { sl.g.x *= Float(1 - inK) }                           // 中から見る：見えるのは全部 球の内がわ（裏）なので、裏も表と同じ明るさに
         sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
-        if st.sliceGap == 3 || st.sliceGap == 5 || st.sliceGap == 7 { sl.b.z = Float(st.sliceThick * R) }
-        if st.sliceGap == 7 { let wk = Float(st.warpK), t0 = Self.ribbonThin; sl.b.z *= t0 + (1 - t0) * wk; sl.f.z = 0.35 + 0.65 * wk }   // リボン：断面の形のままの間は ばっさりと同じ細さ・うすさ。⇧ クリックで丸くなるほど広がる   // 宇宙・宇宙ステンド（0）・リボン（2 ％）：切り口の厚さ（4D の長さ）
-        var u = u0; let k = Float(rho * Self.SCALE + (st.sliceGap == 6 ? Self.neonHalfWidth(st.spaceNow) : 0))   // ネオン：映り込みの膜は 輪（管）の外側をなでる大きさに（輪郭のきわは シェーダーで透明に）
+        if st.sliceGapNow == 3 || st.sliceGapNow == 5 || st.sliceGapNow == 7 { sl.b.z = Float(st.sliceThick * R) }
+        if st.sliceGapNow == 7 { let wk = Float(st.warpK), t0 = Self.ribbonThin; sl.b.z *= t0 + (1 - t0) * wk; sl.f.z = 0.35 + 0.65 * wk }   // リボン：断面の形のままの間は ばっさりと同じ細さ・うすさ。⇧ クリックで丸くなるほど広がる   // 宇宙・宇宙ステンド（0）・リボン（2 ％）：切り口の厚さ（4D の長さ）
+        var u = u0; let k = Float(rho * Self.SCALE + (st.sliceGapNow == 6 ? Self.neonHalfWidth(st.spaceNow) : 0))   // ネオン：映り込みの膜は 輪（管）の外側をなでる大きさに（輪郭のきわは シェーダーで透明に）
         u.model = mdl(k); u.g.z = 1; u.g.w = 1; u.cut = .zero
-        let neonRib = st.sliceGap == 6   // ネオン：輪は宙に浮く管（あとで）、球の面は膜と映り込みだけ
-        let gap = neonRib ? 5 : st.sliceGap == 6 ? 7 : st.sliceGap == 5 ? 6 : st.sliceGap == 4 ? 4 : st.sliceGap == 3 || st.sliceGap == 7 ? 5 : max(0, min(2, st.sliceGap)), see = gap > 0   // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）・ステンドグラス・宇宙のまま・宇宙ステンド・ネオン。すける時は奥の面のしまも見える
+        let neonRib = st.sliceGapNow == 6   // ネオン：輪は宙に浮く管（あとで）、球の面は膜と映り込みだけ
+        let gap = neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 4 ? 4 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : max(0, min(2, st.sliceGapNow)), see = gap > 0   // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）・ステンドグラス・宇宙のまま・宇宙ステンド・ネオン。すける時は奥の面のしまも見える
         let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)
         if neonRib { sl.b.z = 1 }                        // ネオン：映り込み・シャボン玉のふちの光の強さ（リングはなし）
         if neonRib {                                                     // ネオンの輪：ばっさりの時と同じけばけばしい光る輪が、切り口だけの球の中に浮かぶ（アナロジー球のように。粒より先に）
@@ -703,7 +707,8 @@ extension HyperLabRenderer {
         // 超球を詰めた時（R 以下の世界）：切り口は中までつまった球体。中の超球面（半径 r）の切り口も、半径 √(r² − c²) の入れ子の球で。
         //   奥の半分は外の球から内へ、手前の半分は内から外へ重ねる（すけるので、重ねる順番がそのまま奥行き）
         let inner = see ? fillCutShells(c) : []
-        for pass in see ? [0, 1] : [1] {
+        let camIn = simd_length(eyeNow) < rho * Self.SCALE                // カメラが球の中：ふさがった球（黒）は内がわの面を描く
+        for pass in see ? [0, 1] : [camIn ? 0 : 1] {
             sl.k = SIMD4(Float(gap), Float(pass), kz, kw)
             let order: [(r: Double, k: Float)?] = pass == 0 ? [nil] + inner.map { Optional($0) } : inner.reversed().map { Optional($0) } + [nil]
             for sh in order {
@@ -749,7 +754,7 @@ extension HyperLabRenderer {
             q = st.sliceWarp * q                                          // ⇧ で引きはがした形のまま：軸も球といっしょにゆがむ（つぶれた向きの軸は短く）
             let f = simd_length(q); guard f > 0.06 else { flat.append(k); continue }   // 切り口に垂直な軸は、真ん中につぶれる
             let tip = rot.act(q) * L
-            tri += Self.flatArrow(.zero, tip, Self.axisCol[k], eye: eye, w: 0.0028, plus: true)
+            tri += Self.flatArrow(tip * (0.62 * sliceInNow), tip, Self.axisCol[k], eye: eye, w: 0.0028, plus: true)   // 中から見る時は、カメラ（真ん中）から出る線を描かず、空の極を指す先の方だけ
             tips.append((k, tip))
         }
         var u = u0; u.model = matrix_identity_float4x4; u.cut = .zero; u.g.z = 0
@@ -980,19 +985,19 @@ extension HyperLabRenderer {
         let smFB = shift == .zero ? (inner == nil ? nMorph?.sm ?? 0 : faceMorphNow?.sm ?? 0) : 0
         sl.g.x = Float(Self.smooth(0, 0.08, Self.isIdent3(fw) ? lensTh + (1 - lensTh) * smFB : lensTh))
         sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
-        if beads || st.sliceGap == 3 || st.sliceGap == 5 || st.sliceGap == 6 || st.sliceGap == 7 { sl.b.z = 0 }
-        if !beads && st.sliceGap == 7 {                                   // リボン：ばっさりの面は ribbonThin 倍の厚さ（0.84 ％）・帯の塗りもうすく。引きはがして球になる間に 切り口だけと同じ（2 ％・ふつうの塗り）へ広がる（つなぎ目でぱっと変わらない）
+        if beads || st.sliceGapNow == 3 || st.sliceGapNow == 5 || st.sliceGapNow == 6 || st.sliceGapNow == 7 { sl.b.z = 0 }
+        if !beads && st.sliceGapNow == 7 {                                   // リボン：ばっさりの面は ribbonThin 倍の厚さ（0.84 ％）・帯の塗りもうすく。引きはがして球になる間に 切り口だけと同じ（2 ％・ふつうの塗り）へ広がる（つなぎ目でぱっと変わらない）
             let sm0 = Float(inner == nil ? nMorph?.sm ?? 0 : faceMorphNow?.sm ?? 0)
             let sm = sm0 * Float(st.faceMode == 1 && st.faceKeep ? 0 : st.faceMode == 3 ? st.warpK : 1)   // ⇧ で引きはがす間は細いまま（形のまま）。ゆがんだ切り口だけから戻る時は その時の幅から
             sl.b.z = Float(st.sliceThick * R) * (Self.ribbonThin + (1 - Self.ribbonThin) * sm); sl.f.z = 0.35 + 0.65 * sm
         }   // （面を斜めに見るので帯が太く見え、殻の網目にかぶさる。ふち・芯・はしごの段はそのまま）／ 粒だけ・宇宙のまま・宇宙ステンド・ネオン（ばっさりの面）：厚さなし
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 1; u.g.w = 1; u.cut = .zero
         if shift != .zero { u.mvp = u0.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(shift, 1))) }
-        let neonRib = st.sliceGap == 6 && inner == nil   // ネオン：輪は宙に浮く管（下で）。中の殻の切り口は 面の上の光る管
-        let gap = beads || neonRib ? 5 : st.sliceGap == 6 ? 7 : st.sliceGap == 5 ? 6 : st.sliceGap == 3 || st.sliceGap == 7 ? 5 : st.sliceGap == 4 ? 4 : max(0, min(2, st.sliceGap)), see = gap > 0
+        let neonRib = st.sliceGapNow == 6 && inner == nil   // ネオン：輪は宙に浮く管（下で）。中の殻の切り口は 面の上の光る管
+        let gap = beads || neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : st.sliceGapNow == 4 ? 4 : max(0, min(2, st.sliceGapNow)), see = gap > 0
         let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(beads || neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)   // 宇宙のまま：輪も粒も面の上に描く（引きはがしても輪がいっしょに動く）
         if neonRib { sl.b.z = Float(nMorph?.sm ?? 0) }                    // ネオン：輪の光の映り込み（霞）は 引きはがして球になるほど（切り口のままは膜なし：殻は厚さのない膜なので面はできない）
-        if st.sliceGap == 8 || st.sliceGap == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（引きはがす時も 面といっしょに）
+        if st.sliceGapNow == 8 || st.sliceGapNow == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（引きはがす時も 面といっしょに）
             let mor: (sm: Double, tq: simd_quatd, ff: Double)? = inner == nil ? nMorph.map { ($0.sm, $0.tq, $0.ff) } : (shift == .zero ? faceMorphNow.map { ($0.sm, $0.tq, $0.ff) } : nil)
             let off = inner == nil ? nOff : (shift == .zero ? faceMorphNow?.off ?? .zero : .zero)
             let place: (SIMD4<Double>) -> SIMD3<Double> = { p in
@@ -1004,7 +1009,7 @@ extension HyperLabRenderer {
                 return P + off
             }
             let heat = inner != nil && st.chaosOn ? pow(max(0, 1 - R / R0), 0.8) : 0
-            drawCutBeads(e, u, m, rr: R, count: inner == nil ? (st.sliceGap == 9 ? 8000 : 3000) : (st.sliceGap == 9 ? 1200 : 500), center: nil, fade: inner?.k ?? 1, heat: heat, place: place)
+            drawCutBeads(e, u, m, rr: R, count: inner == nil ? (st.sliceGapNow == 9 ? 8000 : 3000) : (st.sliceGapNow == 9 ? 1200 : 500), center: nil, fade: inner?.k ?? 1, heat: heat, place: place)
             return
         }
         guard let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
@@ -1571,6 +1576,80 @@ extension HyperLabRenderer {
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+    }
+    /// 芯の近道レース（B⁴Lab）：同じ速さの 2 つの光が、出発点 p から真裏の −p まで競走する。
+    ///   ピンク：表面（S³）の大円を半周（長さ πR）。金：芯をまっすぐ（長さ 2R）。道の全体は細くうすく、通った所は太く、先頭に光の玉。
+    ///   線は色のついた帯で（光の足し合わせだと、明るい殻の上で白く飛んで色が分からない）。2 回描いて、殻にかくれた所もうすく見せる
+    /// なめらか：自分のまわりの光。自分のいる所に、その場所の色（殻の色まぜと同じ式＝色の配合の札の玉の色）のやわらかい光の玉を足す。
+    ///   もやの玉の中で「あの色の所にいる」が見える。色は あざやかに・明るくして、上にのせる（足し合わせだと 明るいもやの上で白く飛んで、色が消える）。
+    ///   その上に、小さな光を少しだけ足し合わせる（光って見えるように）。奥行きは見ない＝もやの奥でも見える
+    func drawSelfGlow(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard side == .right, !overview, dvT == 0, st.coordModel == 6, st.mixOn, st.walk, let w = wsrc?() else { return }
+        var u = u0
+        let (eye, Rv, Uv, _) = camBasis(), c = walkPlace(w.pos).0
+        var col = Self.smoothCol(w.pos)
+        let lum = simd_dot(col, SIMD3<Float>(0.299, 0.587, 0.114))
+        col = simd_max(SIMD3<Float>(), simd_mix(SIMD3<Float>(repeating: lum), col, SIMD3<Float>(repeating: 1.6)))
+        col /= max(col.max(), 1e-3)
+        let k = max(0.3, min(1.4, simd_length(eye - c) / 7.5))
+        var v: [HLCometVert] = []
+        let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
+        for (size, al) in [(1.3, Float(0.7)), (0.55, Float(0.3))] {
+            let hs = size * k
+            for (x, y) in quad { v.append(HLCometVert.at(c + Rv * (x * hs) + Uv * (y * hs), x, y, 18, al, SIMD4<Float>(col, 1))) }
+        }
+        e.setRenderPipelineState(cometOverPipe); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        var tm = SIMD4<Float>(0, 0, 0, 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)      // 大きな光：上にのせる
+        e.setRenderPipelineState(cometPipe)
+        e.drawPrimitives(type: .triangle, vertexStart: 6, vertexCount: 6)      // 小さな光：足し合わせ
+    }
+    func drawRace(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard side == .right, !overview, st.raceOn else { return }
+        let p = st.raceP, q = st.raceQ, (eye, Rv, Uv, _) = camBasis(), kc = st.raceCoreK, ks = st.raceSurfK
+        let gold = SIMD3<Float>(1, 0.78, 0.15), pink = SIMD3<Float>(1, 0.4, 0.75), white = SIMD3<Float>(0.9, 0.95, 1)
+        func core(_ t: Double) -> SIMD3<Double> { walkPlace(p * (1 - 2 * t)).0 }
+        func surf(_ t: Double) -> SIMD3<Double> { let a = t * Double.pi; return walkPlace(p * cos(a) + q * sin(a)).0 }
+        func pts(_ f: (Double) -> SIMD3<Double>, _ upTo: Double, _ M: Int) -> [SIMD3<Double>] { upTo > 1e-4 ? (0...M).map { f(upTo * Double($0) / Double(M)) } : [] }
+        let ctr = walkPlace(SIMD4<Double>(0, 0, 0, 0)).0, wk = max(0.5, min(1.4, simd_length(eye - ctr) / 7.5))
+        var tri: [HLVert] = []
+        tri += Self.ribbon(pts(core, 1, 48), SIMD4<Float>(gold, 0.35), w: 0.007 * wk, eye: eye)       // これから通る道（細くうすく）
+        tri += Self.ribbon(pts(surf, 1, 96), SIMD4<Float>(pink, 0.35), w: 0.007 * wk, eye: eye)
+        tri += Self.ribbon(pts(core, kc, 48), SIMD4<Float>(gold, 0.8), w: 0.02 * wk, eye: eye)        // 通った道（太く）
+        tri += Self.ribbon(pts(surf, ks, 96), SIMD4<Float>(pink, 0.8), w: 0.02 * wk, eye: eye)
+        var u = u0
+        if !tri.isEmpty {
+            var ut = u0; ut.model = matrix_identity_float4x4; ut.cut = .zero; ut.g.z = 0
+            e.setRenderPipelineState(alphaPipe)
+            tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+            e.setVertexBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.setDepthStencilState(depthAlways); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.setDepthStencilState(depthRead); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+        var v: [HLCometVert] = []
+        let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
+        func dot(_ c: SIMD3<Double>, _ size: Double, _ kind: Float, _ al: Float, _ col: SIMD3<Float>) {
+            let hs = size * max(0.3, min(1.4, simd_length(eye - c) / 7.5))
+            for (x, y) in quad { v.append(HLCometVert.at(c + Rv * (x * hs) + Uv * (y * hs), x, y, kind, al, SIMD4<Float>(col, 1))) }
+        }
+        let start = core(0), goal = core(1)
+        dot(start, 0.3, 5, 0.9, white)                                    // 出発（輪）
+        dot(goal, 0.3, kc >= 1 ? 4 : 5, 0.9, kc >= 1 ? gold : white)      // 真裏（芯の光が着いたら星に）
+        dot(core(kc), 0.6, 4, 1, gold); dot(surf(ks), 0.6, 4, 1, pink)
+        e.setRenderPipelineState(cometPipe); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        // 道の長さの札：芯の道は真ん中（＝中心）の横、表面の道は真ん中の外がわ
+        var side2: SIMD3<Double> = simd_cross(goal - start, eye - ctr)
+        let sl = simd_length(side2); side2 = sl > 1e-9 ? side2 / sl : Uv
+        let mid = surf(0.5), out = mid - ctr, ol = simd_length(out)
+        e.setRenderPipelineState(lbPipe); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        drawLabel(e, "2R", gold, ctr + side2 * 0.22, k: 0.7)
+        drawLabel(e, "πR", pink, mid + (ol > 1e-6 ? out / ol * 0.22 : Uv * 0.22), k: 0.7)
     }
     /// ナイフの刃：指している経度に、いちばん外の殻の少し外を北極から南極まで光る線。殻の向こう側は薄く
     func drawKnife(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {

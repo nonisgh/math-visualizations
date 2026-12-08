@@ -8,7 +8,7 @@ struct HLVert { var p: SIMD4<Float>; var n: SIMD4<Float>; var c: SIMD4<Float> }
 /// 描く時の定数：key・rim は照り返しライトの向き（カメラについて回る）、camR・camU はカメラの右・上（グレアの帯）、g は（光沢・グレア・光を当てる・未使用）
 /// 右の殻の毎コマの定数（シェーダーの HR）
 struct HLRight { var m4 = matrix_identity_float4x4; var q = SIMD4<Float>(1, 1, 3.8, 1.55); var r = SIMD4<Float>(1.35, 48, 0, 0); var d = SIMD4<Float>(0.6, 0, 0, 0); var e = SIMD4<Float>(0, 0, 0, 0); var s = SIMD4<Float>(0, 0, 0, 0); var t = SIMD4<Float>(0, 0, 0, 0); var f = SIMD4<Float>(0, 0, 0, 0)
-    var a0 = SIMD4<Float>(0, 0, 0, 0), a1 = SIMD4<Float>(0, 0, 0, 0), a2 = SIMD4<Float>(0, 0, 0, 0), a3 = SIMD4<Float>(0, 0, 0, 0), n = SIMD4<Float>(0, 0, 0, 0), v = SIMD4<Float>(0, 0, 0, 0), ey = SIMD4<Float>(0, 0, 1, 0), fd = SIMD4<Float>(0, 0, 0, 0), ms = SIMD4<Float>(1, 0, 0, 0), cz = SIMD4<Float>(0, 0, 0, 0), bc = SIMD4<Float>(0, 0, 0, 0), hp = SIMD4<Float>(0, 0, 0, 1), gf = SIMD4<Float>(0, 0, 0, 0), tr = SIMD4<Float>(0, 0, 0, 0), fl = SIMD4<Float>(0, 0, 0, 0) }   // fl：切り口をまっすぐ（x 強さ・y 刃の軸・z 刃の位置）   // bc.x：地平球の強さ、bc.y：4D の地上（1）、bc.z：その目の高さ（半径の倍）、hp：自分のいる所（S³ の点）、gf：4D の目の見る向き、tr：4D の目へ動かす分（回したあとに足す）   // a0〜a3：予定の道の矢印の明かり（S³ の点。強さは t.w）   // f：進む向き（S³ の接する向き。ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くを濃くする強さ（下の HR と同じ）
+    var a0 = SIMD4<Float>(0, 0, 0, 0), a1 = SIMD4<Float>(0, 0, 0, 0), a2 = SIMD4<Float>(0, 0, 0, 0), a3 = SIMD4<Float>(0, 0, 0, 0), n = SIMD4<Float>(0, 0, 0, 0), v = SIMD4<Float>(0, 0, 0, 0), ey = SIMD4<Float>(0, 0, 1, 0), fd = SIMD4<Float>(0, 0, 0, 0), ms = SIMD4<Float>(1, 0, 0, 0), cz = SIMD4<Float>(0, 0, 0, 0), bc = SIMD4<Float>(0, 0, 0, 0), hp = SIMD4<Float>(0, 0, 0, 1), gf = SIMD4<Float>(0, 0, 0, 0), tr = SIMD4<Float>(0, 0, 0, 0), fl = SIMD4<Float>(0, 0, 0, 0), sm = SIMD4<Float>(0, 0, 0, 0) }   // fl：切り口をまっすぐ（x 強さ・y 刃の軸・z 刃の位置）   // bc.x：地平球の強さ、bc.y：4D の地上（1）、bc.z：その目の高さ（半径の倍）、hp：自分のいる所（S³ の点）、gf：4D の目の見る向き、tr：4D の目へ動かす分（回したあとに足す）   // a0〜a3：予定の道の矢印の明かり（S³ の点。強さは t.w）   // f：進む向き（S³ の接する向き。ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くを濃くする強さ（下の HR と同じ）
 /// 名前の札の頂点（位置・文字の絵の座標）
 struct HLLabelVert { var p: SIMD4<Float>; var uv: SIMD4<Float> }
 struct HLCometVert { var p: SIMD4<Float>; var q: SIMD4<Float>; var c = SIMD4<Float>(1, 1, 1, 1) }
@@ -112,7 +112,7 @@ vertex O ringv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
 }
 // 右の殻（GPU で 4D の回転・遠近）：元の点（層ごとに緯度 × 経度の 4D の点）は 1 度だけ送り、回す行列だけを毎コマ渡す。
 //   法線はとなりの点を同じように写して求める。4D の裏側（4D の視点から見て奥の半分）は暗く・くすませる（ウェブ版の「裏側を暗く」）
-struct HR { float4x4 m4; float4 q; float4 r; float4 d; float4 e; float4 s; float4 t; float4 f; float4 a0; float4 a1; float4 a2; float4 a3; float4 n; float4 v; float4 ey; float4 fd; float4 ms; float4 cz; float4 bc; float4 hp; float4 gf; float4 tr; float4 fl; };   // v：地図の殻の立体感（x 強さ・yzw 光の向き）、ey：xyz は地図ではカメラの向き・ダイブではカメラの場所、w は升の大きさ。fd：遠くの線と殻を消す（x 強さ・y 始まり・z 終わりの距離）   // a0〜a3：矢印の明かり   // f：進む向き（ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くの殻・網目を濃くする強さ（selfK）
+struct HR { float4x4 m4; float4 q; float4 r; float4 d; float4 e; float4 s; float4 t; float4 f; float4 a0; float4 a1; float4 a2; float4 a3; float4 n; float4 v; float4 ey; float4 fd; float4 ms; float4 cz; float4 bc; float4 hp; float4 gf; float4 tr; float4 fl; float4 sm; };   // v：地図の殻の立体感（x 強さ・yzw 光の向き）、ey：xyz は地図ではカメラの向き・ダイブではカメラの場所、w は升の大きさ。fd：遠くの線と殻を消す（x 強さ・y 始まり・z 終わりの距離）   // a0〜a3：矢印の明かり   // f：進む向き（ヘッドライト）   // s：自分のいる所（S³ の点）、t.x：その近くの殻・網目を濃くする強さ（selfK）
 // 自分のいる所の近さ（0〜1）：S³ の上の角度で 0.15 以内は 1、0.6 で 0 へ（殻が自分のそばを通り過ぎる時に浮かぶ）
 // ヘッドライト（h.t.y）：自分のいる所から S³ の上で遠いほど暗く（0.35 で 1、1.6 で 0.4 倍）。ダイブの景色の時だけ
 inline float headK(float4 b, constant HR& h) {
@@ -161,6 +161,18 @@ inline float3 gAir(float4 b, float3 col, constant HR& h) {
     c += float3(0.45, 0.62, 1.0) * 0.4 * lim;
     return mix(col, c, h.bc.y);
 }
+// なめらか（境目なしの球面。h.sm：x 入り切り・y くすみ・z 暗さ）の色：4 軸の色まぜ。座標の 2 乗の重みで x 赤・y 緑・z 青・w 紫をまぜる。
+//   ＋の側はあざやか、−の側はくすませて（k）少し暗く（d）。色は Swift の smoothCol と同じ
+inline float3 smoothCol(float4 p, float k, float d) {
+    float3 o = float3(0.0);
+    for (int i = 0; i < 4; i++) {
+        float3 c = i == 0 ? float3(1.0, 0.365, 0.424) : i == 1 ? float3(0.239, 0.863, 0.518) : i == 2 ? float3(0.337, 0.659, 1.0) : float3(0.690, 0.486, 1.0);
+        if (p[i] < 0.0) { float L = dot(c, float3(0.299, 0.587, 0.114)); c = mix(c, float3(L), k) * d; }
+        o += c * p[i] * p[i];
+    }
+    float Lo = dot(o, float3(0.299, 0.587, 0.114));                    // まぜると白っぽくなるので、色みを少し強める
+    return max(float3(0.0), mix(float3(Lo), o, 1.4));
+}
 inline float3 hproj(float4 b, constant HR& h) {
     float4 v = h.m4 * (b * (1.0 - h.ms.w)) + h.tr; float s = h.q.z / max(h.d.x, h.q.z - v.w) * h.q.w; float3 P = v.xyz * s;
     if (h.fl.x > 0.0) { int a = int(h.fl.y + 0.5); P[a] -= h.fl.x * h.fl.z * (s - h.q.w); }   // 切り口をまっすぐ：刃の向きにだけ w の遠近の広がりを戻す（殻は丸いまま横にすべる）
@@ -199,13 +211,14 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     float3 c = hproj(base[o0 + i * M1 + (j + 1) % M1], h) - hproj(base[o0 + i * M1 + (j + M - 1) % M], h);
     float3 n = cross(a, c); if (length(n) < 1e-7) n = P;
     float R = h.r.x, face = mix((v.w - R * R / h.q.z) / R, 1.0, h.bc.y), bk = 0.6 * (1.0 - smoothstep(-0.1, 0.05, face));   // 4D の地上は、見えない所を消すので暗くしない
-    float3 col = chaosCol(lc[L].rgb * h.q.x, h); float gray = dot(col, float3(0.299, 0.587, 0.114));
+    if (h.sm.x > 0.5) bk = 0.0;                                         // なめらか：4D の裏側も暗くしない（ちがいは色だけ）
+    float3 col = chaosCol((h.sm.x > 0.5 ? smoothCol(b / max(length(b), 1e-6), h.sm.y, h.sm.z) : lc[L].rgb) * h.q.x, h); float gray = dot(col, float3(0.299, 0.587, 0.114));
     O o; o.pos = u.mvp * float4(P, 1.0); o.wp = P; o.n = n; float hz = h.e.x * pow(dep4(v.w, h), 1.3);                          // 4D のかすみ：奥ほど背景の色へ溶けて淡く
     col = mix(col, float3(0.012, 0.027, 0.07), hz * 0.85); col = gAir(b, col, h);
     o.c = float4((col + (gray - col) * (0.4 * bk)) * (1.0 - 0.5 * bk), h.q.y * lc[L].a * (1.0 - 0.55 * hz)); o.ph = cutPH(b, u, h);
     // 殻（g.z ＝ 2）：光は頂点ごとに計算して面の上でなめらかにつなぐ（21 枚の半透明の殻を全部の画素で計算すると、とても重い。殻はなめらかな球なので頂点で十分）
     // 4 方向レインボー（h.r.z）：殻が何枚も重なるので、表面をざらっと（てかりがぼんやり広がる。殻ごとの小さなてかりが点々と並んで白い筋にならない）
-    if (u.g.z > 1.5) o.c = lightHL(n, P, o.c, h.r.z > 0.0 ? 0.6 : 0.0, u);
+    if (u.g.z > 1.5) o.c = lightHL(n, P, o.c, h.r.z > 0.0 || h.sm.x > 0.5 ? 0.6 : 0.0, u);
     // 自分の近くの殻：少し濃く・明るく（離れるほど元に）
     { float sk = selfK(b, h), ak = arrowK(b, h); o.c.a *= 1.0 + 1.6 * sk + 0.9 * ak; o.c.rgb *= (1.0 + 0.35 * sk) * max(headK(b, h), 0.7 + 0.3 * ak) + float3(1.0, 0.78, 0.35) * 0.12 * ak; }
     // 斜めから見た殻は濃く（薄い膜を斜めに通る光は、膜の中を長く通る：1 −（1 − a）^(1／cos)）。ふつうのレインボー（h.t.z）。
@@ -213,6 +226,8 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     if (h.t.z > 0.0 && u.hv.x < 0.5) { float cv = max(0.25, abs(dot(normalize(n), normalize(u.eye.xyz - P)))); float a0 = clamp(o.c.a, 0.0, 0.95); o.c.a = mix(o.c.a, 1.0 - pow(1.0 - a0, 1.0 / cv), h.t.z); }
     // 殻のふち（h.r.z。4 方向レインボー）：横から見ている所ほど少し濃く・明るく（ガラスの球のように形と奥行きが浮かぶ）
     if (h.r.z > 0.0 && u.hv.x < 0.5) { float rim = 1.0 - abs(dot(normalize(n), normalize(u.eye.xyz - P))); float rk = pow(rim, 3.0) * h.r.z; o.c.a *= 1.0 + 1.8 * rk; o.c.rgb *= 1.0 + 0.5 * rk; }
+    // なめらか（h.sm.w）：殻のふち（横から見ている所）を透かす。殻ごとの丸い輪郭が消えて、重なりが もやの玉のようにつながる
+    if (h.sm.w > 0.0) { float nv = abs(dot(normalize(n), normalize(u.eye.xyz - P))); o.c.a *= mix(1.0, smoothstep(0.0, 0.7, nv), h.sm.w); }
     // 地図の殻の立体感：外向きの面を上からの明かりで照らして（上の面は明るく、下の面は暗く）、地図の手前ほど明るく・濃く、奥ほど暗く・淡く
     if (h.v.x > 0.0) {
         float3 C = hproj(0.5 * (base[o0] + base[o0 + M * M1]), h), N = normalize(n); if (dot(N, P - C) < 0.0) N = -N;
@@ -229,6 +244,37 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     o.c.a *= h.ms.x;
     o.c.a *= ballK(b, h) * coreK(b, h) * hzA(b, h);                                                           // 反射・斜めの濃さ・ふちも一緒に透かす（どれも不透明さを足すので、いちばんあとで。ふちだけ残らない）
     return o;
+}
+// ---- なめらかの「もやの玉」（丸ごと見る時）：殻を使わず、画素ごとに視線が玉の中を通る間の色を集める ----
+//   絵の中の点 P には、超球面の 2 つの点（4D の手前がわ・奥がわ）が重なっている。P ＝ v.xyz・S・C／（C − w）、|v| ＝ R を w について解くと
+//   （k²＋1）w² − 2k²C w ＋ k²C² − R² ＝ 0（k ＝ |P|／（S・C））。2 つの根が その 2 点。どちらも同じ重みで色（4 軸の色まぜ）を足して平均する。
+//   濃さは 玉の中を通る長さだけで決まる（まん中が濃く、ふちが うすい）。緯度の殻・光・裏の暗さ・描く順番が無いので、ちがいは色だけ。
+//   h.q.y：全体の濃さ（宇宙では うすく）
+fragment float4 fogf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]]) {
+    float C = h.q.z, S = h.q.w, R = h.r.x, Rb = S * R * C / sqrt(max(1e-4, C * C - R * R));
+    float3 ro = u.eye.xyz, rd = normalize(in.wp - ro);
+    float bq = dot(ro, rd), dq = bq * bq - (dot(ro, ro) - Rb * Rb);
+    if (dq <= 0.0) discard_fragment();
+    float sq = sqrt(dq), t0 = max(0.0, -bq - sq), t1 = -bq + sq;
+    if (t1 <= t0) discard_fragment();
+    const int N = 20; float dt = (t1 - t0) / float(N);
+    float3 acc = float3(0.0); float wsum = 0.0;
+    for (int i = 0; i < N; i++) {
+        float3 P = ro + rd * (t0 + (float(i) + 0.5) * dt);
+        float k = length(P) / (S * C), k2 = k * k, disc = R * R * (k2 + 1.0) - k2 * C * C;
+        if (disc < 0.0) continue;
+        float sd = sqrt(disc);
+        for (int j = 0; j < 2; j++) {
+            float w = (k2 * C + (j == 0 ? sd : -sd)) / (k2 + 1.0);
+            float4 v = float4(P / (S * C) * (C - w), w);
+            acc += smoothCol((v * h.m4) / R, h.sm.y, h.sm.z); wsum += 1.0;   // v * m4 ＝ m4 の逆（回転なので転置）で もとの 4D の点へ
+        }
+    }
+    if (wsum < 0.5) discard_fragment();
+    float3 col = acc / wsum; float L = dot(col, float3(0.299, 0.587, 0.114));
+    col = max(float3(0.0), mix(float3(L), col, 1.25));                 // 視線に沿って平均すると色が うすまるので、色みを少し戻す
+    float tau = (t1 - t0) / (2.0 * Rb);
+    return float4(col, (1.0 - exp(-3.2 * tau)) * h.q.y);
 }
 // ---- 太さのある線（ワイヤー）：1 画素の線（.line）は Retina では髪の毛ほど細く、色が薄く見えるので、線分ごとに画面の上で帯に広げる ----
 //   ふちは 1 画素ぶんやわらかく。k：（画面の幅・高さ（画素）・線の太さの半分（画素）・未使用）
@@ -342,6 +388,11 @@ inline float tailWin(float s, float v) {
 fragment float4 cmf(CMO in [[stage_in]], constant float4& tm [[buffer(2)]]) {
     float sp = clamp(tm.y, 0.0, 1.0), t = tm.x * (1.0 + 2.5 * sp), glow = 1.0 + 0.7 * sp;   // 速いほど、すじが速く流れて明るく（派手に）
     float3 col;
+    if (in.q.z > 17.5) {
+        // やわらかい光の玉（kind 18）：まん中ほど明るく、ふちへ なめらかに消える（輪も芯もない。なめらかの「自分のまわりの光」）
+        float r = length(in.q.xy);
+        return float4(in.c.rgb, in.q.w * exp(-r * r * 4.0) * (1.0 - smoothstep(0.8, 1.0, r)));   // 濃さで消す（上にのせる重ね方でも、足し合わせでも使える）
+    }
     if (in.q.z > 16.5) {
         // 立体の矢印の面（kind 17）：q.x は面の明るさ（光の当たり方）
         return float4(in.c.rgb * in.q.x, in.q.w);
@@ -687,14 +738,25 @@ inline float4 sliceWobble(float4 p, constant SL& s) {
     float N = sin(dot(b.xyz, float3(7.1, 5.3, 6.7)) * 2.6 + t * 5.5) * sin(dot(b.yzw, float3(4.3, 6.1, 5.2)) * 2.2 - t * 3.7);
     return p * (1.0 + s.f.y * N);
 }
-// 表（手前の面）と裏（奥の面）の明るさ：ふつうは 表 1・裏 back。面がぺらぺら（ばっさりのレンズが原点のそばで平ら）で 2 枚が重なる時は、
-//   g.x が 0 へ下がって どちらも まん中の明るさに（刃が原点をまたいで 2 枚の表裏が入れかわっても、明るさがぱっと変わらない）
-inline float fbK(bool front, float back, constant SL& s) { return mix(0.5 * (1.0 + back), front ? 1.0 : back, clamp(s.g.x, 0.0, 1.0)); }
+// 表（手前の面）と裏（奥の面）の明るさ：表はいつも 1、裏はふつう back。面がぺらぺら（ばっさりのレンズが原点のそばで平ら）で 2 枚が重なる時は、
+//   g.x が 0 へ下がって 裏も 1 に（刃が原点をまたいで 2 枚の表裏が入れかわっても、明るさがぱっと変わらない。表を暗くしないので 光の強さはそのまま）
+inline float fbK(bool front, float back, constant SL& s) { return front ? 1.0 : mix(1.0, back, clamp(s.g.x, 0.0, 1.0)); }
 // 切り口の 1 点の塗り分け（pw：その点の物体の w）。切り口の球（slf）と、ばっさりの切り口の面（sff）で同じ
 inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const device float4* lc, const device float4* cz) {
     float pw = p4.w, R = s.a.x; int n = max(2, int(s.a.w + 0.5));
     float4 pu = p4 / max(length(p4), 1e-6);                            // 物体の 4D の向き（単位）
     int cm = int(s.m.x + 0.5);                                         // 座標の面：0 緯度・1 経度・2 両方・3 円錐・4 全部・5 正 120 胞体
+    if (cm == 6) {                                                     // なめらか（境目なし）：帯もすき間もなく、4 軸の色まぜだけ
+        float3 sc6 = smoothCol(pu, 0.55, 0.82);
+        float3 vv6 = normalize(u.eye.xyz - in.wp), nn6 = normalize(in.n);
+        bool front6 = dot(nn6, vv6) > 0.0;
+        if (s.k.x > 0.5) {                                             // すける見た目（宇宙）：光るガスの膜。ふちほど強く光り、真ん中は星がすける。奥の面を先に、手前の面をあとに
+            if (front6 != (s.k.y > 0.5)) discard_fragment();
+            float rim6 = pow(1.0 - abs(dot(nn6, vv6)), 2.0), bk6 = fbK(front6, 0.6, s);
+            return float4(sc6 * (0.75 + 0.9 * rim6) * bk6, clamp(0.22 + 0.7 * rim6, 0.0, 0.9));
+        }
+        return lightHL(in.n, in.wp, float4(sc6 * 0.48 * fbK(front6, 0.6, s), 1.0), 0.45, u);   // 全面をぬるので、光で白く飛ばないよう 色は 0.48 倍・照り返しは少しぼんやり
+    }
     // 緯度：w 一定の殻
     float th = acos(clamp(pw / R, -1.0, 1.0));                         // 0 アナ極 … π カタ極
     bool south = th > M_PI_F * 0.5;
@@ -919,6 +981,7 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
             float ln = (1.0 - smoothstep(0.5, 1.4, dl)) * fgl;
             col += mix(sc, float3(1.0), 0.45) * ln * bk; a = max(a, ln * 0.8 * bk);
         }
+        if (s.k.w < 0.5) { col *= 1.18; a = min(1.0, a * 1.1); }      // 宇宙・リボン：光を少し強く（輪・粒・帯・はしごの段をまとめて）
         float fk = s.k.w > 0.5 ? 1.0 - clamp(s.b.z, 0.0, 1.0) : 1.0;   // ネオンの球は 輪の光の映り込みの膜がもうある（そのぶん 色の場は出さない）
         col += fld.rgb * fk; a = max(a, fld.a * fk);
         if (a < 0.004) discard_fragment();

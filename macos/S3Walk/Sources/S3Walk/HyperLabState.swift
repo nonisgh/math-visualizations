@@ -26,7 +26,11 @@ final class HyperLabState: ObservableObject {
     @Published var rot2ZW = 30.0                                      // Z-W の面の速さ（度／秒）
     @Published var rot2Rings = true                                   // 2 つの円を出す
     @Published var coordModel = 0                                    // 超球の座標の面：0 緯度（w 一定の殻）・1 経度（アナ・カタを通る大きな球面）・2 両方・3 円錐（xyz での極角が一定の面）・4 全部（β。ウェブ版と同じ）・5 正 120 胞体（正十二面体 120 個で S³ を埋める）
-    var lonOn: Bool { coordModel != 0 }
+    var lonOn: Bool { coordModel != 0 && coordModel != 6 }
+    /// なめらか（境目なし）の右の殻の数：3 倍に増やして 1 枚ずつ薄く（殻の段々が見えないように）。重くなりすぎないよう 36 枚まで（もとが多ければ そのまま）
+    var layersNow: Int { coordModel == 6 ? max(layers, min(36, layers * 3)) : max(2, layers) }           // 6 なめらか（境目なし）：形は緯度の殻のまま、色を 4 軸の色まぜの式でぬって、網目の線を出さない
+    /// 今の切り口の見た目：なめらか（境目なし）は帯がないので、ぬった球（0）か、宇宙では光るガスの膜（1）だけ
+    var sliceGapNow: Int { coordModel == 6 ? (spaceNow ? 1 : 0) : sliceGap }
     @Published var c120Ring = true                                   // 正 120 胞体を 10 部屋の輪ごとの色で塗る（切ると高さ w の虹色）
     @Published var roomTint = 1.0                                     // 正 120 胞体のダイブ中の部屋の色の濃さ（自分のまわりの壁）                               // 緯度だけの時は、今までの殻の作り方
     @Published var mode = 0                                          // 0 ハイブリッド・1 ワイヤー・2 半透明
@@ -243,10 +247,12 @@ final class HyperLabState: ObservableObject {
     @Published var cutSweep = false                                   // 切り口を自動で行ったり来たり
     @Published var cut4Axis = 3                                       // 4D で切る向き（超平面の法線）：0 x′・1 y′・2 z′・3 w′（見る人の向き。回すと斜めの切断にも）
     private var cutPhase = 0.0
+    /// 自動の行ったり来たりの振れ幅：はじ（±1）を少し通りすぎる所まで。位置は ±1 で止めるので、切り口は点になって消え、ひと息（約 1 秒）何もなく、また点から生まれる（前は 0.95 で折り返して消えなかった）
+    static let sweepReach = 1.03
     @Published var sweepSpeed = 1.0                                   // 切り口を自動で動かす速さ（1 で 1 往復およそ 14 秒）
     /// 切り口の自動の行ったり来たりを始める・止める。始める時は今の位置から続ける（ぱっと飛ばない）
     func setSweep(_ on: Bool) {
-        if on && !cutSweep { cutPhase = asin(max(-1, min(1, cutPos / 0.95))); if cutPos > 0.949 { cutPhase = .pi / 2 } }
+        if on && !cutSweep { cutPhase = asin(max(-1, min(1, cutPos / Self.sweepReach))) }
         cutSweep = on; bump()
     }
     /// 切る向きを変える。切り口だけの時は、球の向きを少し回して、変わらない軸（もう 1 本の見る人の軸と w′）の画面の向きをそのまま保つ
@@ -275,14 +281,16 @@ final class HyperLabState: ObservableObject {
         wasSliceOnly = now; wasBassari = bassariNow
     }
     /// 切り口を少しだけ動かす（一時停止のまま）
-    func stepCut(_ d: Double) { cutSweep = false; cutPos = max(-0.99, min(0.99, cutPos + d)); bump() }
+    func stepCut(_ d: Double) { cutSweep = false; cutPos = max(-1, min(1, cutPos + d)); bump() }
     // 4D で切った切り口を、本当の球（中身のつまった立体）で描く。殻の所は殻の色の帯、殻と殻のあいだは黒っぽいつやつや
     @Published var cut4Solid = true
     @Published var cutFlat = true                                     // ばっさりの切り口をまっすぐに（x′・y′・z′ で真ん中からずれて切ると、4D の遠近で切り口がレンズのようにふくらむ。殻を刃の向きにすべらせて、横から見て線になるように。殻は丸いまま）
     @Published var cut4Keep = 0                                       // 4D で切った時の見せ方：0 切り口だけ・1 ばっさり（4D の超平面で玉全体をまっぷたつにして、半分を残す）
     @Published var sliceGap = 0                                       // 切り口の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）・3 宇宙（面を描かず切れ目の輪と粒）・4 ステンド・5 宇宙ステンド・6 ネオン（太い光る管の輪）・7 リボン（宇宙を 2 ％ の厚さの板で切る：うすい帯の輪）・8 ホップ（ホップの輪が刃を貫く虹の点）・9 ビーズ（殻の切り口の輪を くっきりした丸の列で）
-    var sliceThick: Double { sliceGap == 7 ? 0.02 : 0 }   // 切り口の厚さ（R に対する割合）：宇宙は 0（本物の超平面。殻は輪・線は点）、リボンは 2 ％ のうすい板（殻は帯・線は はしごの段）
+    var sliceThick: Double { sliceGapNow == 7 ? 0.02 : 0 }   // 切り口の厚さ（R に対する割合）：宇宙は 0（本物の超平面。殻は輪・線は点）、リボンは 2 ％ のうすい板（殻は帯・線は はしごの段）
     @Published var sliceSpin = true                                   // くるくる：切り口の球がゆっくり回り続ける
+    @Published var sliceInside = false                                // 中から見る（断面プラネタリウム）：切り口だけの球の真ん中にカメラを置いて、内がわを見回す
+    var sliceInK = 0.0                                                // 外 0 → 中 1（1.4 秒で すーっと入る・出る）
     var sliceQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                // 切り口の球の向き（右の 3D の座標。はじめは軸にそろう）
     var slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)             // まだ球に足していない回し（画面の向きで。右・上・手前）。描く係がカメラの向きで sliceQ へ
     var sliceVel = SIMD2<Double>(0, 0), sliceDragT = 0.0, sliceHeld = false   // 手をはなした時の勢い（ラジアン／秒）
@@ -294,8 +302,9 @@ final class HyperLabState: ObservableObject {
     /// ドラッグ（右の画面）：つまんだ球が指に付いてくる。勢いもおぼえる
     func sliceDrag(_ dx: Double, _ dy: Double) {
         let now = CACurrentMediaTime(), dt = max(1.0 / 240, now - sliceDragT)
-        sliceTurn(dx, dy)
-        sliceVel = now - sliceDragT < 0.1 ? sliceVel * 0.5 + SIMD2(dx, dy) / dt * 0.5 : .zero
+        let s = sliceInK > 0.5 ? -0.45 : 1.0                              // 中から見ている時：向こうの壁（空）が指に付いてくる向きに。画角が広いぶん ゆっくり
+        sliceTurn(dx * s, dy * s)
+        sliceVel = now - sliceDragT < 0.1 ? sliceVel * 0.5 + SIMD2(dx, dy) * s / dt * 0.5 : .zero
         sliceDragT = now; sliceHeld = true; version &+= 1
     }
     func sliceRelease() {
@@ -385,8 +394,44 @@ final class HyperLabState: ObservableObject {
         }
         version &+= 1
     }
+    /// 書き出しの再生中：切り口の見え方は記録のとおりに当てはめるので、自分では進めない（引きはがし・くるくる・分ける・自動の往復）
+    var cutReplay = false
+    static let cutLookN = 52
+    /// 切り口の見え方をまるごと（記録が 1 コマずつ覚えて、書き出しが当てはめる）。
+    ///   0…11 は切りかわる物（切る・切り方・切り口だけ／ばっさり・向き・すき間・引きはがしの段階）、12…20 は数、21…32 は向き 3 つ、33…50 は形 2 つ
+    var cutLook: [Double] {
+        func q(_ x: simd_quatd) -> [Double] { [x.imag.x, x.imag.y, x.imag.z, x.real] }
+        func m(_ x: simd_double3x3) -> [Double] { [x[0].x, x[0].y, x[0].z, x[1].x, x[1].y, x[1].z, x[2].x, x[2].y, x[2].z] }
+        let a: [Double] = [cutOn ? 1 : 0, Double(cutKind), Double(cut4Keep), Double(cut4Axis), cut4Solid ? 1 : 0, Double(sliceGap), cutFlat ? 1 : 0, Double(cutRef), Double(cutSpine), cutSplit ? 1 : 0, Double(faceMode), faceKeep ? 1 : 0]
+        let b: [Double] = [cutAngDeg, cutWDeg, pullNow, faceMorph, Double(faceDrag.width), Double(faceDrag.height), warpK, sliceFlip, faceFlip]
+        return a + b + q(sliceQ) + q(faceQ) + q(faceBackQ) + m(sliceWarp) + m(faceW) + [sliceInK]   // 51：中から見る（0 外 … 1 中）
+    }
+    /// 記録した見え方を当てはめる（a と b の間の k の所）。切りかわる物が a と b でちがう時は、間を作らずに a のまま
+    func setCutLook(_ a: [Double], _ b0: [Double], _ k0: Double) {
+        guard a.count >= Self.cutLookN else { return }
+        let same = b0.count >= Self.cutLookN && (0..<12).allSatisfy { a[$0] == b0[$0] } && a[19] == b0[19] && a[20] == b0[20]
+        let b = same ? b0 : a, k = same ? k0 : 0
+        func L(_ i: Int) -> Double { a[i] + (b[i] - a[i]) * k }
+        func Q(_ i: Int) -> simd_quatd {
+            let x = simd_quatd(ix: a[i], iy: a[i + 1], iz: a[i + 2], r: a[i + 3]), y = simd_quatd(ix: b[i], iy: b[i + 1], iz: b[i + 2], r: b[i + 3])
+            return simd_length(x.vector) > 1e-9 && simd_length(y.vector) > 1e-9 ? simd_slerp(simd_normalize(x), simd_normalize(y), k) : simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+        }
+        func M(_ i: Int) -> simd_double3x3 { simd_double3x3(columns: (SIMD3(L(i), L(i + 1), L(i + 2)), SIMD3(L(i + 3), L(i + 4), L(i + 5)), SIMD3(L(i + 6), L(i + 7), L(i + 8)))) }
+        func setB(_ p: ReferenceWritableKeyPath<HyperLabState, Bool>, _ v: Bool) { if self[keyPath: p] != v { self[keyPath: p] = v } }
+        func setI(_ p: ReferenceWritableKeyPath<HyperLabState, Int>, _ v: Int) { if self[keyPath: p] != v { self[keyPath: p] = v } }
+        setB(\.cutOn, a[0] > 0.5); setI(\.cutKind, Int(a[1])); setI(\.cut4Keep, Int(a[2])); setI(\.cut4Axis, Int(a[3])); setB(\.cut4Solid, a[4] > 0.5); setI(\.sliceGap, Int(a[5]))
+        setB(\.cutFlat, a[6] > 0.5); setI(\.cutRef, Int(a[7])); setI(\.cutSpine, Int(a[8])); setB(\.cutSplit, a[9] > 0.5)
+        faceMode = Int(a[10]); faceKeep = a[11] > 0.5
+        let ang = L(12), wd = L(13); if cutAngDeg != ang { cutAngDeg = ang }; if cutWDeg != wd { cutWDeg = wd }
+        pullNow = L(14); faceMorph = L(15); faceDrag = CGSize(width: L(16), height: L(17)); warpK = L(18); sliceFlip = a[19]; faceFlip = a[20]
+        sliceQ = Q(21); faceQ = Q(25); faceBackQ = Q(29); sliceWarp = M(33); faceW = M(42); sliceInK = L(51)
+        slicePend = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1); sliceVel = .zero; sliceHeld = false; faceGrab = false; unwarpT = 1
+    }
     /// 切り口を自動で動かす・切り口の球を回す（左の画面が毎コマ呼ぶ）
     func tickCut(_ dt: Double) {
+        if cutReplay { return }
+        let inTgt = sliceInside && sliceSolidNow ? 1.0 : 0.0             // 中から見る：すーっと入る・出る
+        if sliceInK != inTgt { sliceInK = inTgt > sliceInK ? min(inTgt, sliceInK + dt / 1.4) : max(inTgt, sliceInK - dt / 1.4); version &+= 1 }
         let tgt = cutOn && cutSplit ? cutPull : 0                        // 分ける・もどす：1.1 秒で、ゆっくり始まってゆっくり止まる
         if tgt != pullTo { pullFrom = pullNow; pullTo = tgt; pullT = 0 }
         if pullT < 1 {
@@ -406,7 +451,7 @@ final class HyperLabState: ObservableObject {
         tickFace(dt)
         noteSliceEntry()
         guard cutOn && cutSweep && cutKind != 0 else { return }
-        cutPhase += dt * 0.45 * sweepSpeed; cutPos = sin(cutPhase) * 0.95; version &+= 1
+        cutPhase += dt * 0.45 * sweepSpeed; cutPos = max(-1, min(1, sin(cutPhase) * Self.sweepReach)); version &+= 1
     }
     @Published var gloss = 1.0                                        // 光沢（照り返しライト・映り込み）の強さ。0 で今までの見た目
     @Published var glare = true                                       // グレア（色を深く・ふちが白く光る・斜めの映り込みの帯）
@@ -471,6 +516,7 @@ final class HyperLabState: ObservableObject {
     }
     @Published var padOn = false                                      // 画面のゲームパッド（さんぽと同じ。コントローラーと同じ働き）
     @Published var panelHidden = false                                // パネルを隠す（画面いっぱいに超球と景色だけ）
+    @Published var mixOn = true                                       // 色の配合の札（なめらかの時、右の画面の右下。自分のいる所の x²・y²・z²・w² を 4 色の割合で）
     @Published var coordOn = true                                     // 走行中の座標（右の画面の左上。x・y・z・w・アナ極からの角度・近い極・速さ）
     @Published var poleEN = false                                     // 英語モード：極の名前を英語（セリフ体で小さく）
     @Published var starDepth = 0.0                                    // 星の遠近（引きの絵）：超球の向こう側の遠い星ほど透明に・ぼかす（0 で今まで通り）
@@ -759,6 +805,7 @@ final class HyperLabState: ObservableObject {
         if demoOn { tickDemo(dt) }                                     // 大きな画面が描くたびに、ちょうど 1 回進める（別の窓の間隔にひきずられない）
         tickRun(dt)
         tickDrill(dt)
+        tickRace(dt)
         tickGlide(dt)
         if fillOn && fillA > 0 { fillA = max(0, fillA - min(0.05, dt) / Self.fillLen); version &+= 1 }
         if !diveManual {
@@ -1070,7 +1117,7 @@ final class HyperLabState: ObservableObject {
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
         .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
-        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
+        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
@@ -1090,7 +1137,7 @@ final class HyperLabState: ObservableObject {
         .d("splitY", \.splitY), .d("splitYDive", \.splitYDive), .b("hideIdleWalk", \.hideIdleWalk), .b("idleSway", \.idleSway), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),
         .b("autoCam", \.autoCam), .b("freeCam", \.freeCam), .b("groundOn", \.groundOn), .d("groundYaw", \.groundYaw), .d("groundPitch", \.groundPitch), .b("camShow", \.camShow), .b("padCam", \.padCam), .i("padCamStick", \.padCamStick), .b("diveOverview", \.diveOverview),
         .i("ovCursor", \.ovCursor), .i("depth4", \.depth4), .d("depth4K", \.depth4K), .b("depth4On", \.depth4On), .b("symGlow", \.symGlow), .d("trailW", \.trailW),
-        .i("trailCol", \.trailCol), .b("poleEN", \.poleEN), .b("coordOn", \.coordOn), .b("panelHidden", \.panelHidden), .b("padOn", \.padOn),
+        .i("trailCol", \.trailCol), .b("poleEN", \.poleEN), .b("coordOn", \.coordOn), .b("mixOn", \.mixOn), .b("panelHidden", \.panelHidden), .b("padOn", \.padOn),
         .b("clearAhead", \.clearAhead), .b("show3D", \.show3D), .b("lapClear", \.lapClear), .b("soundOn", \.soundOn), .d("soundVol", \.soundVol),
         .b("soundSpatial", \.soundSpatial), .d("starDepth", \.starDepth), .d("rot2XY", \.rot2XY), .d("rot2ZW", \.rot2ZW), .b("rot2Rings", \.rot2Rings),
         .b("rot2Swing", \.rot2Swing), .d("rot2Amp", \.rot2Amp), .d("shotEvery", \.shotEvery), .d("shotEase", \.shotEase), .b("shotCam", \.shotCam),
@@ -1166,6 +1213,10 @@ final class HyperLabState: ObservableObject {
     @Published var fillLayers = 4 { didSet { version &+= 1 } }        // 内側の超球（詰める・拡張のステージ）の球層の数：R ＝ 1 の層の数のうち何層ぶん描くか（1〜R ＝ 1 の層の数。多いほど重い）
     @Published var fillCount = 20 { didSet { version &+= 1 } }        // 詰める数：外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（2〜30。多いほど重い）
     @Published var fillAuto = true                                    // 内側の球層を自動で（VBR）：重い時は減らし、余裕があれば R ＝ 1 の層の数まで増やす
+    @Published var fillEqual = false { didSet { version &+= 1 } }     // 殻の間隔：同じ体積ずつ（半径 ＝ 割合の 4 乗根。殻が外がわに集まる）
+    // 芯の近道レース（B⁴Lab）：同じ速さの 2 つの光が、出発点 raceP から真裏の −raceP まで競走する。表面（S³）は大円を半周で πR、芯はまっすぐ 2R（HyperLabMotion.swift）
+    @Published var raceOn = false { didSet { if raceOn { raceStart() }; version &+= 1 } }
+    var raceT = 0.0, raceP = SIMD4<Double>(0, 0, 0, 1), raceQ = SIMD4<Double>(0, 0, 1, 0)
     // 超球面拡張（試作）：超球の中の小さい S³（ステージ）と、下のステージへの入口のブラックホール。第 1 段階は外から見る絵だけ（HyperLabExpand.swift）
     @Published var expandOn = false { didSet { if expandOn { fillOn = false }; version &+= 1 } }
     @Published var stageView = 0                                      // 光らせるステージ（0 外の R ＝ 1・1 R ＝ 0.8 …）

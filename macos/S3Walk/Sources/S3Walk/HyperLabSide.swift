@@ -476,7 +476,7 @@ extension HyperLabView {
     @ViewBuilder var hlSetButton: some View {
                 Button { withAnimation(.easeInOut(duration: 0.15)) { st.setOn.toggle() } } label: { Label("設定", systemImage: "gearshape") }
                     .tint(st.setOn ? Color(red: 0.45, green: 0.7, blue: 1) : nil)
-                    .help("あまり触らない設定（感じ・跡と道の見た目・光と線・宇宙・画面・実験・音・操作と重さ）を、浮かぶ窓で出す・隠す")
+                    .help("あまり触らない設定（感じ・跡と道の見た目・光と線・宇宙・画面・B⁴Lab・音・操作と重さ）を、浮かぶ窓で出す・隠す")
     }
     @ViewBuilder var hlDemoButtons: some View {
                     Button(st.demoOn ? "■ デモを止める" : "▶ 超球デモ") { st.toggleDemo() }.disabled(st.diveOn)
@@ -579,7 +579,7 @@ extension HyperLabView {
 
     static let sideTabs: [(name: String, icon: String)] = [
         ("見る", "eye"), ("軌跡・目印", "mappin.and.ellipse"), ("3D球", "circle.lefthalf.filled"), ("切る", "scissors"), ("球層", "circle.circle"),
-        ("感じ・音", "waveform"), ("画面", "rectangle.split.3x1"), ("実験", "flask"), ("さんぽ", "walkmap")
+        ("感じ・音", "waveform"), ("画面", "rectangle.split.3x1"), ("B⁴Lab", "flask"), ("さんぽ", "walkmap")
     ]
     /// タブの並ぶ順（番号は sideTabs の番号のまま。覚えた番号・取り外しの番号が変わらないように）。さんぽは 2 番目
     static let sideOrder = [0, 8, 1, 2, 3, 4, 5, 6, 7]
@@ -658,7 +658,7 @@ extension HyperLabView {
             setScreen
             setOps
         case 7:
-            HLCard(title: "実験") { setLab }
+            HLCard(title: "B⁴Lab") { setLab }
         case 8:
             let titles = HyperLabState.walkPanelTitles
             if let p = HyperLabState.walkPanel, !titles.isEmpty {

@@ -119,6 +119,8 @@ extension HyperLabView {
                     .help("今いる所の印。さんぽ：青緑と白の三重の輪。彗星：光で描く（白く飛んだ核と青緑のコマ、ぼけてすじの流れる尾）。大彗星：引きの絵では大きな光の玉の中に、白い頭と尾のふつうの彗星（どこにいるかひと目でわかる）。巨大彗星：光の玉をさらに大きく（ダイブ中の全体像でも目立つ）。大彗星・巨大彗星もダイブで寄るとふつうの彗星。線の彗星：線で描いた前の形")
                 Toggle("座標", isOn: $st.coordOn).hlToggle().disabled(!st.walk)
                     .help("走行中の座標を右の画面の左上に（S³ の上の x・y・z・w、アナ極からの角度、いちばん近い極、速さ）。計器のように書きかわる")
+                Toggle("色の配合", isOn: $st.mixOn).hlToggle().disabled(!st.walk || st.coordModel != 6)
+                    .help("球面モデルが「なめらか」の時、自分のいる所を 4 色の絵の具の割合で右の画面の右下に（x² ＋ y² ＋ z² ＋ w² ＝ 1 なので、合計 100%）。＋ はあざやか、− はくすんだ色。左の玉はその場所の色。自分のまわりのもやも、その色で明るくなる")
             }
             HLRow(title: "目印・極") {
                 Toggle("目印", isOn: $st.marksOn).hlToggle()
@@ -280,6 +282,8 @@ extension HyperLabView {
                             .help("4D の超球を超平面で切った切り口は、本当に球。中身のつまった立体の球で描き、殻の所は殻の色の帯、殻と殻のあいだは黒いつやつやに塗り分ける。右の画面をドラッグすると、球をつまんで 3D にぐるぐる回せる（はなすと勢いで回り続ける）。切ると線だけの前の描き方")
                         Toggle("くるくる", isOn: Binding(get: { st.sliceSpin }, set: { st.sliceSpin = $0; st.bump() })).hlToggle().disabled(!st.cut4Solid)
                             .help("切り口の球が、ひとりでにゆっくり回り続ける")
+                        Toggle("中から見る", isOn: Binding(get: { st.sliceInside }, set: { st.sliceInside = $0; st.bump() })).hlToggle().disabled(!st.cut4Solid)
+                            .help("断面プラネタリウム：切り口の球の真ん中にカメラを置いて、内がわを見回す。ドラッグで空をつまんで回せる。切り口を動かすと、輪が 2 つの極へ流れて消える（球が小さくなっても、空は空いっぱいのまま）")
                     }
                     Picker("", selection: Binding(get: { st.sliceGap }, set: { st.sliceGap = $0; st.bump() })) {
                         Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text("宇宙").tag(3); Text("リボン").tag(7); Text("ビーズ").tag(9); Text("ホップ").tag(8); Text("ネオン").tag(6); Text("ステンド").tag(4); Text("宇宙ステンド").tag(5) }
@@ -317,9 +321,9 @@ extension HyperLabView {
             HLRow(title: "球層") {
                 Picker("", selection: Binding(get: { st.mode }, set: { st.mode = $0; st.bump() })) { Text("ハイブリッド").tag(0); Text("ワイヤー").tag(1); Text("半透明").tag(2) }
                     .pickerStyle(.segmented).hlw(240).labelsHidden()
-                Picker("", selection: Binding(get: { st.coordModel }, set: { st.coordModel = $0; st.bump() })) { Text("緯度").tag(0); Text("経度β").tag(1); Text("両方β").tag(2); Text("円錐β").tag(3); Text("全部β").tag(4); Text("120胞体").tag(5) }
-                    .hlSeg(340).labelsHidden()
-                    .help("超球の座標の面：緯度（w 一定の殻。今まで通り）・経度（アナ極・カタ極を通る大きな球面）・両方（地球儀の格子）・円錐（xyz での極角が一定の面）・全部（座標の 3 つの家族）・正 120 胞体（正十二面体 120 個で超球面を埋める。左は五角形 12 枚の球面の正十二面体）。左の球も一緒に切りかわる")
+                Picker("", selection: Binding(get: { st.coordModel }, set: { st.coordModel = $0; st.bump() })) { Text("緯度").tag(0); Text("経度β").tag(1); Text("両方β").tag(2); Text("円錐β").tag(3); Text("全部β").tag(4); Text("120胞体").tag(5); Text("なめらか").tag(6) }
+                    .hlSeg(410).labelsHidden()
+                    .help("超球の座標の面：緯度（w 一定の殻。今まで通り）・経度（アナ極・カタ極を通る大きな球面）・両方（地球儀の格子）・円錐（xyz での極角が一定の面）・全部（座標の 3 つの家族）・正 120 胞体（正十二面体 120 個で超球面を埋める。左は五角形 12 枚の球面の正十二面体）・なめらか（境目なし。層の数を ∞ にした球面で、線も帯もなく色だけ。4 本の軸の色を座標の 2 乗でまぜ、＋の側はあざやか、−の側はくすんだ色。切ると色がなめらかに変わる球。切り口の見た目は選べず、宇宙モードでは光るガスの膜になる）。左の球も一緒に切りかわる")
                 if st.coordModel == 5 {
                     Toggle("輪ごとの色", isOn: Binding(get: { st.c120Ring }, set: { st.c120Ring = $0; st.bump() }))
                         .help("10 部屋が 1 本の輪につながり、12 本の輪で超球面を埋めつくす（ホップ束）。輪ごとに色を変え、輪の芯の大円も描く。切ると高さ w の虹色")
@@ -506,7 +510,7 @@ extension HyperLabView {
             }
         }
     }
-    /// 設定・実験：試作の置き場（超球を詰める・超球面拡張・ドリル・超球ラン・スーパーマップ）
+    /// 設定・B⁴Lab（前の名前は「実験」）：中身のある超球 B⁴ の試作の置き場（同じ体積ずつの殻・芯の近道レース・超球を詰める・超球面拡張・ドリル・超球ラン・スーパーマップ）
     var setLab: some View {
         VStack(alignment: .leading, spacing: 6) {
             HLWrap(spacing: 10) {
@@ -520,6 +524,21 @@ extension HyperLabView {
                 if st.fillOn {
                     slider("詰める数", Binding(get: { Double(st.fillCount) }, set: { st.fillCount = Int($0.rounded()); st.bump() }), 2, 30, fmt: "%.0f")
                         .help("外の R ＝ 1 から中心へ、等しい間隔で何枚の超球面を詰めるか（ふつう 20 枚）。重さは「詰める数 × 内側の球層」。内側の球層を自動にしておくと、詰める数を増やしても重さが同じくらいになるよう、内側の球層が減る")
+                }
+                if st.fillOn {
+                    Picker("殻の間隔", selection: Binding(get: { st.fillEqual ? 1 : 0 }, set: { st.fillEqual = $0 == 1; st.bump() })) { Text("等しい間隔").tag(0); Text("同じ体積ずつ").tag(1) }
+                        .hlSeg(230).font(.caption)
+                        .help("同じ体積ずつ：殻と殻のあいだに入る 4 次元の体積が、どこも同じになるように殻を置く（半径 ＝ 割合の 4 乗根）。体積は半径の 4 乗で増えるので、殻は外がわにぎゅっと集まり、芯はすかすかになる。超球の体積の半分は、半径 0.84 より外のうすい皮の中にある")
+                }
+                HLLine {
+                    Button(st.raceOn ? "■ 近道レースを止める" : "▶ 芯の近道レース") { st.raceOn.toggle(); st.bump() }
+                        .tint(st.raceOn ? Color(red: 1, green: 0.6, blue: 0.3) : nil)
+                        .help("B⁴ ならでは：同じ速さの 2 つの光が、今いる所から真裏の点まで競走する。ピンクの光は表面（S³）をまっすぐ半周（長さ πR ≒ 3.14R）、金色の光は芯をまっすぐ通る（長さ 2R）。表面に住む人には半周がいちばんの近道だけれど、中身があると 1.57 倍も近い道がある。止めるまでくり返す（毎回、今いる所と向きから出発）")
+                    if st.raceOn {
+                        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                            Text(String(format: "芯 %.2f / 2R　表面 %.2f / πR", st.raceCoreK * 2, st.raceSurfK * Double.pi)).font(.caption.monospacedDigit())
+                        }
+                    }
                 }
                 if st.fillOn || st.expandOn {
                     slider("内側の球層", Binding(get: { Double(st.fillLayers) }, set: { st.fillLayers = Int($0.rounded()); st.fillAuto = false; st.bump() }), 1, Double(max(2, st.layers)), fmt: "%.0f")
@@ -654,8 +673,8 @@ extension HyperLabView {
             }
         }
     }
-    /// 超球の設定：あまり触らないもの（感じ・跡と道の見た目・光と線・宇宙・画面・実験・音・操作と重さ）を、浮かぶ窓にタブで。⚙ で出す・✕ で隠す
-    static let setTitles = ["感じ", "跡と道", "球層と線", "宇宙・遠近", "画面", "実験", "音", "操作・重さ"]
+    /// 超球の設定：あまり触らないもの（感じ・跡と道の見た目・光と線・宇宙・画面・B⁴Lab・音・操作と重さ）を、浮かぶ窓にタブで。⚙ で出す・✕ で隠す
+    static let setTitles = ["感じ", "跡と道", "球層と線", "宇宙・遠近", "画面", "B⁴Lab", "音", "操作・重さ"]
     var settingsPopup: some View {
         let titles = Self.setTitles
         return VStack(alignment: .leading, spacing: 6) {

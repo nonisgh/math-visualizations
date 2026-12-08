@@ -81,7 +81,7 @@ extension HyperLabRenderer {
     func drawCutBeads(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, rr: Double, count: Int, center: SIMD3<Double>?, fade: Float = 1, heat: Double = 0, place: (SIMD4<Double>) -> SIMD3<Double>) {
         let ax = max(0, min(3, st.cut4Axis)), c = st.cutPos * Self.R
         var hits: [(P: SIMD3<Double>, p: SIMD4<Double>, col: SIMD3<Float>, k: Float, a: Float)] = []   // a：濃さ（色の場のビーズは 平行から離れるほどうすく）
-        if st.sliceGap == 9 {
+        if st.sliceGapNow == 9 {
             // ビーズ：殻の切り口の輪（宇宙・リボンと同じ所。経度・円錐・正 120 胞体の線も）に、くっきりした丸を 糸に通したように同じ間かくでならべる
             // 詰めた中の殻（半径 rr）は 外の殻を sc 倍に縮めたもの：刃を 1／sc 倍の所に置いて外の殻を切った線を、sc 倍に
             let sc = rr / Self.R, cE = c / sc
@@ -134,7 +134,7 @@ extension HyperLabRenderer {
         guard !hits.isEmpty else { return }
         let (eye, Rv, Uv, _) = camBasis()
         let L4 = simd_normalize(SIMD4<Double>(0.45, 0.6, 0.35, 0.55))  // 4D の光の向き（見る向きの 4D で：右上・手前・w の＋の側から）
-        let crisp = st.sliceGap == 9                                   // ビーズ：光る玉（ふちなし。リボンと同じ光・にじみ・光沢・遠近）。ホップ：ぼんやり光る星
+        let crisp = st.sliceGapNow == 9                                   // ビーズ：光る玉（ふちなし。リボンと同じ光・にじみ・光沢・遠近）。ホップ：ぼんやり光る星
         let sz = (count > 5000 ? 0.020 : count > 1000 ? 0.016 : 0.012) * Self.SCALE, K = crisp ? 10 : 6   // 光のぼんやりの半径（芯はその 4 割）
         let rim = (0..<K).map { k -> SIMD3<Double> in let a = Double(k) / Double(K) * 2 * .pi; return Rv * cos(a) + Uv * sin(a) }
         let hot = SIMD3<Float>(1, 0.55, 0.16)
@@ -146,10 +146,10 @@ extension HyperLabRenderer {
         for h in hits {
             let P = h.P, v = m * h.p
             var k = Float(0.45 + 0.55 * max(0, simd_dot(v / rr, L4))) * fade * h.k
-            if let ctr = center, simd_dot(P - ctr, eye - P) < 0 { k *= 0.5 }  // 球の奥の半分
+            if let ctr = center, simd_dot(P - ctr, eye - P) < 0 { k *= Float(0.5 + 0.5 * sliceInNow) }  // 球の奥の半分（中から見る時は 全部が空なので暗くしない）
             let col = simd_mix(h.col, hot, SIMD3(repeating: Float(min(1, heat * 1.2))))
-            let g0 = SIMD4<Float>(col * k * (st.sliceGap == 9 ? 1.5 : 1.1), 1), g1 = SIMD4<Float>(0, 0, 0, 1)
-            let w0 = SIMD4<Float>(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: st.sliceGap == 9 ? 0.3 : 0.6)) * k, 1)
+            let g0 = SIMD4<Float>(col * k * (st.sliceGapNow == 9 ? 1.5 : 1.1), 1), g1 = SIMD4<Float>(0, 0, 0, 1)
+            let w0 = SIMD4<Float>(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: st.sliceGapNow == 9 ? 0.3 : 0.6)) * k, 1)
             func v3(_ p: SIMD3<Double>, _ cl: SIMD4<Float>) -> HLVert { HLVert(p: SIMD4(SIMD3<Float>(p), 1), n: .zero, c: cl) }
             if crisp {                                                    // 明るさは 4D の光と奥の半分だけで（殻の色がそのまま見える）
                 let near = dmax - dmin > 1e-9 ? Float((dmax - simd_length(P - eye)) / (dmax - dmin)) : 0.5

@@ -428,6 +428,7 @@ struct HyperLabView: View {
                 HLLapLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.trailing, seeTrail)   // 周回（右上の隅に小さく）
                 HLPassLabel(live: st.live, scale: CGFloat(st.uiScale)).padding(.trailing, seeTrail)
                 HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.trailing, seeTrail)   // 走行中の座標（左上）
+                HLMixLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 色の配合の札（なめらか。右下）
                 HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 速度メーター（下）
             }
         }

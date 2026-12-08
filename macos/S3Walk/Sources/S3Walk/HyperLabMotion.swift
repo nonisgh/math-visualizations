@@ -87,9 +87,30 @@ extension HyperLabState {
     func fillShells() -> [(r: Double, k: Float)] {
         let n = max(2, min(30, fillCount))
         return (0..<n).compactMap { i in
-            let r = 1 - Double(i) / Double(n), k = i == 0 ? 1 : min(1, (r - fillA) * Double(n))
+            let f = 1 - Double(i) / Double(n), r = fillEqual ? pow(f, 0.25) : f, k = i == 0 ? 1 : min(1, (r - fillA) * Double(n))
             return k > 0 ? (r, Float(k)) : nil
         }
+    }
+    /// 芯の近道レース：1 秒に進む長さ（R ＝ 1）。表面の半周 π に 9 秒、芯の 2 に 5.7 秒。着いたあと少し待って、またはじめから
+    static let raceSpeed = Double.pi / 9, raceHold = 2.5
+    /// 出発点と向きを、今いる所と進む向きから（さんぽの窓がない時は アナ極から z の向きへ）
+    func raceStart() {
+        raceT = 0
+        guard let w = Self.walkSource?() else { return }
+        let l = simd_length(w.pos); guard l > 1e-9 else { return }
+        let p = w.pos / l
+        var q = w.fwd - p * simd_dot(w.fwd, p)
+        if simd_length(q) < 1e-6 { let alt = abs(p.z) < 0.9 ? SIMD4<Double>(0, 0, 1, 0) : SIMD4<Double>(1, 0, 0, 0); q = alt - p * simd_dot(alt, p) }
+        raceP = p; raceQ = simd_normalize(q)
+    }
+    /// 進んだ割合（0〜1）：芯の光・表面の光
+    var raceCoreK: Double { max(0, min(1, raceT * Self.raceSpeed / 2)) }
+    var raceSurfK: Double { max(0, min(1, raceT * Self.raceSpeed / Double.pi)) }
+    func tickRace(_ dt: Double) {
+        guard raceOn else { return }
+        raceT += min(0.05, dt)
+        if raceT > Double.pi / Self.raceSpeed + Self.raceHold { raceStart() }
+        version &+= 1
     }
     func toggleFill() { fillOn.toggle(); fillA = 1; if fillOn { expandOn = false }; version &+= 1 }
     /// 名前・前後・左右・Z-W（度）。左下の地図と同じ向き：Y 消失は w が上、X 消失は w が右、Z 消失は w が手前。反転は w の頭とケツを入れかえる
