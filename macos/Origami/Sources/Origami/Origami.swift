@@ -218,6 +218,8 @@ final class OrigamiState: ObservableObject {
     @Published var bilWallTrail = true                              // 壁打ちの道の線（はじめは出す）
     @Published var bilWallDots = false                              // 壁打ち：点は打ち合う 2 つの壁のだけ（横の壁・玉どうしの点は出さない。玉と道の線はそのまま。点はたくさん残す）
     @Published var bilTrail = false                                 // 道の線（壁打ちの時はいつも）
+    @Published var bilCourse = -1                                   // びっくりコース（−1 はなし）：3 次元に写すと「そんな動きする？！」になる打ち方（2026-12-08）
+    @Published var bilDiffuse = false                               // 乱反射：壁に当たるたびに、中へ向かう でたらめな向きへ はね返る（速さはそのまま。点が大きく飛ぶ）
     var ballPlayLast = 0
     var waterT = 0.0, waterTT = 0.0                                  // 1 回りの中の時刻・通しの時刻
     var waterH = -1.0 { willSet { uiChanged() } }                   // 水位（−1 空 〜 ＋1 いっぱい）

@@ -782,6 +782,17 @@ struct IntegralTab: View {
                                 .help("今の玉を残したまま、乱数の玉を 1 つ足します（8 個まで）。同じ向かい合う胞のあいだを行き来して、玉どうしもぶつかります")
                                 .help("入射角（4〜40°）と、壁の中のかたむく向き（残りの軸ぜんぶ）と、出発の所を乱数で決めて打ちます。向きの比がそろわないので、向かいの胞の届く所（ふちから玉の半径より内側）ぜんぶに、だんだん点が付いていきます。同じ数で打ち直すのは「🔁 同じ乱数」")
                         }
+                        FlowLayout(spacing: 6) {                                       // びっくりコース：3 次元に写すと ふしぎな動きに見える打ち方
+                            Text("びっくりコース").font(.system(size: 11))
+                            ForEach(OrigamiState.bilCourseNames.indices, id: \.self) { k in
+                                Btn(OrigamiState.bilCourseNames[k], on: st.bilCourse == k) { st.bilCourseStart(k) }
+                            }
+                        }
+                        if st.bilCourse >= 0 && st.bilCourse < OrigamiState.bilCourseNotes.count {
+                            axText(OrigamiState.bilCourseNotes[st.bilCourse]).font(.caption2).foregroundStyle(UIC.sub)
+                        }
+                        Toggle("乱反射（壁で でたらめな向きへ はね返る）", isOn: $st.bilDiffuse).font(.system(size: 11))
+                            .help("壁に当たるたびに、中へ向かう でたらめな向きへ はね返ります（速さはそのまま）。はね返る点が大きく飛ぶので、3 次元に写した道の ふしぎさが目立ちます。切ると、ふつうの鏡の反射（入射角 ＝ 反射角）")
                         HStack(spacing: 6) {                                            // ボタンが多いので 2 段に
                             Btn("点を消す", on: false) { st.bilClearMarks() }
                             Btn("道の線", on: st.bilWallTrail) { st.bilWallTrail.toggle() }

@@ -13,6 +13,7 @@ final class BallSim {
     var r = 0.18, H = OrigamiState.half, rest = 0.35
     // はね返り（ビリヤード、2026-12-06）：はね返りは 1（へらない）・空気の抵抗なし。壁（胞）に当たった点を hits に残す
     var billiard = false
+    var diffuse = false                                               // 乱反射（壁打ち）：壁で でたらめな向きへ
     var hits: [BallHit] = [], roll: [Double] = [], time = 0.0
     var pole: [SIMD4<Double>] = []                                    // 球層レインボーの極：進む向きへ なめらかに回る（はね返ると柄が変わる）
     static let hitMax = 1500
@@ -79,6 +80,14 @@ final class BallSim {
                                 if hits.count > hitCap { hits.removeFirst(hits.count - hitCap) }
                             }
                             v[i][a] = -v[i][a] * rs
+                            if billiard && diffuse {
+                                // 乱反射：中へ向かう向き n に、でたらめな単位ベクトルを足した向き（ななめすれすれには なりにくい）。速さはそのまま
+                                var n = SIMD4<Double>(0, 0, 0, 0); n[a] = -sg
+                                var u = SIMD4<Double>(0, 0, 0, 0)
+                                repeat { for b in 0..<dim { u[b] = Double.random(in: -1...1) } } while simd_length(u) > 1 || simd_length(u) < 0.05
+                                let d = simd_normalize(n + simd_normalize(u) * 0.95)
+                                v[i] = d * simd_length(v[i])
+                            }
                         }
                     }
                 }
@@ -189,6 +198,7 @@ extension OrigamiState {
         if ballPlay != ballPlayLast { ballPlayLast = ballPlay; ballsClear() }
         if ballPlay == 1 {                                                  // はね返り（ビリヤード）
             balls4.billiard = true; balls3.billiard = true
+            balls4.diffuse = bilWall && bilDiffuse; balls3.diffuse = balls4.diffuse
             if bilGrav && !bilWall { ballsGravity(dt) } else { balls4.gvec = .zero; balls3.gvec = .zero }
             let r = bilR * Self.half
             balls4.r = r; balls3.r = r
@@ -231,7 +241,7 @@ extension OrigamiState {
     /// 壁打ち：箱を空にして、玉を 1 つ。壁の軸の真ん中・かたむける向きの端の近くから、入射角 θ で打つ（1 往復で壁と壁の距離 × tanθ ずつずれる）。
     ///   左の 3 次元の箱では、w の壁は z の壁に（いちばん上の次元どうし）
     func bilWallStart() {
-        ballsClear()
+        ballsClear(); bilCourse = -1
         let r = bilR * Self.half, th = bilAngle * Double.pi / 180
         for sim in [balls4, balls3] {
             sim.r = r
@@ -305,6 +315,42 @@ extension OrigamiState {
         let dir = (0..<4).filter { $0 != ax }.map { nm[$0] + String(format: " %+.3f", u[$0]) }.joined(separator: "・")
         let st0 = (0..<4).map { nm[$0] + String(format: " %+.2f", qfUsed[$0]) }.joined(separator: "・")
         bilRandInfo += String(format: "\n玉 %d：入射角 %.1f°・向き ", balls4.p.count, deg) + dir + "・出発 " + st0
+        ballsRev &+= 1
+    }
+    /// びっくりコース（2026-12-08、ユーザー「壁打ちでも 3 次元に写したら、そんな動きする？！ という軌跡になる反射コース」）。
+    ///   どれも z ＝ 0 の上で打つので、左の立方体の窓には (x, y, w) を (x, y, z) にした同じ動き（本当の形）を出す
+    static let bilCourseNames = ["📏 1 本の線", "📄 1 枚の板", "👻 すりぬける", "🪆 重なってはね返る"]
+    static let bilCourseNotes = [
+        "玉は x と w の 2 つの向きに大きくジグザグ（左の立方体では w を y にして見せています）。でも右では、1 本のまっすぐな線の上を行ったり来たり。向きが変わる所も、壁ではない線の途中。速さも勝手に変わって見えます。x‐w の面に w を見る目がのっているので、面がつぶれて線になります（Y‐W・Z‐W の回転は 0 にしました）",
+        "玉は x・y・w の 3 つの向きに飛び回ります（左の立方体は、ふつうの 3D の壁打ち）。でも右では、ぜんぶ 1 枚の平らな板（z ＝ 0）の上。はね返る点も板の上にだけ付きます（Z‐W の回転は 0 にしました）",
+        "2 つの玉が x の向きに向かい合って進み、右では重なって すりぬけます。ぶつからないのは、片方は +W の近く、もう片方は −W の近くで、4 次元でははなれているから（左では z の上と下）。外の玉は大きい箱、中の玉は小さい箱で はね返るように見えますが、いつも同じ時に壁に着きます",
+        "同じ所の +W 側と −W 側から、w の向きに打ち合います。右では 2 つの玉が同じ線の上を寄ってきて、大きい玉の中に小さい玉が入ったように重なった所で はね返ります（金の点が、ぶつかった所）。左では z の向きの、ふつうの正面衝突",
+    ]
+    func bilCourseStart(_ k: Int) {
+        ballsClear()
+        bilWall = true; bilWallDots = false; bilRandDir = nil; bilRandInfo = ""; bilDiffuse = false; bilCourse = k
+        let r = bilR * Self.half, lim = Self.half - r, sp = bilSpeed
+        var list: [(q: SIMD4<Double>, d: SIMD4<Double>, h: Double)] = []      // 出発の所（壁までの割合）・向き・色
+        switch k {
+        case 0:                                                             // x‐w の面の上で、37° の大きなジグザグ（y ＝ z ＝ 0）
+            ay = 0; zw = 0; updateMats()
+            let th = 37.0 * Double.pi / 180
+            list = [(SIMD4(-0.6, 0, 0, 0.3), SIMD4(sin(th), 0, 0, cos(th)), 0.12)]
+        case 1:                                                             // x・y・w の 3 つの向き（z ＝ 0）。比がそろわない向き
+            zw = 0; updateMats()
+            list = [(SIMD4(-0.3, 0.5, 0, -0.2), simd_normalize(SIMD4(0.55, 0.42, 0, 0.72)), 0.12)]
+        case 2:                                                             // +W の近くと −W の近くで、x の向きに向かい合う
+            list = [(SIMD4(-0.9, 0.35, 0, 0.98), SIMD4(1, 0, 0, 0), 0.12), (SIMD4(0.9, 0.35, 0, -0.98), SIMD4(-1, 0, 0, 0), 0.62)]
+        default:                                                            // 同じ x・y で、w の向きに正面から
+            list = [(SIMD4(0.5, 0.35, 0, 0.9), SIMD4(0, 0, 0, -1), 0.12), (SIMD4(0.5, 0.35, 0, -0.9), SIMD4(0, 0, 0, 1), 0.62)]
+        }
+        balls4.r = r; balls3.r = r
+        for c in list {
+            balls4.put(c.q * lim, c.d * sp, hue: c.h)
+            // 左の窓：w を z に。ただし「1 本の線」は Y‐W を 0 にして左の立方体を真横から見るので、x‐z の面が線につぶれないように w を y に
+            if k == 0 { balls3.put(SIMD4(c.q.x, c.q.w, 0, 0) * lim, SIMD4(c.d.x, c.d.w, 0, 0) * sp, hue: c.h) }
+            else { balls3.put(SIMD4(c.q.x, c.q.y, c.q.w, 0) * lim, SIMD4(c.d.x, c.d.y, c.d.w, 0) * sp, hue: c.h) }
+        }
         ballsRev &+= 1
     }
     func ballsCorners() { ballsAuto = false; balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
