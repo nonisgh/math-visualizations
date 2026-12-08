@@ -814,7 +814,18 @@ struct IntegralTab: View {
                         .help("レインボー：4D の玉は、七色の帯を進む 4 次元の向き（極）のまわりに巻いた球殻の玉。見えている面は 4D の玉の赤道の球殻（w ＝ 0）。極が x・y・z なら しましま、w に傾くほど帯が広がり、極が w なら一色の玉。はね返って向きが変わるたびに柄が変わる。3D の窓は くらべるために ふつうのレインボー")
                     Picker("点の色", selection: $st.bilMarkCol) { Text("胞の色").tag(1); Text("軸の色").tag(0); Text("玉の色").tag(2) }.pickerStyle(.segmented)
                         .help("胞の色：当たった壁（胞）の色。+W と −W のように向かい合う壁も別の色なので、正面から見ても奥の壁か手前の壁か分かる。軸の色：x 赤・y 緑・z 青・w 紫（± は同じ色）。玉の色：その玉の色（カラーボールの時に）")
-                    LiveRead(live: st.live) { NumRow("玉の大きさ（半径）", $st.bilR, 0.1...0.8, "%.2f", scale: 1) }
+                    LiveRead(live: st.live) {                                       // 玉の大きさ：0.02（角のすぐ近くまで当たれる）〜 1（内接球：ぴったりで動けない）。小さい所を細かく動かせるよう、つまみは 2 乗の目盛り
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack { Text("玉の大きさ（半径）").font(.system(size: 11)); Spacer(); NumField($st.bilR, 0.02...1, "%.2f") }
+                            Slider(value: Binding(get: { ((st.bilR - 0.02) / 0.98).squareRoot() }, set: { st.bilR = 0.02 + 0.98 * $0 * $0 }), in: 0...1).focusable(false)
+                        }
+                    }
+                    .help("箱の半分の幅を 1 とした半径。小さいほど、壁（胞）のふちや角の近くまで当たれます（当たれる所は、胞をふちから半径ずつけずったまん中の立方体）。1 は内接球：8 つの胞のまん中にぴったり触れて、もう動けません")
+                    HStack(spacing: 6) {
+                        ForEach([(0.02, "0.02 角ぎりぎり"), (0.1, "0.1"), (0.35, "0.35"), (1.0, "1 内接球")], id: \.0) { r, nm in
+                            Btn(nm, on: abs(st.bilR - r) < 0.005) { st.bilR = r }
+                        }
+                    }
                     LiveRead(live: st.live) { NumRow("打ち出す速さ", $st.bilSpeed, 0.5...6, "%.1f", scale: 1) }
                     Toggle("重力（ポンポンはずむ）", isOn: $st.bilGrav).font(.system(size: 11))
                         .help("切ると無重力のビリヤード（まっすぐ進む）。入れると +W→−W に落ちながら はずむ（向きは「詰める」の重力の向き、強さもそちら）")
