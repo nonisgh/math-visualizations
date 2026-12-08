@@ -791,6 +791,11 @@ struct IntegralTab: View {
                         if st.bilCourse >= 0 && st.bilCourse < OrigamiState.bilCourseNotes.count {
                             axText(OrigamiState.bilCourseNotes[st.bilCourse]).font(.caption2).foregroundStyle(UIC.sub)
                         }
+                        if st.bilCourse == 6 {
+                            LiveRead(live: st.live) {
+                                Text(String(format: "チート：4 次元 的 %d / %d%@　／　3 次元 %d / %d%@", st.balls4.cheatHit, st.balls4.cheatN, st.balls4.cheatDone ? "（埋めた）" : "", st.balls3.cheatHit, st.balls3.cheatN, st.balls3.cheatDone ? "（埋めた）" : "")).font(.system(size: 11))
+                            }
+                        }
                         Toggle("乱反射（壁で でたらめな向きへ はね返る）", isOn: $st.bilDiffuse).font(.system(size: 11))
                             .help("壁に当たるたびに、中へ向かう でたらめな向きへ はね返ります（速さはそのまま）。はね返る点が大きく飛ぶので、3 次元に写した道の ふしぎさが目立ちます。切ると、ふつうの鏡の反射（入射角 ＝ 反射角）")
                         HStack(spacing: 6) {                                            // ボタンが多いので 2 段に

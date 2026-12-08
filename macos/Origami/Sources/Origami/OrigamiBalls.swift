@@ -30,7 +30,71 @@ final class BallSim {
         return (best, gvec[best] < 0 ? 1 : -1)
     }
     init(dim: Int) { self.dim = dim }
-    func clear() { p = []; v = []; hue = []; rad = []; hits = []; roll = []; pole = []; bumps = []; bumpCount = 0 }
+    func clear() { p = []; v = []; hue = []; rad = []; hits = []; roll = []; pole = []; bumps = []; bumpCount = 0; cheatRoute = []; cheatK = 0; cheatN = 0; cheatHit = 0; cheatDone = false }
+    // チート反射（2026-12-08、ユーザー「角から順番に埋まっていくチート反射モード」）：本当のはね返りではなく、決めた順の的へ まっすぐ飛んでいく。
+    //   的は壁の上の格子の点（箱の真ん中からの割合、どれかの軸が ±1）。角（全部の軸が ±1）→ へり → 面 → 胞の真ん中、と外から順に。
+    //   同じ壁の上の的が続くと壁にそって すべってしまうので、なるべく壁を共有しない的を（いちばん近いものを）選び、どうしても無い時は中で向きを変える（ずる）
+    var cheatRoute: [(f: SIMD4<Double>, hit: Bool)] = [], cheatK = 0, cheatN = 0, cheatHit = 0, cheatDone = false
+    var cheatSpeed = 2.2
+    func cheatBuild(levels n: Int) {
+        let L = (0..<n).map { -1 + 2 * Double($0) / Double(n - 1) }
+        var pts: [SIMD4<Double>] = []
+        func rec(_ a: Int, _ q: SIMD4<Double>) {
+            if a == dim { if (0..<dim).contains(where: { abs(q[$0]) > 0.999 }) { pts.append(q) }; return }
+            for x in L { var q2 = q; q2[a] = x; rec(a + 1, q2) }
+        }
+        rec(0, SIMD4(0, 0, 0, 0))
+        // 並べる順：|座標| を大きい順に並べた列を、大きいほうから（(1,1,1,1) 角 → (1,1,1,½) へり → … → (1,0,0,0) 胞の真ん中）
+        func key(_ q: SIMD4<Double>) -> [Double] { (0..<dim).map { (abs(q[$0]) * 1000).rounded() / 1000 }.sorted(by: >) }
+        var groups: [[Double]: [SIMD4<Double>]] = [:]
+        for q in pts { groups[key(q), default: []].append(q) }
+        let keys = groups.keys.sorted { a, b in for (x, y) in zip(a, b) where x != y { return x > y }; return false }
+        func walls(_ q: SIMD4<Double>) -> Set<Int> { Set((0..<dim).compactMap { abs(q[$0]) > 0.999 ? $0 * 2 + (q[$0] > 0 ? 1 : 0) : nil }) }
+        var route: [(f: SIMD4<Double>, hit: Bool)] = [], cur: SIMD4<Double>? = nil
+        for k in keys {
+            var rest = groups[k] ?? []
+            while !rest.isEmpty {
+                var best = -1, bd = Double.infinity, via = false               // いちばん近い的へ（となりの壁へ短く跳んで、順に埋まっていくように）
+                if let c = cur {
+                    let cw = walls(c)
+                    for (j, q) in rest.enumerated() where cw.isDisjoint(with: walls(q)) { let d = simd_length(q - c); if d < bd { bd = d; best = j } }
+                    if best < 0 { via = true; for (j, q) in rest.enumerated() { let d = simd_length(q - c); if d < bd { bd = d; best = j } } }
+                } else { best = 0 }
+                let q = rest.remove(at: best)
+                if via, let c = cur { route.append(((c + q) * 0.25, false)) }      // 中で向きを変える（ずる）
+                route.append((q, true)); cur = q
+            }
+        }
+        route.append((SIMD4(0, 0, 0, 0), false))                                // 埋め終わったら真ん中で休む
+        cheatRoute = route; cheatK = 0; cheatN = pts.count; cheatHit = 0; cheatDone = false
+    }
+    /// チート反射の 1 小ステップ（0 番の玉だけ）。動かしたら true
+    func cheatStep(_ i: Int, _ dt: Double) -> Bool {
+        guard i == 0, !cheatRoute.isEmpty, i < rad.count else { return false }
+        let lim = H - rad[i], sp = max(0.1, cheatSpeed)
+        var left = sp * dt
+        while left > 0 && cheatK < cheatRoute.count {
+            let st = cheatRoute[cheatK], tg = st.f * lim, d = tg - p[i], l = simd_length(d)
+            if l > left { p[i] += d / l * left; v[i] = d / l * sp; left = 0; break }
+            p[i] = tg; left -= l
+            if st.hit {
+                for a in 0..<dim where abs(st.f[a]) > 0.999 {
+                    let sg: Double = st.f[a] > 0 ? 1 : -1
+                    var c = p[i]; c[a] = sg * H
+                    hits.append(BallHit(p: c, ax: a, sg: sg, ball: i, t: time, cen: p[i]))
+                }
+                if hits.count > hitCap { hits.removeFirst(hits.count - hitCap) }
+                cheatHit += 1
+            }
+            cheatK += 1
+        }
+        if cheatK >= cheatRoute.count { cheatRoute = []; cheatDone = true; v[i] = .zero }
+        roll[i] += simd_length(v[i]) * dt / max(rad[i], 1e-6)
+        if simd_length(v[i]) > 1e-6 {
+            var tg = simd_normalize(v[i]); if simd_dot(tg, pole[i]) < 0 { tg = -tg }
+            pole[i] = simd_normalize(pole[i] + (tg - pole[i]) * min(1, 5 * dt) + SIMD4(0, 0, 0, 1e-9)) }
+        return true
+    }
     /// 口（+ の端）で、玉が入るすきまを探す（何か所か試して、ほかの玉と重ならない所。無ければ nil）
     func findSpawn(_ seed: Int) -> SIMD4<Double>? {
         for t in 0..<40 {
@@ -60,6 +124,7 @@ final class BallSim {
         for _ in 0..<nSub {
             time += dt
             for i in p.indices {
+                if billiard && cheatStep(i, dt) { continue }                   // チート反射の玉
                 v[i] += gvec * dt
                 if !billiard { v[i] *= exp(-0.25 * dt) }
                 p[i] += v[i] * dt
@@ -203,7 +268,8 @@ extension OrigamiState {
             let r = bilR * Self.half
             balls4.r = r; balls3.r = r
             for sim in [balls4, balls3] { for i in sim.rad.indices { sim.rad[i] = r } }   // つまみで大きさを変えたら、入っている玉も
-            let cap = bilWall && bilWallDots ? 6000 : BallSim.hitMax          // 録画（記録）は点が増えるたびに配列ごと残すので、多すぎないように
+            for sim in [balls4, balls3] { sim.cheatSpeed = bilSpeed }
+            let cap = bilWall && (bilWallDots || bilCourse == 6) ? 6000 : BallSim.hitMax          // 録画（記録）は点が増えるたびに配列ごと残すので、多すぎないように
             for sim in [balls4, balls3] { sim.hitCap = cap; if sim.hits.count > cap { sim.hits.removeFirst(sim.hits.count - cap) } }
             balls4.step(dt); balls3.step(dt)
             ballsRev &+= 1
@@ -319,7 +385,7 @@ extension OrigamiState {
     }
     /// びっくりコース（2026-12-08、ユーザー「壁打ちでも 3 次元に写したら、そんな動きする？！ という軌跡になる反射コース」）。
     ///   どれも z ＝ 0 の上で打つので、左の立方体の窓には (x, y, w) を (x, y, z) にした同じ動き（本当の形）を出す
-    static let bilCourseNames = ["📏 1 本の線", "📄 1 枚の板", "👻 すりぬける", "🪆 重なってはね返る", "📐 角から角へ", "📐 角から打つ"]
+    static let bilCourseNames = ["📏 1 本の線", "📄 1 枚の板", "👻 すりぬける", "🪆 重なってはね返る", "📐 角から角へ", "📐 角から打つ", "🃏 チート：角から埋める"]
     static let bilCourseNotes = [
         "玉は x と w の 2 つの向きに大きくジグザグ（左の立方体では w を y にして見せています）。でも右では、1 本のまっすぐな線の上を行ったり来たり。向きが変わる所も、壁ではない線の途中。速さも勝手に変わって見えます。x‐w の面に w を見る目がのっているので、面がつぶれて線になります（Y‐W・Z‐W の回転は 0 にしました）",
         "玉は x・y・w の 3 つの向きに飛び回ります（左の立方体は、ふつうの 3D の壁打ち）。でも右では、ぜんぶ 1 枚の平らな板（z ＝ 0）の上。はね返る点も板の上にだけ付きます（Z‐W の回転は 0 にしました）",
@@ -327,6 +393,7 @@ extension OrigamiState {
         "同じ所の +W 側と −W 側から、w の向きに打ち合います。右では 2 つの玉が同じ線の上を寄ってきて、大きい玉の中に小さい玉が入ったように重なった所で はね返ります（金の点が、ぶつかった所）。左では z の向きの、ふつうの正面衝突",
         "超立方体の角（−X・−Y・−Z・−W のすみ）から、向かいの角（＋X・＋Y・＋Z・＋W）へ、対角線の向きに打ちます。角では 4 つの壁にいっぺんに当たるので、4 つの点が同時に付き、来た道をそのまま戻って、角と角を行ったり来たり。右では、中の立方体の角と外の立方体の反対の角を結ぶ線。対角線の長さは辺の √4 ＝ 2 倍（左の立方体は √3 ≈ 1.73 倍なので、左の玉のほうが少し早く戻ります）",
         "同じ角から、そろわない向きに打ちます。一度角を出ると、もう角の近くには なかなか戻ってきません（角に来るには、x・y・z・w の全部で同時に はしっこにいないといけないから）。点がどこに付いていくか、角のまわりが空いたままなのを見てください",
+        "ずるの はね返り：玉は本当の反射ではなく、決めた順の的へ まっすぐ飛びます。的は壁の上の格子（1 本の向きに 5 つ）。まず超立方体の 16 の角（4 つの壁に同時に当たる）、次にへり、面、最後に胞の真ん中と、角から順に埋めていきます。同じ壁の上の的が続く時だけ、中で向きを変えます（そこが ずる）。埋め終わると真ん中で休みます。速さを上げると早く埋まります",
     ]
     func bilCourseStart(_ k: Int) {
         ballsClear()
@@ -347,6 +414,7 @@ extension OrigamiState {
             list = [(SIMD4(0.5, 0.35, 0, 0.9), SIMD4(0, 0, 0, -1), 0.12), (SIMD4(0.5, 0.35, 0, -0.9), SIMD4(0, 0, 0, 1), 0.62)]
         case 4:                                                             // 角から向かいの角へ（対角線）
             list = [(SIMD4(-1, -1, -1, -1), SIMD4(0.5, 0.5, 0.5, 0.5), 0.12)]
+        case 6: break                                                       // チート反射（下で的の道を作る）
         default:                                                            // 角から、そろわない向きに
             list = [(SIMD4(-1, -1, -1, -1), simd_normalize(SIMD4(0.83, 0.61, 0.47, 0.71)), 0.12)]
         }
@@ -360,6 +428,7 @@ extension OrigamiState {
             if simd_length(d3) > 1e-9 { d3 = simd_normalize(d3) }
             balls3.put(q3 * lim, d3 * sp, hue: c.h)
         }
+        if k == 6 { for sim in [balls4, balls3] { sim.put(SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0), hue: 0.12); sim.cheatSpeed = sp; sim.cheatBuild(levels: 5) } }
         ballsRev &+= 1
     }
     func ballsCorners() { ballsAuto = false; balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
