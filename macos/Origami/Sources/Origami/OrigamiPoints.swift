@@ -211,7 +211,7 @@ struct VertexGrid: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("押すとその頂点に点を置きます（並びは x y z w）。頂点の点は折りたたみ中も、その頂点を追いかけます").font(.caption2).foregroundStyle(UIC.sub)
+            axText("押すとその頂点に点を置きます（並びは x y z w）。頂点の点は折りたたみ中も、その頂点を追いかけます").font(.caption2).foregroundStyle(UIC.sub)
             VStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { row in
                     HStack(spacing: 4) { ForEach(0..<4, id: \.self) { col in vbtn(row * 4 + col) } }

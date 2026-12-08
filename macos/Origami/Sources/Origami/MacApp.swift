@@ -236,6 +236,29 @@ final class OrigamiAppDelegate: NSObject, NSApplicationDelegate {
         guard let img = r.cgImage, let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir).appendingPathComponent(name + ".png") as CFURL, "public.png" as CFString, 1, nil) else { print("書けなかった", name); return }
         CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d); print(name, img.width, "×", img.height)
     }
+    if ProcessInfo.processInfo.environment["UIREAL"] != nil {             // 本物の部品（えらぶボタンなど）のまま、パネルを絵に（文字の折り返しの確かめ）
+        func real(_ name: String, _ prep: (OrigamiState) -> Void) {
+            let s = OrigamiState(); prep(s)
+            let W = OrigamiView.panelW, H: CGFloat = 2600
+            let hv = NSHostingView(rootView: OrigamiPanel(st: s, noScroll: true).frame(width: W, height: H).environment(\.colorScheme, .dark))
+            let win = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: W, height: H), styleMask: [.borderless], backing: .buffered, defer: false)
+            win.appearance = NSAppearance(named: .darkAqua); win.contentView = hv; win.orderFrontRegardless()
+            for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)); hv.layoutSubtreeIfNeeded() }
+            if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {
+                hv.cacheDisplay(in: hv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("本物_" + name + ".png"))
+                print("本物_" + name)
+            }
+            win.orderOut(nil); win.contentView = nil
+        }
+        for (k, t) in OrigamiPanel.tabs.enumerated() { real("\(k + 1)_\(t.0)") { $0.panelTab = k } }
+        real("5_積分_超球") { $0.panelTab = 4; $0.intShape = 4 }
+        real("5_積分_水") { $0.panelTab = 4; $0.intMethod = 1 }
+        real("5_積分_玉") { $0.panelTab = 4; $0.intMethod = 2 }
+        real("5_積分_ビリヤード") { $0.panelTab = 4; $0.intMethod = 2; $0.ballPlay = 1 }
+        real("5_積分_壁打ち") { $0.panelTab = 4; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = true; $0.bilRandDir = SIMD4(0.6, 0.8, 0, 0) }
+        return
+    }
     for (k, t) in OrigamiPanel.tabs.enumerated() {
         st.panelTab = k
         let t0 = CACurrentMediaTime()

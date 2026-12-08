@@ -364,8 +364,8 @@ struct OrigamiView: View {
             if st.panPad { PanPad(st: st, i: i).frame(maxHeight: .infinity, alignment: .center).padding(.leading, 12) }
             // 見出しの札（ウェブ版と同じ形）
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(UIC.text)
-                Text(sub).font(.system(size: 10)).foregroundStyle(UIC.sub)
+                axText(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(UIC.text)
+                axText(sub).font(.system(size: 10)).foregroundStyle(UIC.sub)
             }
             .padding(.horizontal, 11).padding(.vertical, 6)
             .background(UIC.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
@@ -482,7 +482,7 @@ struct OrigamiRotBar: View {
                     Text("見え方のおすすめ").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
                     pill("3D展開", false, "10 面とも 0°（w も v も目の方へつぶれる）＋ななめ・遠近：±W の胞が真ん中の手前と奥に重なった、真ん中が太い「3 次元の十字架」") { st.view5(0) }
                     pill("4D展開", false, "5 次元だけの X-W 45°・Y-W 35.3°・Z-W 30° ＋ななめ・平行投影：w が 3D に出てきて、8 方向の腕が全部見える「4 次元の十字架」") { st.view5(1) }
-                    Text("5 次元だけの面（X-W・Y-W・Z-W・W-V）").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                    axText("5 次元だけの面（X-W・Y-W・Z-W・W-V）").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
                     pill("4 面とも回す", st.spin5, "5 次元だけの 4 面を回し続ける（左の超立方体は動かない）") { st.spin5.toggle(); st.tw5 = nil }
                     pill("4 面とも 0 へ", false, "5 次元だけの 4 面を 0° へもどす") { st.zero5() }
                     Net5Picker(st: st)
@@ -680,7 +680,7 @@ struct OrigamiRotBar: View {
         Button(action: act) { pillLabel(t, on) }.buttonStyle(.plain).help(help)
     }
     func pillLabel(_ t: String, _ on: Bool) -> some View {
-        Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? UIC.cyan : UIC.text)
+        axText(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? UIC.cyan : UIC.text)
             .lineLimit(1).fixedSize()
             .padding(.horizontal, 9).padding(.vertical, 4)
             .background(on ? UIC.cyan.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
@@ -692,8 +692,8 @@ struct OrigamiRotBar: View {
 struct InSphereModeRow: View {
     @ObservedObject var st: OrigamiState
     var body: some View {
-        HStack(spacing: 6) {
-            Text("模様").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+        FlowLayout(spacing: 6) {                                             // 入りきらない時は次の行へ
+            Text("模様").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text).padding(.top, 5)
             Btn("緯度（球殻）", on: st.inSphereLat) { st.inSphereLat.toggle() }.help("w ＝ 一定で切った球殻を積んだ形（超球面アプリと同じ）。立方体の窓では緯度の輪。枚数は下の「層」で")
             Btn("経度", on: st.inSphereLon) { st.inSphereLon.toggle() }.help("経度が一定の面（大円の球の半分）を 8 枚。超球面アプリの経度の面と同じ考え")
             Btn("円錐", on: st.inSphereCone) { st.inSphereCone.toggle() }.help("y の軸からの角度 θ が一定の面を 5 枚（30°〜150°）。真ん中から見ると円錐、超球面の上では両はしの閉じたまゆ玉の形（90° だけ平らな大きな球）")
@@ -750,12 +750,15 @@ struct OrigamiPanel: View {
                 Button { st.panelOpen = false } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(UIC.sub).help("パネルを閉じて図形を広く（スペース）")
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 ForEach(Self.tabs.indices, id: \.self) { k in
                     Button { TabTimer.open(st, k) } label: {
-                        Label(Self.tabs[k].0, systemImage: Self.tabs[k].1).font(.system(size: 11, weight: .semibold))
+                        HStack(spacing: 3) {                                    // 名前が折り返さないように（アイコンと文字の間をつめる）
+                            Image(systemName: Self.tabs[k].1).font(.system(size: 10, weight: .semibold))
+                            Text(Self.tabs[k].0).lineLimit(1).fixedSize()
+                        }.font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(st.panelTab == k ? UIC.cyan : UIC.sub)
-                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .padding(.horizontal, 5).padding(.vertical, 4)
                             .background(st.panelTab == k ? UIC.cyan.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }.buttonStyle(.plain)
                 }
@@ -936,7 +939,7 @@ struct OrigamiPanel: View {
             Sec("5 次元 β：5 次元だけの面", "hexagon") {
                 LiveRead(live: st.live) {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("上の X-W・Y-W・Z-W は、5 次元超立方体では X-V・Y-V・Z-V（v＝折りたたみでできた次元）。ここの 4 面は 5 次元超立方体だけが回る（左の超立方体は動かない）。▶ は 4 面いっしょに回す")
+                        axText("上の X-W・Y-W・Z-W は、5 次元超立方体では X-V・Y-V・Z-V（v＝折りたたみでできた次元）。ここの 4 面は 5 次元超立方体だけが回る（左の超立方体は動かない）。▶ は 4 面いっしょに回す")
                             .font(.caption2).foregroundStyle(UIC.sub).fixedSize(horizontal: false, vertical: true)
                         AngleRow("X-W（5 次元）", $st.xw5, spin: $st.spin5)
                         AngleRow("Y-W（5 次元）", $st.yw5, spin: $st.spin5)
@@ -952,14 +955,14 @@ struct OrigamiPanel: View {
             }
         }
         Sec("立方体", "cube") {
-            Picker("立方体の 3D 回転", selection: $st.left3DAll) { Text("X-Y だけ").tag(false); Text("全部").tag(true) }
-            Text(st.left3DAll ? "全部：立方体も X-Y・X-Z・Y-Z で超立方体と同じように転がる" : "X-Y だけ：立方体は自分の平面（X-Y）の回転だけついてくる（低い次元から見た視界）")
+            Picker("立方体の 3D 回転", selection: $st.left3DAll) { axText("X-Y だけ").tag(false); Text("全部").tag(true) }
+            axText(st.left3DAll ? "全部：立方体も X-Y・X-Z・Y-Z で超立方体と同じように転がる" : "X-Y だけ：立方体は自分の平面（X-Y）の回転だけついてくる（低い次元から見た視界）")
                 .font(.caption2).foregroundStyle(UIC.sub)
         }
         Sec("回転アニメ（入力した角度まで再生）", "play.circle") {
             HStack(spacing: 6) {
                 ForEach([("X-W", $st.animXW), ("Y-W", $st.animYW), ("Z-W", $st.animZW)], id: \.0) { name, b in
-                    VStack(alignment: .leading, spacing: 1) { Text(name).font(.caption2).foregroundStyle(UIC.sub); TextField("現状", text: b).textFieldStyle(.roundedBorder).frame(width: 64) }
+                    VStack(alignment: .leading, spacing: 1) { axText(name).font(.caption2).foregroundStyle(UIC.sub); TextField("現状", text: b).textFieldStyle(.roundedBorder).frame(width: 64) }
                 }
                 Spacer()
                 Btn("▶ 再生") { st.playRotAnim() }.help("今の回転から、入力した角度まで滑らかに移る（空欄は今のまま）")
@@ -1054,7 +1057,7 @@ struct OrigamiPanel: View {
         Sec("サイコロ（超立方体サイコロ）", "dice") { DiceSection(st: st) }
         Sec("内接球（超球面）", "circle.circle") {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6) {                                     // 入りきらない時は次の行へ
                     Btn("内接球を出す", on: st.inSphere) { st.inSphere.toggle() }.help("超立方体にぴったり内接する超球面（8 個の胞の真ん中に接する）。回転バーの「内接球」と同じ")
                     Btn("接点", on: st.inSphereTouch) { st.inSphereTouch.toggle() }.help("超球が胞（立方体の窓は面）に接する点を、光の輪で。超球が触れるのは胞の真ん中の 1 点だけ。色は胞が垂直に立つ軸：x 赤・y 緑・z 青・w 紫（点のタブの「胞の中心 8 個」と同じ。その点を置くと輪の真ん中におさまる）")
                     Btn("めりこみ", on: st.inSphereDent) { st.inSphereDent.toggle() }.help("写した絵では、超球が奥の胞（立方体）にめりこんで見える（4 次元では真ん中の 1 点で触れているだけ）。そのめりこんで見える所を少し暗く")
@@ -1092,8 +1095,8 @@ struct OrigamiPanel: View {
         Sec("軸の操作", "move.3d") { Later() }
         Sec("説明（立方体と超立方体の対応）", "info.circle") {
             Text("同じ角度を立方体と超立方体に同時にかけています。立方体はただ回るだけ。超立方体は内側の胞と外側の胞が入れかわり、裏返るように見えます。操作は同じで、1 次元ちがうだけです。")
-            Text("立方体の窓のドラッグ＝X-W・Y-W（立方体は X-Z・Y-Z）。超立方体の窓のドラッグ＝つかんだ形を画面の縦横の軸のまわりに回す（回した向きは X-Y・X-Z・Y-Z の数字に出ます）。⇧＋横ドラッグ＝Z-W。")
-            Text("Z-W は立方体が追いつけない回転です。立方体の回転面は 3 枚（XY・XZ・YZ）、超立方体は 6 枚（XY・XZ・YZ・XW・YW・ZW）。Z-W は超立方体にしか無いので、立方体は止まったまま。これが次元の差です。")
+            axText("立方体の窓のドラッグ＝X-W・Y-W（立方体は X-Z・Y-Z）。超立方体の窓のドラッグ＝つかんだ形を画面の縦横の軸のまわりに回す（回した向きは X-Y・X-Z・Y-Z の数字に出ます）。⇧＋横ドラッグ＝Z-W。")
+            axText("Z-W は立方体が追いつけない回転です。立方体の回転面は 3 枚（XY・XZ・YZ）、超立方体は 6 枚（XY・XZ・YZ・XW・YW・ZW）。Z-W は超立方体にしか無いので、立方体は止まったまま。これが次元の差です。")
         }
     }
 
@@ -1182,7 +1185,8 @@ struct OrigamiPanel: View {
                 .help("線の色を、その辺を持つ胞の色を混ぜた「角」の色に（光の来る側ほど明るく）。形の外の輪郭ははっきり、立体の中を通る線はうすく。0 で今までの線")
             LiveRead(live: st.live) { NumRow("線を胞の色でなじませる", $st.lineTint, 0...1, "%.0f%%", scale: 100) }
                 .help("線をその胞の色に寄せて、乗算で重ねる（ウェブ版の線色「面と同系色（乗算）」）。白い線が浮かず、ガラスのふちの厚みが濃く見えるような線に。0 で今までの白っぽい線")
-            Picker("なじませる色", selection: $st.lineTintMode) { Text("その胞の色").tag(0); Text("重なりの乗算色").tag(1); Text("画面の色を濃く").tag(2) }.pickerStyle(.segmented)
+            Text("なじませる色").font(.system(size: 11))                        // 名前は上の行に（横だと折り返すので）
+            Picker("なじませる色", selection: $st.lineTintMode) { Text("その胞の色").tag(0); Text("重なりの乗算色").tag(1); Text("画面の色を濃く").tag(2) }.pickerStyle(.segmented).labelsHidden()
                 .help("画面の色を濃く：線の下に見えている立体の色（赤と紫が重なって見えていれば、その重なった色）をそのまま暗くして線に。どんな重なりでも立体と同じ色合いの濃い線になる。なじませる強さで、ふつうの線とまぜる。重なりの乗算色：組み上がって 2〜3 個の胞が重なる辺を、その胞の色を掛け合わせた色（色つきセロハンを重ねた時の色）に。明るさはそろえて、色合いだけ。「賢く」の線の色も同じ色に")
             LiveRead(live: st.live) { NumRow("つぶれた胞ほど乗算（4D）", $st.squash4, 0...1, "%.0f%%", scale: 100) }
                 .help("4 次元で回して、胞が薄い板のようにつぶれて写っているほど、色を深く掛ける（同じガラスがせまく押しこまれて密度が高い）。W に回すと、つぶれた胞が濃く、ふくらんだ胞が透ける")
@@ -1231,7 +1235,7 @@ struct OrigamiPanel: View {
     @ViewBuilder var ptsTab: some View {
         Sec("辺を色で強調（手前・奥・好きな胞）", "highlighter") {
             Toggle("強調する", isOn: $st.ehOn)
-            Text("手前＝折りたたみでできた次元の＋側の胞（ふた）、奥＝−側の胞（真ん中）。超立方体なら w の＋と −、立方体なら z の＋と −。下の表で、ほかの胞にも好きな色をつけられます").font(.caption2).foregroundStyle(UIC.sub)
+            axText("手前＝折りたたみでできた次元の＋側の胞（ふた）、奥＝−側の胞（真ん中）。超立方体なら w の＋と −、立方体なら z の＋と −。下の表で、ほかの胞にも好きな色をつけられます").font(.caption2).foregroundStyle(UIC.sub)
             HStack {
                 Toggle("", isOn: $st.ehNearOn).labelsHidden().help("手前（ふた）の胞の辺を強調する")
                 ColorPicker("手前", selection: colorBinding($st.ehNear)).disabled(!st.ehNearOn)
@@ -1663,7 +1667,8 @@ struct Btn: View {
     init(_ t: String, on: Bool = false, _ act: @escaping () -> Void) { self.t = t; self.on = on; self.act = act }
     var body: some View {
         Button(action: act) {
-            Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? UIC.cyan : UIC.text)
+            axText(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? UIC.cyan : UIC.text)
+                .lineLimit(1).minimumScaleFactor(0.8)                      // ボタンの中で折り返さない（せまい時は少し小さく）
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .background(on ? UIC.cyan.opacity(0.16) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(on ? UIC.cyan.opacity(0.7) : UIC.line))
@@ -1676,7 +1681,7 @@ struct Row<C: View>: View {
     init(_ name: String, _ value: String, @ViewBuilder _ content: () -> C) { self.name = name; self.value = value; self.content = content() }
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack { Text(name); Spacer(); Text(value).monospacedDigit().foregroundStyle(UIC.sub) }.font(.system(size: 11))
+            HStack { axText(name); Spacer(); Text(value).monospacedDigit().foregroundStyle(UIC.sub) }.font(.system(size: 11))
             content
         }
     }
@@ -1791,7 +1796,7 @@ struct NumRow: View {
     init(_ name: String, _ v: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String, scale: Double = 1) { self.name = name; _v = v; self.range = range; self.fmt = fmt; self.scale = scale }
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack { Text(name).font(.system(size: 11)); Spacer(); NumField($v, range, fmt, scale: scale) }
+            HStack { axText(name).font(.system(size: 11)); Spacer(); NumField($v, range, fmt, scale: scale) }
             Slider(value: $v, in: range).focusable(false)
         }
     }
@@ -1806,7 +1811,7 @@ struct AngleRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Text(name).font(.system(size: 11, weight: .semibold))
+                axText(name).font(.system(size: 11, weight: .semibold))
                 Spacer()
                 NumField(deg, -180...180, "%+.0f°")
                 // ↺ と ▶ は Tab で止まらない（Tab は角度の数字の欄を順に移る）
@@ -1817,6 +1822,37 @@ struct AngleRow: View {
             Slider(value: deg, in: -180...180).focusable(false)
         }
     }
+}
+
+/// 文字の中の軸の名前を軸の色にした Text（x 赤・y 緑・z 青・w 紫・v 琥珀）。
+///   大文字 X・Y・Z・W（3 文字までの続き：XY・XW など）、小文字 x・y・z・w（1 文字だけ）。
+///   ほかの英字や数字とつながっている所（KaTeX・dw・2x など）は色をつけない。V は X-V・W-V のように - の隣の時だけ（V(h) は体積なので）
+func axText(_ s: String) -> Text {
+    let ch = Array(s)
+    var out = Text(verbatim: ""), plain = ""
+    func flush() { if !plain.isEmpty { out = out + Text(verbatim: plain); plain = "" } }
+    func isAZ(_ c: Character) -> Bool { c.isASCII && c.isLetter }
+    func isDigit(_ c: Character?) -> Bool { c.map { $0.isASCII && $0.isNumber } ?? false }
+    var i = 0
+    while i < ch.count {
+        guard isAZ(ch[i]) else { plain.append(ch[i]); i += 1; continue }
+        var j = i
+        while j < ch.count && isAZ(ch[j]) { j += 1 }
+        let run = ch[i..<j], prev: Character? = i > 0 ? ch[i - 1] : nil, next: Character? = j < ch.count ? ch[j] : nil
+        var cols: [Int]? = nil
+        if !isDigit(prev) && !isDigit(next) {
+            if run.count <= 3, run.allSatisfy({ "XYZW".contains($0) }) { cols = run.map { ["X": 0, "Y": 1, "Z": 2, "W": 3][$0]! } }
+            else if run.count == 1, "xyzw".contains(run.first!) { cols = [["x": 0, "y": 1, "z": 2, "w": 3][run.first!]!] }
+            else if run.count == 1, run.first! == "V", prev == "-" || next == "-" { cols = [4] }
+        }
+        if let cols {
+            flush()
+            for (c, k) in zip(run, cols) { out = out + Text(verbatim: String(c)).foregroundColor(Glass.axisCols[k]) }
+        } else { plain.append(contentsOf: run) }
+        i = j
+    }
+    flush()
+    return out
 }
 
 /// 色（SIMD3）と SwiftUI の Color のつなぎ
@@ -2000,7 +2036,7 @@ struct SectionPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("断面を出す", isOn: $st.secOn)
-            Text("組み上がった形を、平らな包丁で切った切り口。超立方体は w に垂直な 3 次元の包丁（わたしたちの 3 次元の世界）、立方体は z に垂直な包丁。4 次元で回すと包丁がななめになって、切り口の形が変わります。面の色は、もとの胞の色").font(.caption2).foregroundStyle(UIC.sub)
+            axText("組み上がった形を、平らな包丁で切った切り口。超立方体は w に垂直な 3 次元の包丁（わたしたちの 3 次元の世界）、立方体は z に垂直な包丁。4 次元で回すと包丁がななめになって、切り口の形が変わります。面の色は、もとの胞の色").font(.caption2).foregroundStyle(UIC.sub)
             LiveRead(live: st.live) { NumRow("包丁の位置", $st.secPos, -1...1, "%+.0f%%", scale: 100) }.disabled(!st.secOn)
             HStack {
                 Btn(st.secPlay ? "⏸ 止める" : "▶ 自動で動かす", on: st.secPlay) { st.secPlay.toggle(); if st.secPlay { st.secOn = true } }
@@ -2072,8 +2108,8 @@ struct AsmMatrix: View {
     @ObservedObject var st: OrigamiState
     func row(_ t: String, _ sub: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
-            Text(sub).font(.system(size: 8)).foregroundStyle(UIC.sub)
+            axText(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+            axText(sub).font(.system(size: 8)).foregroundStyle(UIC.sub)
         }
     }
     /// 「別々（往復）・共通」の 2 つの丸ボタン

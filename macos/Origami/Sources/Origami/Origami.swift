@@ -216,6 +216,7 @@ final class OrigamiState: ObservableObject {
     var bilRandDir: SIMD4<Double>? = nil                            // 乱数の向き（壁の中の単位ベクトル。壁の軸の成分は 0）。nil ならかたむける向きのボタン
     var bilRandQ = SIMD4<Double>(0, 0, 0, 0)                        // 乱数の出発の所（壁の中の位置、−1〜1 の割合）
     @Published var bilWallTrail = true                              // 壁打ちの道の線（はじめは出す）
+    @Published var bilWallDots = false                              // 壁打ち：点は打ち合う 2 つの壁のだけ（横の壁・玉どうしの点は出さない。玉と道の線はそのまま。点はたくさん残す）
     @Published var bilTrail = false                                 // 道の線（壁打ちの時はいつも）
     var ballPlayLast = 0
     var waterT = 0.0, waterTT = 0.0                                  // 1 回りの中の時刻・通しの時刻
@@ -2281,12 +2282,13 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         Self.fitDrawable(view, st.effScale)
         pxPerPt = Double(view.drawableSize.height / max(1, view.bounds.height))
         if !st.isPreview && st.paneSize[n] != view.bounds.size { st.paneSize[n] = view.bounds.size }
-        if still && view.drawableSize == drawnSize && now - drawnT < 1 / Self.stillFPS { return }
+        if still && view.drawableSize == drawnSize && now - drawnT < 1 / Self.stillFPS && !OrigamiRecorder.shared.liveOn { return }
         let td0 = CACurrentMediaTime()
         guard let rpd = view.currentRenderPassDescriptor, let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
         if PerfTest.on { PerfTest.add("描く板を待つ", CACurrentMediaTime() - td0) }
         let sz = view.drawableSize
         encode(cb, rpd, Int(sz.width), Int(sz.height), now: now, dt: dt)
+        OrigamiRecorder.shared.liveBlit(cb, dr.texture, self, view)       // すぐ（録りながら）：描いた絵を動画の板へ
         let pi = vix
         cb.addCompletedHandler { [weak self] c in
             let ms = (c.gpuEndTime - c.gpuStartTime) * 1000
@@ -2881,7 +2883,7 @@ extension OrigamiLabels {
                          : (front ? "w の向こうから見て表を向いている立方体" : "w の向こうから見て裏を向いている立方体")
         return VStack(spacing: 1) {
             Text("\(head) \(v[0]) / \(v[1])").font(.system(size: 14, weight: .bold)).foregroundStyle(Color(red: 0.87, green: 0.84, blue: 1.0))
-            Text(sub).font(.system(size: 10)).foregroundStyle(UIC.sub)
+            axText(sub).font(.system(size: 10)).foregroundStyle(UIC.sub)
         }
         .padding(.horizontal, 14).padding(.vertical, 5)
         .background(Color(red: 0.12, green: 0.09, blue: 0.24).opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
@@ -2969,6 +2971,7 @@ final class FrameDriver: NSObject {
             return
         }
         st?.tickOnce(l.targetTimestamp)                                    // 動きは「このコマが画面に出る時刻」で進める（毎コマ同じだけ動く＝ゆれない）
+        rec.beginLive()                                                    // すぐ（録りながら）：窓が描いた絵を、そのまま動画の板へ
         for w in views { w.v?.draw() }
         if rec.recording, let st { rec.record(st, views.compactMap { $0.v }) }                        // 録画中：変わった値だけ記録（アプリはふつうの速さ・いつもの回数。間は書き出しで混ぜる）
         // 1 コマの重さ＝頭脳（ここで積んだ時間）と GPU の重いほう。画面の 1 回分の 8 割に収まるかで、回数を決める（下げるのはすぐ、上げるのは 1.5 秒ようすを見て）
@@ -2984,7 +2987,7 @@ final class FrameDriver: NSObject {
         let now = t0
         // 下げるのも、重いのが 0.5 秒続いてから（一瞬の引っかかりで下げると、行ったり来たりする）
         // 描く細かさが「自動」の時は、コマ数を下げる前に細かさを下げる（寄って形が画面いっぱいになると、重なったガラスの面の光の計算が増える）
-        if let st, st.renderScale == 0 {
+        if let st, st.renderScale == 0, !rec.liveOn {                     // すぐ（録りながら）の間は細かさを変えない（動画の大きさがずれる）
             let g = st.gpuMs[0] + st.gpuMs[1], steps = [1.0, 0.85, 0.75, 0.67], k = steps.firstIndex(where: { abs($0 - st.autoScale) < 0.01 }) ?? 0
             if g > budget * 0.75 && k < steps.count - 1 {
                 if now - scaleDownT > 0.4 { st.autoScale = steps[k + 1]; scaleDownT = now; scaleUpT = now }
@@ -3149,6 +3152,7 @@ extension OrigamiState {
         a.append(recProp("bilRandDir", \OrigamiState.bilRandDir))
         a.append(recProp("bilRandQ", \OrigamiState.bilRandQ))
         a.append(recProp("bilWallTrail", \OrigamiState.bilWallTrail))
+        a.append(recProp("bilWallDots", \OrigamiState.bilWallDots))
         a.append(recProp("bilTrail", \OrigamiState.bilTrail))
         a.append(recProp("ballPlayLast", \OrigamiState.ballPlayLast))
         a.append(recProp("waterT", \OrigamiState.waterT))

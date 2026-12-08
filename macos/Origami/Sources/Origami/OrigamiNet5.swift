@@ -303,7 +303,7 @@ struct NetAtlas5Sheet: View {
                 Toggle("選んだら折ってみせる", isOn: $foldOnPick).font(.caption)
                 Button("閉じる") { st.atlas5Open = false }.keyboardShortcut(.cancelAction)
             }
-            Text("5 次元超立方体の展開図は全部で 9,694 種類（回したり裏返したりして重なるものは 1 つと数える）。10 個の超立方体のくっつき方（木）は 32,768,000 通りあって、それを 3,840 通りの向きでまとめた数。絵は平らにした 4 次元の形で、w の向きはななめ上にずらして（少し小さく）描いている。白い点は真ん中の胞（折る時に動かない胞）。押すとその展開図になる")
+            axText("5 次元超立方体の展開図は全部で 9,694 種類（回したり裏返したりして重なるものは 1 つと数える）。10 個の超立方体のくっつき方（木）は 32,768,000 通りあって、それを 3,840 通りの向きでまとめた数。絵は平らにした 4 次元の形で、w の向きはななめ上にずらして（少し小さく）描いている。白い点は真ん中の胞（折る時に動かない胞）。押すとその展開図になる")
                 .font(.caption).foregroundStyle(UIC.sub).fixedSize(horizontal: false, vertical: true)
             ScrollViewReader { sp in
                 HStack(spacing: 6) {

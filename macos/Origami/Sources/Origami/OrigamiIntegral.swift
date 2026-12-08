@@ -564,7 +564,7 @@ extension IntegralHUD {
             }.frame(height: 7)
             Text("水位 h ＝ \(sg(h))　＝ \(String(format: "%.3f", val)) ／ \(Int(full))（\(n == 4 ? "4 次元の水の体積" : "3 次元の水の体積")）").font(.system(size: 11))
             if n == 4 && st.waterPhase <= 1 {
-                Text("筋は w の向きにまっすぐ落ちる（外の大きい立方体＝ふた ＋W → 内の小さい立方体＝底 −W）。横の胞に重なって見えるのは写しただけで、ぶつかっていない").font(.system(size: 9)).foregroundStyle(Color(red: 0.75, green: 0.85, blue: 1))
+                axText("筋は w の向きにまっすぐ落ちる（外の大きい立方体＝ふた ＋W → 内の小さい立方体＝底 −W）。横の胞に重なって見えるのは写しただけで、ぶつかっていない").font(.system(size: 9)).foregroundStyle(Color(red: 0.75, green: 0.85, blue: 1))
             }
             Text((st.waterPhase == 4 && st.waterHoleNow ? (st.holesOpen ? "排水口が開けっぱなし：入る量＝出る量の水位 h≈\(String(format: "%.2f", st.waterHEq)) に近づく" : st.waterVented ? "排水口から抜ける（トリチェリ：深いほど速く出る）。渦でくぼむ" : "通気口が無い：空気と入れ替わりながら、ごぼっ、ごぼっ") : st.waterPhase == 4 && !st.waterVented ? "通気口が無い：空気の圧力で支えられて、ゆっくり" : st.waterPhase == 3 && st.waterHoleNow ? "排水口の栓を抜く" : st.waterDrainH != nil && st.waterPhase == 2 ? "途中で抜く：ふたを閉めて栓を抜く" : phases[max(0, min(6, st.waterPhase))]) + (n == 4 ? "。水面は 3 次元の立方体（浅水方程式で揺れる）" : "。水面は正方形")).font(.system(size: 9)).foregroundStyle(UIC.sub)
         }
@@ -622,10 +622,11 @@ struct IntegralTab: View {
                 Picker("形", selection: $st.intShape) { Text("超立方体").tag(0); Text("球柱").tag(1); Text("デュオシリンダー").tag(2); Text("タイガー").tag(3); Text("超球（内接）").tag(4); Text("球すい（4 次元の円すい）").tag(5); Text("超立方体（角から）").tag(6); Text("球のドーナツ").tag(7); Text("キュービンダー").tag(8) }
                     .onChange(of: st.intShape) { _, _ in st.intT = 0 }
                 if st.intShape == 4 {
-                    Picker("超球の輪切りの写し方", selection: $st.intExact) { Text("正確（内接がわかる）").tag(true); Text("ぷよぷよ（ゴムボール）").tag(false) }.pickerStyle(.segmented)
+                    Text("超球の輪切りの写し方").font(.system(size: 11))              // 名前は上の行に（横だと折り返すので）
+                    Picker("超球の輪切りの写し方", selection: $st.intExact) { Text("正確（内接がわかる）").tag(true); Text("ぷよぷよ（ゴムボール）").tag(false) }.pickerStyle(.segmented).labelsHidden()
                         .help("正確：遠近で写しても、輪切りの玉を正確な形（手前が少し大きい）で描く。積み上げた輪郭は、回してもまんまるの超球のまま＝超立方体にずっと内接して見える。ぷよぷよ：前の近道（玉の真ん中と 3 本の半径の先だけを写す）。遠近だと、回すと輪郭までゴムボールのようにゆれる")
                 }
-                Text(Self.shapeNote[st.intShape] ?? "").font(.caption2).foregroundStyle(UIC.sub)
+                axText(Self.shapeNote[st.intShape] ?? "").font(.caption2).foregroundStyle(UIC.sub)
             }
             Sec("② どう足す？", "square.stack.3d.up") {
                 Picker("求め方", selection: $st.intMethod) { Text("輪切りを積む").tag(0); Text("4 次元の水を注ぐ").tag(1); Text("玉を詰める").tag(2) }.pickerStyle(.segmented)
@@ -675,11 +676,11 @@ struct IntegralTab: View {
                             Btn("半分", on: false) { st.waterPlayStart(); st.waterFreeFill(0) }
                             Btn("ほぼいっぱい", on: false) { st.waterPlayStart(); st.waterFreeFill(0.85) }
                         }
-                        Picker("重力の向き", selection: $st.waterGravMode) { Text("画面の奥").tag(0); Text("画面の下").tag(1); Text("+W→−W").tag(2); Text("好きな向き").tag(3) }.pickerStyle(.segmented)
+                        Picker("重力の向き", selection: $st.waterGravMode) { Text("画面の奥").tag(0); Text("画面の下").tag(1); axText("+W→−W").tag(2); Text("好きな向き").tag(3) }.pickerStyle(.segmented)
                             .help("画面の奥：重力は w の消失点へ（積分と同じ。外の立方体＝口 → 内の立方体＝底）。見回しても水は傾かず、⌥＋ドラッグで w を傾けた時だけ流れる。画面の下：見慣れた向き（見る向きを変えても水が傾く）。+W→−W：重力はいつも箱の −w（外の立方体の口 → 内の立方体の底。積分と同じ）で、回しても水はいつも底にたまる（こぼれない）")
                         if st.waterGravMode == 3 { GravPanel(st: st) }
                     } else {
-                        Picker("重力", selection: Binding(get: { st.waterGravMode == 3 ? 3 : 2 }, set: { st.waterGravMode = $0 })) { Text("箱の −w").tag(2); Text("好きな向き（35° まで）").tag(3) }.pickerStyle(.segmented)
+                        Picker("重力", selection: Binding(get: { st.waterGravMode == 3 ? 3 : 2 }, set: { st.waterGravMode = $0 })) { axText("箱の −w").tag(2); Text("好きな向き（35° まで）").tag(3) }.pickerStyle(.segmented)
                             .help("好きな向き：重力の向きを、つまみか画面の矢印（先の玉をドラッグ）で決めます。箱の −w から 35° まで（浅水は床の上の高さで水を表すので、傾けすぎると計算できません）")
                         if st.waterGravMode == 3 { GravPanel(st: st) }
                         Picker("抜き方", selection: $st.drainMode) { Text("底を全部").tag(0); Text("排水口").tag(1); Text("交互").tag(2) }.pickerStyle(.segmented)
@@ -721,7 +722,7 @@ struct IntegralTab: View {
                                     .help("渦度の閉じこめ：粗いマスでならされて消えてしまう細い渦を、回る向きに少し力を足して戻します。4 次元では渦は『回る面』（6 成分）。0 で なし")
                                 Picker("マスの細かさ", selection: $st.waterNSRes) { Text("おまかせ").tag(0); Text("8⁴").tag(8); Text("12⁴").tag(12); Text("16⁴").tag(16); Text("24⁴").tag(24); Text("32⁴").tag(32) }.pickerStyle(.segmented)
                                     .help("4D の水のマス：8⁴ ＝ 4096（とても軽い・とても粗い。満タンの前後だけ自動で 12⁴ に切りかえて 100% まで入れる。小さな排水口は 1 マスより小さくなって抜けにくい）・16⁴ ＝ 約 6.6 万（軽い）・24⁴ ＝ 約 33 万・32⁴ ＝ 約 105 万（細かい）。おまかせは 16。変えると水は最初から")
-                                Picker("輪切り（左の窓に）", selection: $st.waterSlice) { Text("なし").tag(0); Text("x ＝ 一定").tag(1); Text("y ＝ 一定").tag(2); Text("z ＝ 一定").tag(3) }.pickerStyle(.segmented)
+                                Picker("輪切り（左の窓に）", selection: $st.waterSlice) { Text("なし").tag(0); axText("x ＝ 一定").tag(1); axText("y ＝ 一定").tag(2); axText("z ＝ 一定").tag(3) }.pickerStyle(.segmented)
                                     .help("4D の水を 1 枚切って、残りの 3 つの向きの 3D の水を左の窓に出します（w は左の窓の上下）。右の窓には切り口の立方体を金色の線で。水面の立方体の内側にできる渦のくぼみも、中から見えます")
                                 if st.waterSlice > 0 {
                                     LiveRead(live: st.live) { NumRow("切る位置", $st.waterSlicePos, -0.95...0.95, "%+.2f", scale: 1) }
@@ -738,12 +739,12 @@ struct IntegralTab: View {
                     } label: { Text("くわしい設定").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text) }
                     DisclosureGroup(isExpanded: $waterNote) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("ふた +W を開けて 4 次元の水を注ぎます。水位 h が上がり、V(h) ＝ ∫₋₁ʰ 8 dw ＝ 8(h＋1)（連続の積分）。4 次元の水面は 3 次元の立方体で、浅水方程式（ナビエ–ストークスを深さで平均したもの）で揺れます。いっぱいになったら底を全部開けて、かたまりのまま落ちます。ふつうの 3D の水は 4 次元の体積が 0 なので、いくら注いでも満タンにならない").font(.caption2).foregroundStyle(UIC.sub)
+                            axText("ふた +W を開けて 4 次元の水を注ぎます。水位 h が上がり、V(h) ＝ ∫₋₁ʰ 8 dw ＝ 8(h＋1)（連続の積分）。4 次元の水面は 3 次元の立方体で、浅水方程式（ナビエ–ストークスを深さで平均したもの）で揺れます。いっぱいになったら底を全部開けて、かたまりのまま落ちます。ふつうの 3D の水は 4 次元の体積が 0 なので、いくら注いでも満タンにならない").font(.caption2).foregroundStyle(UIC.sub)
                             if st.waterNS && st.waterFree {
-                                Text("マウス：右の窓のドラッグ＝3D に回す、⌥（option）＋ドラッグ＝w を傾ける（X‐W・Y‐W）、⇧＋ドラッグ＝Z‐W。左の窓のドラッグでも w を傾けられます").font(.caption2).foregroundStyle(Color(red: 0.75, green: 0.85, blue: 1))
-                                Text("重力は画面の奥（または下）の決まった 1 つの向き。注ぐ水は重力の逆から まっすぐ落ちてきて、箱のいちばん上の所から入ります（押している間ずっと、たまっていきます）。回転で超立方体を傾けると（4D の回転も）、水は箱の中で 4 次元の「下」へ流れます。ふた（+W）や底（−W）を開けて下に向けると、そこからこぼれ落ちます。").font(.caption2).foregroundStyle(UIC.sub)
+                                axText("マウス：右の窓のドラッグ＝3D に回す、⌥（option）＋ドラッグ＝w を傾ける（X‐W・Y‐W）、⇧＋ドラッグ＝Z‐W。左の窓のドラッグでも w を傾けられます").font(.caption2).foregroundStyle(Color(red: 0.75, green: 0.85, blue: 1))
+                                axText("重力は画面の奥（または下）の決まった 1 つの向き。注ぐ水は重力の逆から まっすぐ落ちてきて、箱のいちばん上の所から入ります（押している間ずっと、たまっていきます）。回転で超立方体を傾けると（4D の回転も）、水は箱の中で 4 次元の「下」へ流れます。ふた（+W）や底（−W）を開けて下に向けると、そこからこぼれ落ちます。").font(.caption2).foregroundStyle(UIC.sub)
                             } else {
-                                Text("抜き方を「排水口」（か「交互」）にすると、底（−W の胞）の真ん中に排水口、上（+W の胞）に通気口が現れます。ふたは蝶番で 90° 開きます。開けっぱなしで注ぐと、入る量＝出る量の水位で止まります。通気口が無いと、空気と入れ替わりながら ごぼっ、ごぼっ と抜けます").font(.caption2).foregroundStyle(UIC.sub)
+                                axText("抜き方を「排水口」（か「交互」）にすると、底（−W の胞）の真ん中に排水口、上（+W の胞）に通気口が現れます。ふたは蝶番で 90° 開きます。開けっぱなしで注ぐと、入る量＝出る量の水位で止まります。通気口が無いと、空気と入れ替わりながら ごぼっ、ごぼっ と抜けます").font(.caption2).foregroundStyle(UIC.sub)
                             }
                             if st.waterNS { Text("右の超立方体の水だけが本物の 4D（左の立方体の水は浅水方程式のまま）。8 つの壁の胞の中の水の形を描いています").font(.caption2).foregroundStyle(UIC.sub) }
                         }.padding(.top, 4)
@@ -769,14 +770,23 @@ struct IntegralTab: View {
                         }
                         LiveRead(live: st.live) { NumRow("入射角（°）", $st.bilAngle, 0.5...60, "%.1f", scale: 1) }
                             .help("壁に垂直な向きからの角度。小さいほど ゆっくりずれる（0 だと同じ 2 点を行ったり来たり）。変えたら「打つ」で打ち直し")
-                        HStack(spacing: 6) {
-                            Btn("🎾 打つ", on: false) { st.bilWallStart() }
+                        FlowLayout(spacing: 6) {                                       // 入りきらない時は次の行へ
+                            Btn("🎾 打つ", on: false) { st.bilRandDir = nil; st.bilRandInfo = ""; st.bilWallStart() }
+                                .help("かたむける向きと入射角で打ちます（乱数で打ったあとでも、乱数ではなく）")
                             Btn("🎲 乱数で打つ", on: st.bilRandDir != nil) { st.bilWallRandom() }
+                            if st.bilRandDir != nil {
+                                Btn("🔁 同じ乱数", on: false) { st.bilWallStart() }
+                                    .help("今の乱数（入射角・壁の中の向き・出発の所）のまま、打ち直します")
+                            }
                             Btn("🎲 もう 1 つ", on: false) { st.bilWallAdd() }
                                 .help("今の玉を残したまま、乱数の玉を 1 つ足します（8 個まで）。同じ向かい合う胞のあいだを行き来して、玉どうしもぶつかります")
-                                .help("入射角（4〜40°）と、壁の中のかたむく向き（残りの軸ぜんぶ）と、出発の所を乱数で決めて打ちます。向きの比がそろわないので、向かいの胞の届く所（ふちから玉の半径より内側）ぜんぶに、だんだん点が付いていきます。「打つ」は同じ数で打ち直し")
+                                .help("入射角（4〜40°）と、壁の中のかたむく向き（残りの軸ぜんぶ）と、出発の所を乱数で決めて打ちます。向きの比がそろわないので、向かいの胞の届く所（ふちから玉の半径より内側）ぜんぶに、だんだん点が付いていきます。同じ数で打ち直すのは「🔁 同じ乱数」")
+                        }
+                        HStack(spacing: 6) {                                            // ボタンが多いので 2 段に
                             Btn("点を消す", on: false) { st.bilClearMarks() }
                             Btn("道の線", on: st.bilWallTrail) { st.bilWallTrail.toggle() }
+                            Btn("壁の点だけ", on: st.bilWallDots) { st.bilWallDots.toggle() }
+                                .help("点は、打ち合う 2 つの壁（向かい合う胞）に付いたものだけを出します（±W なら x・y・z の横の壁の点と、玉どうしの点は出しません）。向かいの壁のどこで はね返っているかを見る時に。玉と道の線はそのまま。点は 6000 個まで残します")
                         }
                         if !st.bilRandInfo.isEmpty {
                             Text(st.bilRandInfo).font(.system(size: 10, design: .monospaced)).foregroundStyle(UIC.sub).textSelection(.enabled)
@@ -799,17 +809,17 @@ struct IntegralTab: View {
                         .help("切ると無重力のビリヤード（まっすぐ進む）。入れると +W→−W に落ちながら はずむ（向きは「詰める」の重力の向き、強さもそちら）")
                     LiveRead(live: st.live) {
                         let h4 = st.balls4.hits, counts = (0..<4).map { a in h4.filter { $0.ax == a }.count }
-                        Text(String(format: "4 次元：玉 %d 個・はね返り %d 回（x %d・y %d・z %d・w %d）・玉どうし %d 回　／　3 次元：玉 %d 個・%d 回・玉どうし %d 回", st.balls4.p.count, h4.count, counts[0], counts[1], counts[2], counts[3], st.balls4.bumpCount, st.balls3.p.count, st.balls3.hits.count, st.balls3.bumpCount)).font(.system(size: 11))
+                        axText(String(format: "4 次元：玉 %d 個・はね返り %d 回（x %d・y %d・z %d・w %d）・玉どうし %d 回　／　3 次元：玉 %d 個・%d 回・玉どうし %d 回", st.balls4.p.count, h4.count, counts[0], counts[1], counts[2], counts[3], st.balls4.bumpCount, st.balls3.p.count, st.balls3.hits.count, st.balls3.bumpCount)).font(.system(size: 11))
                     }
                     } else {
-                    Text("小さな 4 次元の玉（超球）を上（+W）から 1 つずつ落として、箱に詰めます。重力は +W→−W。玉は壁に 1 点でしか接しないので、角やへりにはすきまが残ります（左の立方体は 3 次元の玉）").font(.caption2).foregroundStyle(UIC.sub)
+                    axText("小さな 4 次元の玉（超球）を上（+W）から 1 つずつ落として、箱に詰めます。重力は +W→−W。玉は壁に 1 点でしか接しないので、角やへりにはすきまが残ります（左の立方体は 3 次元の玉）").font(.caption2).foregroundStyle(UIC.sub)
                     HStack(spacing: 6) {
                         Btn("⚽ 1 つ入れる", on: false) { st.ballsDropOne() }
                         Btn(st.ballsAuto ? "どんどん入れる：入れている" : "どんどん入れる", on: st.ballsAuto) { st.ballsAuto.toggle() }
                         Btn("空にする", on: false) { st.ballsClear() }
                     }
                     LiveRead(live: st.live) { NumRow("玉の大きさ（半径）", $st.ballR, 0.1...0.5, "%.2f", scale: 1) }
-                    Picker("重力の向き", selection: $st.ballGravMode) { Text("+W→−W（箱の −w）").tag(2); Text("画面の奥").tag(0); Text("画面の下").tag(1) }.pickerStyle(.segmented)
+                    Picker("重力の向き", selection: $st.ballGravMode) { axText("+W→−W（箱の −w）").tag(2); Text("画面の奥").tag(0); Text("画面の下").tag(1) }.pickerStyle(.segmented)
                         .help("+W→−W：重力はいつも箱の −w（積分と同じ）。画面の奥：w の消失点へ（⌥＋ドラッグで傾けると転がる）。画面の下：見慣れた向き（見回すと転がる）。切りかえても見る向きはそのまま、重力だけ なめらかに回る")
                     LiveRead(live: st.live) { NumRow("重力の強さ", $st.ballG, 0...12, "%.1f", scale: 1) }
                         .help("0 で無重力（ふわふわ浮かぶ）")
@@ -821,7 +831,7 @@ struct IntegralTab: View {
                     }
                 } else {
                 Text("ふた の外から 1 個ずつ飛んできて、底から敷きつめます").font(.caption2).foregroundStyle(UIC.sub)
-                if st.intShape != 0 { Text("形を積む時は w の向きだけ").font(.caption2).foregroundStyle(UIC.sub) }
+                if st.intShape != 0 { axText("形を積む時は w の向きだけ").font(.caption2).foregroundStyle(UIC.sub) }
                 else {
                 HStack(spacing: 6) {
                     Text("入れる向き").font(.system(size: 11))
@@ -832,7 +842,7 @@ struct IntegralTab: View {
                         }
                     }
                 }
-                Text(st.intAxesList.count > 1 ? "何方向も同時：それぞれの向きから、残り 3 軸の立方体を同時に入れます。同じ中身を \(st.intAxesList.count) 回数える＝イメージ（本当の体積は 16）。区分の数は向きの数で分け合います。枠の色は w 虹・x 赤→黄・y 緑→水色・z 青→紫。玉（レインボーボール・ドラゴンボール・同心球）はどの向きの立方体にも入ります" : (st.intAxesList == [3] ? "w の向きから（ふつうの 4D積分）。2 つ以上選ぶと、何方向も同時" : "この向きから、残り 3 軸の立方体を入れます（縞・同心の柄は w の時だけ。玉はどの向きにも入ります）"))
+                axText(st.intAxesList.count > 1 ? "何方向も同時：それぞれの向きから、残り 3 軸の立方体を同時に入れます。同じ中身を \(st.intAxesList.count) 回数える＝イメージ（本当の体積は 16）。区分の数は向きの数で分け合います。枠の色は w 虹・x 赤→黄・y 緑→水色・z 青→紫。玉（レインボーボール・ドラゴンボール・同心球）はどの向きの立方体にも入ります" : (st.intAxesList == [3] ? "w の向きから（ふつうの 4D積分）。2 つ以上選ぶと、何方向も同時" : "この向きから、残り 3 軸の立方体を入れます（縞・同心の柄は w の時だけ。玉はどの向きにも入ります）"))
                     .font(.caption2).foregroundStyle(UIC.sub)
                 }
                 Text("マス目（二重積分）はこれから").font(.caption2).foregroundStyle(UIC.sub)
@@ -866,13 +876,13 @@ struct IntegralTab: View {
                     Btn(st.intOnce ? "1 往復" : "くり返し", on: st.intOnce) { st.intOnce.toggle(); if !st.intOnce && st.intPaused { st.intPaused = false } }
                         .help("押すたびに切りかえ。1 往復：入れて取り出して空になったら止まる（「最初から」でもう一度）。くり返し：ずっとくり返す")
                 }
-                Picker("はじめる時の見る向き", selection: $st.intView) { Text("そのまま（w から）").tag(0); Text("横（x）").tag(1); Text("横（y）").tag(2) }.pickerStyle(.segmented)
+                Picker("はじめる時の見る向き", selection: $st.intView) { axText("そのまま（w から）").tag(0); axText("横（x）").tag(1); axText("横（y）").tag(2) }.pickerStyle(.segmented)
                     .help("▶ はじめる を押した時に、自動でこの向きへ回す。横（x）：輪切りが左右に並ぶ。横（y）：輪切りが下から積み上がる。そのまま：今の向きのまま")
                 if st.intMethod == 0 {
                 LiveRead(live: st.live) { NumRow("区分の数 n", $st.intN, 2...512, "%.0f 個", scale: 1) }
                 LiveRead(live: st.live) { NumRow("入れる量", $st.intAmount, 0.1...1, "%.0f%%", scale: 100) }
                     .help("底から何割まで入れて止めるか（積分の上の端）。100% で全部（∫₋₁¹）、50% なら w ＝ 0 まで（∫₋₁⁰ ＝ 8）")
-                LiveRead(live: st.live) { Text("立方体 1 個の厚み Δw ＝ 2／n ＝ \(String(format: "%.3f", 2 / Double(st.intNi)))。n をいくつにしても、積んだ全部は 16").font(.caption2).foregroundStyle(UIC.sub) }
+                LiveRead(live: st.live) { axText("立方体 1 個の厚み Δw ＝ 2／n ＝ \(String(format: "%.3f", 2 / Double(st.intNi)))。n をいくつにしても、積んだ全部は 16").font(.caption2).foregroundStyle(UIC.sub) }
                 Picker("積む速さ", selection: $st.intPace) { Text("だんだん速く").tag(0); Text("一定").tag(1) }.pickerStyle(.segmented)
                 Picker("取り出し口", selection: $st.intOutOpp) { Text("入れた側から").tag(false); Text("反対側から").tag(true) }.pickerStyle(.segmented)
                 }

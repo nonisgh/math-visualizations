@@ -346,6 +346,10 @@ final class OrigamiRecorder: ObservableObject {
     var hostWin: NSWindow? = nil, hostView: NSView? = nil, liveWin: NSWindow? = nil
     var hostSize = CGSize.zero, hostFlip = ProcessInfo.processInfo.environment["ORIGAMI_RECNOFLIP"] == nil   // layer.render は上下さかさに写るので返す
     var clicks: [(t: Double, p: CGPoint)] = [], wasDown = false
+    var hostEvent: MTLEvent? = nil, hostEvN: UInt64 = 0
+    var probeBuf: [UInt8] = [], probePrev: [UInt8] = [], uiB: [UInt8] = [], uiW: [UInt8] = []
+    var uiTex: MTLTexture? = nil, compPipeState: MTLRenderPipelineState? = nil
+    var uiStat: (Double, Double, Int, Int) = (0, 0, 0, 0)
     #else
     func closeHost() {}
     #endif
@@ -376,7 +380,8 @@ final class OrigamiRecorder: ObservableObject {
             #else
             let back = Double(first.0.contentScaleFactor)
             #endif
-            k = back * (quick ? 1 : scale)                                     // すぐ（録りながら）は画面と同じ細かさだけ（2 倍を毎コマその場で描くと、画面ごと 1 秒 14 コマほどに落ちる）
+            k = back * scale
+            if quick { k = Double(first.0.drawableSize.width) / max(1, Double(first.0.bounds.width)) }   // すぐ（録りながら）：画面に描いた絵をそのまま使うので、画面の細かさ（自動の細かさもそのまま）
             let lim = 7680.0                                                     // 動画の 1 辺の上限
             k = min(k, lim / Double(union.width), lim / Double(union.height))
             outW = Int(Double(union.width) * k) / 2 * 2; outH = Int(Double(union.height) * k) / 2 * 2
@@ -391,6 +396,8 @@ final class OrigamiRecorder: ObservableObject {
         if mode == 0 && quick {                                              // その場で：今すぐ書き出しを始める
             guard openWriter(first.1.device) else { return }
             quickOn = true; frames = 0; eTrim = trim
+            liveViews = ps.map { WeakMTK(v: $0.0) }; liveNext = 0; liveMove = false; liveCarry = 0
+            for (v, _, _) in ps { v.framebufferOnly = false }                // 描いた絵を動画の板へ写せるように
             wq.async { self.eT = 0; self.eHold = nil; self.eHeld = 0; self.eRun = 0; self.eLead = true; self.eCut = 0 }
         }
         t0 = st.lastTickT > 0 ? st.lastTickT : CACurrentMediaTime(); shownSec = 0; message = ""; recording = true; writing = quickOn
@@ -419,7 +426,7 @@ final class OrigamiRecorder: ObservableObject {
         if quickOn {                                                         // その場で：今のコマを描いて足す（記録は時刻と動きだけ）
             let dt = t - (recs.last?.t ?? (t - 1.0 / Double(Self.fps)))
             recs.append(RecFrame(t: t, ch: [], move: mv, mouse: nil))
-            captureQuick(st, views, dt: dt, move: mv)
+            endLive(dt: dt, move: mv)
         } else {
             recs.append(RecFrame(t: t, ch: ch, move: mv, mouse: m))
         }
@@ -594,54 +601,69 @@ final class OrigamiRecorder: ObservableObject {
     // ---- その場で（形だけ）：録りながら描いて足す。止まっている間は足さずに最後の 1 枚だけ持ち、動き出したら残す長さだけ置く（＝録りながら止まりを切る） ----
     private var quickOn = false, eTrim = 0
     private var eT = 0.0, eHold: CVPixelBuffer? = nil, eHeld = 0.0, eRun = 0.0, eLead = true, eCut = 0.0   // 書く糸だけで使う
-    private func captureQuick(_ st: OrigamiState, _ views: [MTKView], dt: Double, move: Bool) {
-        guard let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool, let cache, let q = queue else { return }
+    /// 画面の窓の、動画の 1 コマ（窓が描くたびに、その窓の絵を写す。全部の窓が GPU で終わったら動画に足す）
+    final class LiveFrame {
+        let pb: CVPixelBuffer, cvt: CVMetalTexture, dst: MTLTexture, ad: AVAssetWriterInputPixelBufferAdaptor, vi: AVAssetWriterInput
+        var n = 0, done = 0, expected = -1, dt = 0.0, mv = false, fed = false
+        init(pb: CVPixelBuffer, cvt: CVMetalTexture, dst: MTLTexture, ad: AVAssetWriterInputPixelBufferAdaptor, vi: AVAssetWriterInput) { self.pb = pb; self.cvt = cvt; self.dst = dst; self.ad = ad; self.vi = vi }
+    }
+    struct WeakMTK { weak var v: MTKView? }
+    private var liveNext = 0.0, liveMove = false, liveCarry = 0.0
+    private var liveFrame: LiveFrame? = nil, liveViews: [WeakMTK] = []
+    /// すぐ（録りながら）の間：窓は止まっていても毎コマ描く・自動の細かさを変えない
+    var liveOn: Bool { quickOn && recording }
+    /// 時計の 1 回のはじめ（窓を描く前）：動画の板を 1 枚用意
+    func beginLive() {
+        guard liveOn, liveFrame == nil, let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool, let cache else { return }
+        // 1 秒 60 コマまで（144Hz などの画面では、間のコマは動画に入れない＝前のコマを長く）
+        let tn = (st?.lastTickT ?? 0) > 0 ? st!.lastTickT : CACurrentMediaTime()
+        if tn + 0.004 < liveNext { return }
+        liveNext = max(liveNext + 1.0 / Double(Self.fps), tn)
         var pbo: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbo) == kCVReturnSuccess, let pb = pbo else { return }
-        var cvt: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, outW, outH, 0, &cvt)
-        guard let cvt, let dst = CVMetalTextureGetTexture(cvt), let cb = q.makeCommandBuffer() else { return }
-        sem.wait()
-        let clr = MTLRenderPassDescriptor(); clr.colorAttachments[0].texture = dst; clr.colorAttachments[0].loadAction = .clear
-        clr.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); clr.colorAttachments[0].storeAction = .store
-        cb.makeRenderCommandEncoder(descriptor: clr)?.endEncoding()
-        let now = CACurrentMediaTime()
-        for (_, r, rect) in panes(st, views) {
-            #if os(macOS)
-            let y0 = (union.maxY - rect.maxY) * k
-            #else
-            let y0 = (rect.minY - union.minY) * k
-            #endif
-            let x0 = (rect.minX - union.minX) * k
-            let w = max(1, Int((rect.width * k).rounded())), h = max(1, Int((rect.height * k).rounded()))
-            let id = ObjectIdentifier(r)
-            var t = quickTex[id]
-            if t == nil || t!.width != w || t!.height != h {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
-                t = r.device.makeTexture(descriptor: d); quickTex[id] = t
-            }
-            guard let tex = t else { continue }
-            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
-            let keep = r.pxPerPt, kw = r.paneW, kh = r.paneH; r.pxPerPt = k     // 線の太さなどを、画面と同じ見え方に（描いたら画面の値にもどす）
-            r.encode(cb, rpd, w, h, now: now, dt: 0)
-            r.pxPerPt = keep; r.paneW = kw; r.paneH = kh
-            let sx = max(0, Int(x0.rounded())), sy = max(0, Int(y0.rounded()))
-            let cw = min(w, outW - sx), ch = min(h, outH - sy)
-            guard cw > 0, ch > 0, let bl = cb.makeBlitCommandEncoder() else { continue }
-            bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: cw, height: ch, depth: 1),
-                    to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: sx, y: sy, z: 0))
-            bl.endEncoding()
-        }
-        frames += 1
-        let sm = sem
-        cb.addCompletedHandler { [wq] _ in
-            wq.async { _ = cvt; self.feed(ad, vi, pb, dt, move); sm.signal() }
-        }
-        cb.commit()
+        var cvo: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, outW, outH, 0, &cvo)
+        guard let cvt = cvo, let dst = CVMetalTextureGetTexture(cvt) else { return }
+        sem.wait()                                                           // 先に出したコマが 3 つたまっていたら、1 つ終わるまで待つ
+        liveFrame = LiveFrame(pb: pb, cvt: cvt, dst: dst, ad: ad, vi: vi)
     }
-    private var quickTex: [ObjectIdentifier: MTLTexture] = [:]
+    /// 窓が描いた直後（同じ命令の束の中で）：描いた絵を動画の板の、窓の場所へ写す
+    func liveBlit(_ cb: MTLCommandBuffer, _ tex: MTLTexture, _ r: OrigamiRenderer, _ view: MTKView) {
+        guard let f = liveFrame, view.bounds.width > 1, view.window != nil, liveViews.contains(where: { $0.v === view }) else { return }
+        let rect = view.convert(view.bounds, to: nil)
+        let kd = Double(tex.width) / Double(view.bounds.width)
+        #if os(macOS)
+        let y0 = (union.maxY - rect.maxY) * kd
+        #else
+        let y0 = (rect.minY - union.minY) * kd
+        #endif
+        let sx = max(0, Int(((rect.minX - union.minX) * kd).rounded())), sy = max(0, Int(y0.rounded()))
+        let cw = min(tex.width, outW - sx), ch = min(tex.height, outH - sy)
+        guard cw > 0, ch > 0, tex.pixelFormat == f.dst.pixelFormat, let bl = cb.makeBlitCommandEncoder() else { return }
+        bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: cw, height: ch, depth: 1),
+                to: f.dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: sx, y: sy, z: 0))
+        bl.endEncoding()
+        f.n += 1
+        cb.addCompletedHandler { [wq] _ in wq.async { f.done += 1; self.tryFeed(f) } }
+    }
+    /// 記録の 1 コマのあと：この回に描いた窓の数がそろったら足す（1 つも描かなかった時は、前のコマを長くする）
+    private func endLive(dt: Double, move: Bool) {
+        guard let f = liveFrame else { liveMove = liveMove || move; liveCarry += dt; return }   // 入れなかったコマの時間と動きは次のコマへ持ちこす
+        liveFrame = nil; frames += 1
+        let mv = move || liveMove, d = dt + liveCarry; liveMove = false; liveCarry = 0
+        if f.n == 0 { sem.signal(); wq.async { self.extend(d) }; return }
+        wq.async { f.expected = f.n; f.dt = d; f.mv = mv; self.tryFeed(f) }
+    }
+    private func tryFeed(_ f: LiveFrame) {
+        guard !f.fed, f.expected >= 0, f.done >= f.expected else { return }
+        f.fed = true; _ = f.cvt
+        feed(f.ad, f.vi, f.pb, f.dt, f.mv); sem.signal()
+    }
+    /// 書く糸：コマを足さずに時間だけ進める（今の止まり、または前のコマを長く）
+    private func extend(_ dt0: Double) {
+        let dt = max(0, min(0.25, dt0))
+        if eHold != nil { eHeld += dt } else if eT > 0 { eT += dt }
+    }
     /// 書く糸：1 コマを eT に置いて、dur だけ進める
     private func put(_ ad: AVAssetWriterInputPixelBufferAdaptor, _ vi: AVAssetWriterInput, _ pb: CVPixelBuffer, _ dur: Double) {
         guard dur > 1e-4 else { return }
@@ -668,7 +690,10 @@ final class OrigamiRecorder: ObservableObject {
         eHold = nil; eHeld = 0; eRun = 0; put(ad, vi, pb, dt)
     }
     private func stopQuick(save: Bool, note: String) {
-        quickOn = false; recs = []; quickTex = [:]
+        quickOn = false; recs = []
+        for w in liveViews { w.v?.framebufferOnly = true }; liveViews = []
+        if let f = liveFrame { liveFrame = nil; if f.n == 0 { sem.signal() } else { wq.async { f.expected = f.n; self.tryFeed(f) } } }
+        let carry = liveCarry; liveCarry = 0; if carry > 0 { wq.async { self.extend(carry) } }
         guard let wr = writer, let ad = adaptor, let vi = vIn else { writing = false; return }
         let u = url, sm = sem
         writer = nil; vIn = nil; adaptor = nil; queue = nil
@@ -849,70 +874,204 @@ extension OrigamiRecorder {
     }
     func closeHost() {
         guard let w = hostWin else { return }
-        w.orderOut(nil); w.contentView = nil
+        w.orderOut(nil); w.contentView = nil; w.close()
         hostWin = nil; hostView = nil; hostPanes = []
+        probeBuf = []; probePrev = []; uiB = []; uiW = []; uiTex = nil
     }
 
-    /// UI ごとの 1 コマ：絵の窓を描いて板に貼り、画面を丸ごと写して、作り物のカーソルを描いて足す
+    /// UI ごとの 1 コマ：
+    ///   ① 絵の窓を GPU で描く（読みもどさない）
+    ///   ② パネル・ボタンの絵（絵の窓の所は抜いた絵）は、縮めた絵で変わったかを見て、変わった時だけ 4K で写し直す。
+    ///      絵の窓の上の札・ボタンは、窓の下地を黒・白で 2 回写して、その差から すけ具合 を取り出す
+    ///   ③ GPU で 絵の窓 → パネルの絵（すけ具合で重ねる）、終わったら作り物のカーソルを描いて足す
     func captureHost(_ st: OrigamiState, now: Double, dt: Double, mouse: RecMouse?) {
-        guard let hv = hostView, let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool else { return }
+        guard let hv = hostView, let ad = adaptor, let vi = vIn, let pool = ad.pixelBufferPool, let cache, let q = queue, let dev = Optional(q.device) else { return }
+        let c0 = CACurrentMediaTime()
         hv.layoutSubtreeIfNeeded()
         hostPanes.removeAll { $0.v == nil }
-        var sent: [(RecPaneView, MTLTexture, MTLCommandBuffer, Int, Int)] = []   // まとめて GPU に出してから、まとめて待つ
-        for wp in hostPanes {
-            guard let p = wp.v, let r = p.r, p.window != nil, !p.isHiddenOrHasHiddenAncestor, p.bounds.width > 2, p.bounds.height > 2 else { continue }
-            let w = Int((p.bounds.width * k).rounded()), h = Int((p.bounds.height * k).rounded())
-            if p.tex == nil || p.tex!.width != w || p.tex!.height != h {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
-                p.tex = r.device.makeTexture(descriptor: d)
-            }
-            guard let tex = p.tex, let cb = r.queue.makeCommandBuffer() else { continue }
-            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
-            Self.encodeOwnCam(r, &p.dist, &p.center, start: camStart(r.vix), cb, rpd, w, h, now: now, dt: dt, k: k)
-            cb.commit(); sent.append((p, tex, cb, w, h))
-        }
-        for (p, tex, cb, w, h) in sent {
-            cb.waitUntilCompleted()
-            let bpr = w * 4
-            var data = Data(count: bpr * h)
-            data.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: bpr, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
-            guard let prov = CGDataProvider(data: data as CFData),
-                  let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                                    provider: prov, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { continue }
-            CATransaction.begin(); CATransaction.setDisableActions(true); p.layer?.contents = img; CATransaction.commit()
-        }
-        hv.displayIfNeeded()
+        let ps = hostPanes.compactMap { $0.v }.filter { $0.r != nil && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 2 && $0.bounds.height > 2 }
         var pbo: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbo) == kCVReturnSuccess, let pb = pbo else { return }
-        CVPixelBufferLockBaseAddress(pb, [])
-        if let base = CVPixelBufferGetBaseAddress(pb),
-           let ctx = CGContext(data: base, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
-            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
-            ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
-            if hostFlip { ctx.translateBy(x: 0, y: hostSize.height); ctx.scaleBy(x: 1, y: -1) }
-            hv.layer?.render(in: ctx)
-            if hostFlip { ctx.scaleBy(x: 1, y: -1); ctx.translateBy(x: 0, y: -hostSize.height) }
-            drawCursor(ctx, mouse, t: Double(frames) / Double(Self.fps))
+        var cvo: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, outW, outH, 0, &cvo)
+        guard let cvt = cvo, let dst = CVMetalTextureGetTexture(cvt), let cb = q.makeCommandBuffer() else { return }
+        sem.wait()
+        // ① 絵の窓（窓ごとの命令の束。終わったら合わせる束が待つ）
+        var paneRects: [(RecPaneView, CGRect, MTLTexture)] = []             // 窓・動画の画素の場所（上が 0）・絵
+        if hostEvent == nil { hostEvent = dev.makeEvent() }
+        guard let ev = hostEvent else { sem.signal(); return }
+        for p in ps {
+            guard let r = p.r else { continue }
+            let rc = p.convert(p.bounds, to: nil)
+            let w = Int((rc.width * k).rounded()), h = Int((rc.height * k).rounded())
+            if p.tex == nil || p.tex!.width != w || p.tex!.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+                p.tex = r.device.makeTexture(descriptor: d)
+            }
+            guard let tex = p.tex, let pcb = r.queue.makeCommandBuffer() else { continue }
+            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = tex; rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
+            Self.encodeOwnCam(r, &p.dist, &p.center, start: camStart(r.vix), pcb, rpd, w, h, now: now, dt: dt, k: k)
+            hostEvN += 1; pcb.encodeSignalEvent(ev, value: hostEvN); pcb.commit()
+            cb.encodeWaitForEvent(ev, value: hostEvN)
+            let y0 = (hostSize.height - rc.maxY) * k
+            paneRects.append((p, CGRect(x: (rc.minX * k).rounded(), y: y0.rounded(), width: CGFloat(w), height: CGFloat(h)), tex))
         }
-        CVPixelBufferUnlockBaseAddress(pb, [])
-        var waited = 0
-        while !vi.isReadyForMoreMediaData && waited < 500 { usleep(2000); waited += 1 }
-        if vi.isReadyForMoreMediaData, ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(Self.fps))) { frames += 1 }
-        if PerfTest.on && frames == 60, let d = ProcessInfo.processInfo.environment["ORIGAMI_RECDIR"] {   // 確かめ：1 コマを PNG に
-            CVPixelBufferLockBaseAddress(pb, .readOnly)
-            if let base = CVPixelBufferGetBaseAddress(pb), let c2 = CGContext(data: base, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), let im = c2.makeImage(),
-               let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: d + "/ui_frame.png") as CFURL, "public.png" as CFString, 1, nil) { CGImageDestinationAddImage(dst, im, nil); CGImageDestinationFinalize(dst) }
-            CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+        let t1 = CACurrentMediaTime()
+        // ② パネルの絵：変わった時だけ写し直す
+        hv.displayIfNeeded()
+        let changed = uiProbe(hv, ps)
+        if changed || uiTex == nil { uiRebuild(hv, ps, paneRects.map { $0.1 }, dev) }
+        let t2 = CACurrentMediaTime()
+        // ③ 合わせる：絵の窓を写して、上にパネルの絵（すけ具合つき）
+        if let bl = cb.makeBlitCommandEncoder() {
+            for (_, r, tex) in paneRects {
+                let sx = max(0, Int(r.minX)), sy = max(0, Int(r.minY)), cw = min(tex.width, outW - sx), ch = min(tex.height, outH - sy)
+                guard cw > 0, ch > 0 else { continue }
+                bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: cw, height: ch, depth: 1),
+                        to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: sx, y: sy, z: 0))
+            }
+            bl.endEncoding()
+        }
+        if let ut = uiTex, let pipe = compPipe(dev) {
+            let rpd = MTLRenderPassDescriptor(); rpd.colorAttachments[0].texture = dst; rpd.colorAttachments[0].loadAction = paneRects.isEmpty ? .clear : .load
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rpd.colorAttachments[0].storeAction = .store
+            if let en = cb.makeRenderCommandEncoder(descriptor: rpd) {
+                en.setRenderPipelineState(pipe); en.setFragmentTexture(ut, index: 0)
+                en.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4); en.endEncoding()
+            }
+        }
+        // 作り物のカーソル：場所と波紋は今決めて、描くのは GPU が終わってから（書く糸で）
+        let cur = cursorNow(mouse, t: Double(frames) / Double(Self.fps))
+        let idx = frames; frames += 1
+        let fps = Self.fps, sm = sem, w = outW, h = outH, kk = k, hs = hostSize
+        let dump = PerfTest.on && idx == 60 ? ProcessInfo.processInfo.environment["ORIGAMI_RECDIR"] : nil
+        cb.addCompletedHandler { [wq] _ in
+            wq.async {
+                _ = cvt
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let base = CVPixelBufferGetBaseAddress(pb),
+                   let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+                    ctx.scaleBy(x: CGFloat(kk), y: CGFloat(kk))
+                    Self.drawCursor(ctx, cur)
+                    if let d = dump, let im = ctx.makeImage(), let ds = CGImageDestinationCreateWithURL(URL(fileURLWithPath: d + "/ui_frame.png") as CFURL, "public.png" as CFString, 1, nil) {   // 確かめ：1 コマを PNG に
+                        CGImageDestinationAddImage(ds, im, nil); CGImageDestinationFinalize(ds)
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                _ = hs
+                var waited = 0
+                while !vi.isReadyForMoreMediaData && waited < 500 { usleep(2000); waited += 1 }
+                if vi.isReadyForMoreMediaData { _ = ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(idx), timescale: CMTimeScale(fps))) }
+                sm.signal()
+            }
+        }
+        cb.commit()
+        if PerfTest.on {
+            uiStat.0 += t1 - c0; uiStat.1 += t2 - t1; uiStat.2 += changed ? 1 : 0; uiStat.3 += 1
+            if uiStat.3 == 60 { print(String(format: "録画の確かめ（UI ごと）：1 コマ 絵の窓を出す %.1f・パネル %.1f ミリ秒・写し直し %d / 60 コマ", uiStat.0 / 60 * 1000, uiStat.1 / 60 * 1000, uiStat.2)); uiStat = (0, 0, 0, 0) }
         }
     }
 
-    /// 作り物のマウスカーソル：記録した場所を、裏の窓の同じ所へ（絵の窓の上なら、その絵の窓の中の割合で）。押した時は波紋
-    private func drawCursor(_ ctx: CGContext, _ m: RecMouse?, t: Double) {
-        guard let m else { wasDown = false; return }
+    /// 縮めた絵（画面の 1/4 の細かさ）で、パネル・ボタンが前のコマから変わったか（絵の窓の所は黒にして見る）
+    private func uiProbe(_ hv: NSView, _ ps: [RecPaneView]) -> Bool {
+        let s = 0.5, w = Int(Double(hostSize.width) * s), h = Int(Double(hostSize.height) * s)
+        if probeBuf.count != w * h * 4 { probeBuf = [UInt8](repeating: 0, count: w * h * 4); probePrev = [] }
+        setPaneBG(ps, .black)
+        probeBuf.withUnsafeMutableBytes { b in
+            guard let ctx = CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.scaleBy(x: CGFloat(s), y: CGFloat(s))
+            if hostFlip { ctx.translateBy(x: 0, y: hostSize.height); ctx.scaleBy(x: 1, y: -1) }
+            hv.layer?.render(in: ctx)
+        }
+        let ch = probeBuf != probePrev
+        if ch { probePrev = probeBuf }
+        return ch
+    }
+    private func setPaneBG(_ ps: [RecPaneView], _ c: NSColor) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for p in ps { p.layer?.contents = nil; p.layer?.backgroundColor = c.cgColor }
+        CATransaction.commit()
+    }
+    /// パネルの絵を 4K で写し直す：絵の窓の下地を黒で 1 回（色）、白で 1 回（絵の窓の所だけ）写して、すけ具合 = 1 −（白 − 黒）
+    private func uiRebuild(_ hv: NSView, _ ps: [RecPaneView], _ rects: [CGRect], _ dev: MTLDevice) {
+        let w = outW, h = outH, bpr = w * 4
+        if uiB.count != bpr * h { uiB = [UInt8](repeating: 0, count: bpr * h); uiW = [UInt8](repeating: 0, count: bpr * h) }
+        func shoot(_ buf: inout [UInt8], _ c: NSColor, clip: Bool) {
+            setPaneBG(ps, c)
+            buf.withUnsafeMutableBytes { b in
+                guard let ctx = CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
+                if clip {                                                     // 絵の窓の所だけ（動画の画素は上が 0、CG は下が 0）
+                    ctx.clip(to: rects.map { CGRect(x: $0.minX, y: CGFloat(h) - $0.maxY, width: $0.width, height: $0.height) })
+                }
+                ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
+                if hostFlip { ctx.translateBy(x: 0, y: hostSize.height); ctx.scaleBy(x: 1, y: -1) }
+                hv.layer?.render(in: ctx)
+            }
+        }
+        shoot(&uiB, .black, clip: false)
+        if !rects.isEmpty { shoot(&uiW, .white, clip: true) }
+        setPaneBG(ps, .black)
+        // 絵の窓の所：色は黒の時の絵（黒の上に重ねた＝すけ具合を掛けた色）、すけ具合 = 1 −（白 − 黒）
+        uiB.withUnsafeMutableBufferPointer { B in
+            uiW.withUnsafeBufferPointer { W in
+                for r in rects {
+                    let x0 = max(0, Int(r.minX)), x1 = min(w, Int(r.maxX)), y0 = max(0, Int(r.minY)), y1 = min(h, Int(r.maxY))
+                    guard x1 > x0, y1 > y0 else { continue }
+                    for y in y0..<y1 {
+                        var o = y * bpr + x0 * 4
+                        for _ in x0..<x1 {
+                            let d = Int(W[o + 1]) - Int(B[o + 1])            // 緑で見る（白と黒の差）
+                            B[o + 3] = UInt8(max(0, min(255, 255 - d)))
+                            o += 4
+                        }
+                    }
+                }
+            }
+        }
+        if uiTex == nil || uiTex!.width != w || uiTex!.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            d.usage = [.shaderRead]; d.storageMode = .shared
+            uiTex = dev.makeTexture(descriptor: d)
+        }
+        uiB.withUnsafeBytes { uiTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: bpr) }
+    }
+    /// パネルの絵を重ねる道具（すけ具合を掛けた色をそのまま重ねる）
+    private func compPipe(_ dev: MTLDevice) -> MTLRenderPipelineState? {
+        if let p = compPipeState { return p }
+        let src = """
+        #include <metal_stdlib>
+        using namespace metal;
+        struct VO { float4 p [[position]]; float2 uv; };
+        vertex VO recCompV(uint vid [[vertex_id]]) {
+            float2 q[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
+            VO o; o.p = float4(q[vid], 0, 1); o.uv = float2((q[vid].x + 1) * 0.5, 1 - (q[vid].y + 1) * 0.5); return o;
+        }
+        fragment float4 recCompF(VO i [[stage_in]], texture2d<float> t [[texture(0)]]) {
+            constexpr sampler s(filter::nearest); return t.sample(s, i.uv);
+        }
+        """
+        guard let lib = try? dev.makeLibrary(source: src, options: nil) else { return nil }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = lib.makeFunction(name: "recCompV"); d.fragmentFunction = lib.makeFunction(name: "recCompF")
+        let ca = d.colorAttachments[0]!
+        ca.pixelFormat = .bgra8Unorm; ca.isBlendingEnabled = true
+        ca.sourceRGBBlendFactor = .one; ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        ca.sourceAlphaBlendFactor = .one; ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        compPipeState = try? dev.makeRenderPipelineState(descriptor: d)
+        return compPipeState
+    }
+
+    /// 作り物のマウスカーソルの場所と波紋（記録した場所を、裏の窓の同じ所へ。絵の窓の上なら、その絵の窓の中の割合で）
+    struct CursorNow { var p: CGPoint; var down: Bool; var rings: [(u: CGFloat, p: CGPoint)] }
+    private func cursorNow(_ m: RecMouse?, t: Double) -> CursorNow? {
+        guard let m else { wasDown = false; return nil }
         var p = CGPoint(x: m.p.x * hostSize.width, y: m.p.y * hostSize.height)
         if m.pane >= 0, let hp = hostPanes.compactMap({ $0.v }).first(where: { $0.n * 10 + $0.role == m.pane && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }) {
             let hr = hp.convert(hp.bounds, to: nil)
@@ -921,12 +1080,18 @@ extension OrigamiRecorder {
         if m.down && !wasDown { clicks.append((t, p)) }
         wasDown = m.down
         clicks.removeAll { t - $0.t > 0.5 }
-        for c in clicks {                                                   // 押した所の波紋
-            let u = CGFloat((t - c.t) / 0.5), rr = 6 + 22 * u
-            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9 * (1 - u))); ctx.setLineWidth(2.2)
-            ctx.strokeEllipse(in: CGRect(x: c.p.x - rr, y: c.p.y - rr, width: 2 * rr, height: 2 * rr))
+        return CursorNow(p: p, down: m.down, rings: clicks.map { (CGFloat((t - $0.t) / 0.5), $0.p) })
+    }
+    /// カーソルを描く（ctx は 1 ポイント＝1、下が 0）
+    static func drawCursor(_ ctx: CGContext, _ c: CursorNow?) {
+        guard let c else { return }
+        let p = c.p
+        for r in c.rings {                                                  // 押した所の波紋
+            let rr = 6 + 22 * r.u
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9 * (1 - r.u))); ctx.setLineWidth(2.2)
+            ctx.strokeEllipse(in: CGRect(x: r.p.x - rr, y: r.p.y - rr, width: 2 * rr, height: 2 * rr))
         }
-        if m.down { ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22)); ctx.fillEllipse(in: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22)) }
+        if c.down { ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22)); ctx.fillEllipse(in: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22)) }
         // 矢印（先が p。上が +y）
         let pts: [CGPoint] = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: -17), CGPoint(x: 4.2, y: -13.2), CGPoint(x: 7.2, y: -20), CGPoint(x: 10, y: -18.8), CGPoint(x: 7.1, y: -12.1), CGPoint(x: 12.2, y: -12.1)]
         let path = CGMutablePath(); path.addLines(between: pts.map { CGPoint(x: p.x + $0.x, y: p.y + $0.y) }); path.closeSubpath()

@@ -482,7 +482,7 @@ struct AsmPoseSection: View {
                 .padding(8).background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             }
             Btn("今の展開図をこの向きに") { st.unfApplyNow() }.help("今の形を、選んだ開く向きへなめらかに回す")
-            Text("組む時は後半で回りながら選んだ向きに着地し、開く時は開きながら選んだ向きへ回る。4 次元のかたむき（X-W・Y-W・Z-W）が残っていると、展開図はゆがんで見える（4 次元の中の平らな展開図を、ななめから見ているため。紙をななめから見ると正方形が平行四辺形に見えるのと同じ）")
+            axText("組む時は後半で回りながら選んだ向きに着地し、開く時は開きながら選んだ向きへ回る。4 次元のかたむき（X-W・Y-W・Z-W）が残っていると、展開図はゆがんで見える（4 次元の中の平らな展開図を、ななめから見ているため。紙をななめから見ると正方形が平行四辺形に見えるのと同じ）")
                 .font(.caption2).foregroundStyle(UIC.sub).fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -16,6 +16,7 @@ final class BallSim {
     var hits: [BallHit] = [], roll: [Double] = [], time = 0.0
     var pole: [SIMD4<Double>] = []                                    // 球層レインボーの極：進む向きへ なめらかに回る（はね返ると柄が変わる）
     static let hitMax = 1500
+    var hitCap = BallSim.hitMax                                       // 残す点の数（壁の点だけの時は多く）
     var bumps: [BallBump] = [], bumpCount = 0                         // 玉どうしがぶつかった所（はね返り）と回数
     static let bumpMax = 400
     var gvec = SIMD4<Double>(0, 0, 0, -6)                             // 重力（箱の向き。3 次元の時は x・y・z だけ）
@@ -75,7 +76,7 @@ final class BallSim {
                             if billiard && abs(v[i][a]) > 0.15 {
                                 var c = p[i]; c[a] = sg * H
                                 hits.append(BallHit(p: c, ax: a, sg: sg, ball: i, t: time, cen: p[i]))
-                                if hits.count > Self.hitMax { hits.removeFirst(hits.count - Self.hitMax) }
+                                if hits.count > hitCap { hits.removeFirst(hits.count - hitCap) }
                             }
                             v[i][a] = -v[i][a] * rs
                         }
@@ -192,6 +193,8 @@ extension OrigamiState {
             let r = bilR * Self.half
             balls4.r = r; balls3.r = r
             for sim in [balls4, balls3] { for i in sim.rad.indices { sim.rad[i] = r } }   // つまみで大きさを変えたら、入っている玉も
+            let cap = bilWall && bilWallDots ? 6000 : BallSim.hitMax          // 録画（記録）は点が増えるたびに配列ごと残すので、多すぎないように
+            for sim in [balls4, balls3] { sim.hitCap = cap; if sim.hits.count > cap { sim.hits.removeFirst(sim.hits.count - cap) } }
             balls4.step(dt); balls3.step(dt)
             ballsRev &+= 1
             return
@@ -314,6 +317,7 @@ extension OrigamiRenderer {
         let k = st.intVis, rainbow = st.bilColor != 1
         var sph: [IntSphere] = [], marks: [TLBall] = []
         func hueRGB(_ h: Double) -> SIMD3<Float> { OrigamiState.hsl(h, 0.85, 0.6) }
+        let dotsOnly = st.bilWall && st.bilWallDots, wallAx = min(st.bilWallAx, sim.dim - 1)   // 壁の点だけ：打ち合う 2 つの壁の点のほか（横の壁・玉どうし）は出さない。玉と道の線はそのまま
         for i in sim.p.indices {
             let q = sim.p[i], r = sim.rad[i], spin = i < sim.roll.count ? sim.roll[i] : 0
             var s: IntSphere? = nil
@@ -338,8 +342,8 @@ extension OrigamiRenderer {
             guard let i = slots.firstIndex(of: key), i < cc.count else { return st.axisColor(ax, n) }
             return OrigamiState.rgb(cc[i])
         }
-        for (j, h) in hs.enumerated() {
-            let age = Double(nh - 1 - j) / Double(max(1, BallSim.hitMax - 1)), fresh = max(0, 1 - (now - h.t) / 0.5)
+        for (j, h) in hs.enumerated() where !dotsOnly || h.ax == wallAx {
+            let age = Double(nh - 1 - j) / Double(max(1, sim.hitCap - 1)), fresh = max(0, 1 - (now - h.t) / 0.5)
             let base: SIMD3<Float> = st.bilMarkCol == 0 ? st.axisColor(h.ax, n) : st.bilMarkCol == 1 ? cellRGB(h.ax, h.sg) : hueRGB(h.ball < sim.hue.count ? sim.hue[h.ball] : 0)
             let a = Float((0.95 - 0.6 * age) * k)
             let col = simd_min(SIMD3<Float>(repeating: 1), base * (1 + Float(fresh)) + SIMD3<Float>(repeating: Float(0.5 * fresh)))
@@ -347,7 +351,7 @@ extension OrigamiRenderer {
         }
         // 玉どうしがぶつかった所：白っぽい金の点。ぶつかった瞬間は大きくピカッと（古いほどうすく）
         let nb = sim.bumps.count
-        for (j, b) in sim.bumps.enumerated() {
+        for (j, b) in sim.bumps.enumerated() where !dotsOnly {
             let age = Double(nb - 1 - j) / Double(max(1, BallSim.bumpMax - 1)), fresh = max(0, 1 - (now - b.t) / 0.7)
             let a = Float((0.95 - 0.55 * age) * k)
             let col = simd_min(SIMD3<Float>(repeating: 1), SIMD3<Float>(1.0, 0.92, 0.65) * (1 + Float(fresh)))
@@ -386,6 +390,7 @@ extension OrigamiRenderer {
     ///   まとめると (X − X₀)ᵀM(X − X₀) ≤ ρ（M ＝ (|a|² − r²)I − a₃a₃ᵀ）。a₃ の向きの半径は √(ρ／(a_w² − r²))、垂直な 2 本は √(ρ／(|a|² − r²))。
     ///   平行投影の時は、そのまま半径 r の球
     func ball4Shadow(_ c4: SIMD4<Double>, _ r: Double, alpha: Double) -> IntSphere? {
+        if st.wsSC > 0 { return ball4Mapped(c4, r, alpha: alpha) }       // 奥を出している（見取り図のずれがある）時は、箱と同じ写し方で形も
         let cv = st.m4 * c4, D = st.camW, pb = st.projBlend
         if pb > 0.5 {
             let C = SIMD3(cv.x, cv.y, cv.z) + st.wsShiftBox(c4)
@@ -403,6 +408,31 @@ extension OrigamiRenderer {
         let L1 = (rho / den).squareRoot(), L2 = (rho / cc).squareRoot()
         let X0s = X0 + st.wsShiftBox(c4)                                  // 見取り図のずれ
         return Self.ellipsoid(X0s, [X0s + u1 * L1, X0s + u2 * L2, X0s + u3 * L2], spin: 0, alpha: alpha)
+    }
+    /// 奥を出している時の 4 次元の玉（2026-12-08、ユーザー「3D の玉はゆがむのに 4D はゆがまない」）：
+    ///   箱の壁と同じ写し方（place）で、玉の真ん中と x・y・z・w の 4 方向の端を写し、玉のまわりはまっすぐな写しとみなす。
+    ///   4 本の写った向き j から形の行列 S ＝ Σ j jᵀ を作り、その平方根（対称）を 3 本の軸にする
+    ///   → w を出した向きにだけ √(1 ＋ 出した長さ²) 倍のびて、ほかの向きは玉の大きさのまま（左の 3D の玉と同じ考え）
+    func ball4Mapped(_ c4: SIMD4<Double>, _ r: Double, alpha: Double) -> IntSphere? {
+        func X(_ q: SIMD4<Double>) -> SIMD3<Double> { st.place([q.x, q.y, q.z, q.w], 4).0 }
+        let C = X(c4)
+        var S = simd_double3x3(0)
+        for a in 0..<4 {
+            var e = SIMD4<Double>(0, 0, 0, 0); e[a] = r
+            let j = (X(c4 + e) - X(c4 - e)) * 0.5
+            S += simd_double3x3(columns: (j * j.x, j * j.y, j * j.z))
+        }
+        // 対称な平方根（Denman–Beavers のくり返し）。S がほぼつぶれている時のために、少しだけ足しておく
+        let tr = S[0][0] + S[1][1] + S[2][2]
+        guard tr > 1e-12 else { return nil }
+        S += simd_double3x3(diagonal: SIMD3(repeating: tr * 1e-6))
+        var Y = S, Z = matrix_identity_double3x3
+        for _ in 0..<14 {
+            let Yi = Y.inverse, Zi = Z.inverse
+            Y = (Y + Zi) * 0.5; Z = (Z + Yi) * 0.5
+        }
+        guard Y.columns.0.x.isFinite, Y.columns.1.y.isFinite, Y.columns.2.z.isFinite else { return nil }
+        return Self.ellipsoid(C, [C + Y.columns.0, C + Y.columns.1, C + Y.columns.2], spin: 0, alpha: alpha)
     }
     /// 玉を描く。4D のミニ超球は、w の輪切り（3D の玉）を何枚か重ねて半透明で（積分の超球と同じ見せ方）：
     ///   輪切りは w の高さごとに大きさと写る所が変わるので、ゆがんだ立方体（横の胞）にめりこんで見え、壁には 1 点でしか触れていないのがわかる。
