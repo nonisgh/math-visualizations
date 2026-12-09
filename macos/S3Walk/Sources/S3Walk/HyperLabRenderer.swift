@@ -33,6 +33,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 今いる所の印（全体像は別に選べる。−1 ならふつうと同じ）
     var cur: Int { overview && st.ovCursor >= 0 ? st.ovCursor : st.cursor }
     /// ヘビーモードで描くか（小さい地図は普通のまま）
+    static var rigidKappa: Float = 40                                 // なめらかの剛体の濃さ（弦の長さ × 進んだ長さ にかける。大きいほど 浅い所で止まる）
     static var fogOff = false                                         // 確かめ用：なめらかの もやの玉を使わず、殻で描く（前の見え方と比べる）
     static var benchSkip = ""                                         // 測るだけ（--hyperbench の S3_SKIP）：faces・wires を描かずに重さを比べる
     var heavyHere: Bool { st.heavy && !overview && !diveWipe && side == .right }
@@ -126,6 +127,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
     }
     lazy var starBuf: MTLBuffer? = { let s = Renderer.starList; return device.makeBuffer(bytes: s, length: MemoryLayout<StarGPU>.stride * s.count) }()
+    var rigidPipe: MTLRenderPipelineState!                              // なめらかの「剛体」（詰めた時。solidf）
     var fogPipe: MTLRenderPipelineState!                                // なめらかの「もやの玉」（1 枚の板の上で、画素ごとに視線の色を集める。fogf）
     var cometOverPipe: MTLRenderPipelineState!                          // 光の玉を、足し合わせでなく上にのせる（明るいもやの上でも白く飛ばず、色が出る）
     var cometPipe: MTLRenderPipelineState!
@@ -195,7 +197,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         for a in 0..<sa { for b in 0..<sb { mesh += [rq(a, b), rq(a + 1, b), rq(a + 1, b + 1), rq(a, b), rq(a + 1, b + 1), rq(a, b + 1)] } }
         ringMeshCount = mesh.count
         ringMesh = mesh.withUnsafeBytes { d.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); cometOverPipe = pipe(true, "cmv", "cmf"); fogPipe = pipe(true, "hlv", "fogf"); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf"); gskyPipe = pipe(true, "dsv", "gskyf")
+        rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); cometOverPipe = pipe(true, "cmv", "cmf"); fogPipe = pipe(true, "hlv", "fogf"); rigidPipe = pipe(true, "hlv", "solidf"); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf"); gskyPipe = pipe(true, "dsv", "gskyf")
         let bp = MTLRenderPipelineDescriptor(); bp.vertexFunction = lib.makeFunction(name: "bgv"); bp.fragmentFunction = lib.makeFunction(name: "bgf")
         bp.colorAttachments[0].pixelFormat = .bgra8Unorm; bgMakePipe = try! d.makeRenderPipelineState(descriptor: bp)
         let dp = MTLRenderPipelineDescriptor(); dp.vertexFunction = lib.makeFunction(name: "dsv"); dp.fragmentFunction = lib.makeFunction(name: "dsf")
@@ -328,7 +330,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func rightZScreen() -> SIMD2<Double> {
         let yaw = st.viewYaw, pit = st.viewPitch
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         let t = SIMD2<Double>(Rr.z, Ur.z)
         return simd_length(t) > 1e-6 ? simd_normalize(t) : SIMD2<Double>(-0.7, -0.7)
     }
@@ -339,7 +341,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func d5Cam() -> simd_quatd {
         let yaw = st.d5Yaw, pit = st.d5Pitch
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         return simd_quatd(simd_double3x3(rows: [Rr, Ur, f]))
     }
     func d5(_ m: SIMD4<Double>) -> SIMD3<Double> {
@@ -357,14 +359,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func rightAxis3D(_ i: Int, _ cam: (Double, Double)? = nil) -> SIMD3<Double> {
         let (yaw, pit) = cam ?? (st.viewYaw, st.viewPitch)
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         return SIMD3<Double>(Rr[i], Ur[i], f[i])
     }
     /// 左の球のカメラ（行：右・上・目の向き＝原点から目へ）。正面なら単位行列
     func leftCamM() -> simd_double3x3 {
         let yaw = st.lViewYaw, pit = st.lViewPitch
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         return simd_double3x3(rows: [Rr, Ur, f])
     }
     /// 輪郭（lzw 8）の「正円の向きから見る」：層の影（パンケーキ）はどれも同じ向きの、よこ r・r で厚みだけうすい回転楕円体。
@@ -407,9 +409,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var coneLineStart = 0, coneLineEnd = 0
     /// 正 120 胞体（投影（新）・輪郭）のガラスの範囲と、回る線（rotLines・rotGlow）：輪郭の外側を円にもどす時、輪と同じ変形をかける
     var p3GlassStart = 0, p3GlassEnd = 0
+    var smGrid: [SIMD3<Double>] = []                                 // その玉の点（投影（新）・輪郭の時だけ）：輪郭の外側を円にもどす時に、輪のかわりに大きさを測る
+    var smGlassEnd = 0                                               // なめらかの左の玉（半透明）：glass の先頭からここまで。奥の面 → 中の線 → 手前の面 の順に描く
+    static var smBallA: Float = 0.58                                 // その玉の濃さ（1 ＝ 透けない）
     func fitOutline() {
         outK = matrix_identity_double3x3
-        guard st.lzw == 8 && st.outlineRound, !rings.isEmpty else { return }
+        guard st.lzw == 8 && st.outlineRound, !rings.isEmpty || !smGrid.isEmpty else { return }
         let v = simd_normalize(leftEye())
         var b1 = simd_cross(v, SIMD3<Double>(0, 1, 0)); if simd_length(b1) < 1e-6 { b1 = simd_cross(v, SIMD3<Double>(1, 0, 0)) }
         b1 = simd_normalize(b1); let b2 = simd_cross(v, b1)
@@ -422,6 +427,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let c2 = SIMD2(simd_dot(c, b1), simd_dot(c, b2)), p1 = SIMD2(simd_dot(e1, b1), simd_dot(e1, b2)), p2 = SIMD2(simd_dot(e2, b1), simd_dot(e2, b2))
             for k in 0..<N { let u = dirs[k], a = simd_dot(p1, u), b = simd_dot(p2, u); h[k] = max(h[k], simd_dot(c2, u) + (a * a + b * b).squareRoot()) }   // だ円の支え関数
         }
+        for P in smGrid { let c2 = SIMD2<Double>(simd_dot(P, b1), simd_dot(P, b2)); for k in 0..<N { h[k] = max(h[k], simd_dot(c2, dirs[k])) } }   // なめらかの玉：輪のかわりに 玉の点で
         // 幅 w(φ) ＝（h(φ) ＋ h(φ＋π)）／2 を、だ円 √(uᵀGu) に当てはめる（w² ＝ G11 cos² ＋ 2 G12 cos sin ＋ G22 sin²）
         var A = simd_double3x3(), y = SIMD3<Double>()
         for k in 0..<N / 2 {
@@ -452,6 +458,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             }
             for i in rotLines.indices { rotLines[i].p = f(rotLines[i].p) }
             for i in rotGlow.indices { rotGlow[i].p = f(rotGlow[i].p) }
+        }
+        if smGlassEnd > 0 {                                              // なめらかの玉も同じ変形（面の向きは K⁻¹ で）
+            let Ki = K.inverse
+            for i in 0..<smGlassEnd {
+                glass[i].p = f(glass[i].p)
+                let nn: SIMD3<Double> = Ki * SIMD3<Double>(Double(glass[i].n.x), Double(glass[i].n.y), Double(glass[i].n.z))
+                if simd_length(nn) > 1e-9 { glass[i].n = SIMD4(SIMD3<Float>(simd_normalize(nn)), 0) }
+            }
         }
     }
     func toL3(_ m: SIMD4<Double>) -> SIMD3<Double> { let (a, b, _) = f3(), p = SIMD3<Double>(m.x, m.y, m.z); return SIMD3(simd_dot(a, p), simd_dot(b, p), m.w) }
@@ -488,7 +502,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func pickZSlot() {
         let yaw = st.viewYaw, pit = st.viewPitch
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         var tgt = SIMD2<Double>(Rr.z, Ur.z); guard simd_length(tgt) > 1e-6 else { return }
         tgt = simd_normalize(tgt)
         let lr = leftRot(); var best = -9.0
@@ -521,7 +535,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func buildLeftForBench() { buildLeft() }
     func buildLeft() { buildLeft0(); fitOutline() }                    // 輪郭：外側を円にもどす（輪を作ったあとで）
     func buildLeft0() {
-        tris = []; glass = []; lines = []; ranges = []; leftRings = []; rings = []; rotLines = []; rotGlow = []; coneLineStart = 0; coneLineEnd = 0; p3GlassStart = 0; p3GlassEnd = 0
+        tris = []; glass = []; lines = []; ranges = []; leftRings = []; rings = []; rotLines = []; rotGlow = []; coneLineStart = 0; coneLineEnd = 0; p3GlassStart = 0; p3GlassEnd = 0; smGlassEnd = 0; smGrid = []
         let M = matrix_identity_double3x3, R = Self.R, cs = cos(st.zw)
         let n = max(2, st.layers), tube = n > 31 ? 0.008 : 0.02
         let sn = sin(st.zw), lzw = st.lzw
@@ -529,8 +543,52 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if cm == 6 {                                                     // なめらか（境目なし）：輪のかわりに、4 軸の色まぜでぬった球を 1 つ。左の球は z′ ＝ 0 の切り口なので、物体の点は（X・Y・Z sin・Z cos）
             let LA = 48, LO = 96
             func sp(_ i: Int, _ j: Int) -> SIMD3<Double> { let t = Double(i) / Double(LA) * .pi, f = Double(j) / Double(LO) * 2 * .pi; return SIMD3(sin(t) * cos(f), sin(t) * sin(f), cos(t)) }
-            func vtx(_ q: SIMD3<Double>) -> HLVert { HLVert(p: SIMD4(SIMD3<Float>(M * q * R), 1), n: SIMD4(SIMD3<Float>(M * q), 0), c: SIMD4(Self.smoothCol(SIMD4(q.x, q.y, q.z * sn, q.z * cs)) * 0.8, 1)) }
-            for i in 0..<LA { for j in 0..<LO { for q in [sp(i, j), sp(i + 1, j), sp(i + 1, j + 1), sp(i, j), sp(i + 1, j + 1), sp(i, j + 1)] { tris.append(vtx(q)) } } }
+            // 投影（新）・輪郭（p3）：左の球は 回したあとの超球の影（左の傾きはかけず、回転は 4D で）。歩いた跡・極は p3Place で置かれる：
+            //   球殻 w ごとの影（だ円体。中心 w·Tw、広がり ρ·Mm·u）に、捨てた軸の深さ hid ＝ w·κ の遠近 sP と 演出のずれ（dirW·hid·ずれ）をかけたもの。
+            //   玉は その全部の殻の影を合わせた外がわの形にする（向き n ごとに いちばん外の殻をさがす＝支え関数）。色は そこに来る物体の点で。
+            //   回していない時（κ ＝ 0）は 半径 R の球そのもの。こうしないと z を回した時、玉は R のまま・跡だけ外へはみ出した
+            let p3s = st.p3
+            let Ew: SIMD4<Double> = st.rot4(SIMD4<Double>(0, 0, 0, 1)), hh3: SIMD3<Double> = f3().2
+            let kap: Double = simd_dot(hh3, SIMD3<Double>(Ew.x, Ew.y, Ew.z)), Tw: SIMD3<Double> = toL3(Ew)
+            let Mm = simd_double3x3(columns: (toL3(st.rot4(SIMD4<Double>(1, 0, 0, 0))), toL3(st.rot4(SIMD4<Double>(0, 1, 0, 0))), toL3(st.rot4(SIMD4<Double>(0, 0, 1, 0)))))
+            let Mt = Mm.transpose
+            let dirW: SIMD3<Double> = p3s ? hint3Dir() : SIMD3<Double>(), sh: Double = p3s ? hintShift() * kap : 0
+            let pk: Double = st.lPerspK(), sw: Double = 1 - 2 * st.zwSwapK(), cw: Double = st.camW
+            func sPf(_ w: Double) -> Double { pk > 0 ? 1 + (cw / max(0.6, cw - w * kap * sw) - 1) * pk : 1 }
+            func env(_ nrm: SIMD3<Double>) -> (SIMD3<Double>, SIMD4<Double>) {
+                let g: SIMD3<Double> = Mt * nrm, gl: Double = simd_length(g), tn: Double = simd_dot(Tw, nrm), dn: Double = simd_dot(dirW, nrm) * sh
+                func val(_ th: Double) -> Double { let w = R * sin(th); return sPf(w) * (w * tn + R * cos(th) * gl) + w * dn }
+                let NS = 24
+                var bi = 0, bv = -Double.infinity
+                for i in 0...NS { let v = val(-Double.pi / 2 + Double.pi * Double(i) / Double(NS)); if v > bv { bv = v; bi = i } }
+                var lo: Double = -Double.pi / 2 + Double.pi * Double(max(0, bi - 1)) / Double(NS), hi: Double = -Double.pi / 2 + Double.pi * Double(min(NS, bi + 1)) / Double(NS)
+                let gr = 0.6180339887498949
+                var x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo)
+                var f1 = val(x1), f2 = val(x2)
+                for _ in 0..<14 {                                        // 黄金分割で いちばん外の殻（角度 th：w ＝ R sin th）へ
+                    if f1 < f2 { lo = x1; x1 = x2; f1 = f2; x2 = lo + gr * (hi - lo); f2 = val(x2) }
+                    else { hi = x2; x2 = x1; f2 = f1; x1 = hi - gr * (hi - lo); f1 = val(x1) }
+                }
+                let th = (lo + hi) / 2, w = R * sin(th), rho = R * cos(th)
+                let uh: SIMD3<Double> = gl > 1e-9 ? g / gl : SIMD3<Double>()
+                let e0: SIMD3<Double> = Tw * w + Mm * uh * rho
+                let pos: SIMD3<Double> = e0 * sPf(w) + dirW * (w * sh)
+                return (pos, SIMD4<Double>(uh.x * cos(th), uh.y * cos(th), uh.z * cos(th), sin(th)))
+            }
+            var grid: [HLVert] = []; grid.reserveCapacity((LA + 1) * (LO + 1))
+            for i in 0...LA { for j in 0...LO {
+                let q = sp(i, j)
+                if p3s {
+                    let (pos, bd) = env(q)
+                    smGrid.append(pos)
+                    grid.append(HLVert(p: SIMD4(SIMD3<Float>(pos), 1), n: SIMD4(SIMD3<Float>(q), 0), c: SIMD4(Self.smoothCol(bd) * 0.8, Self.smBallA)))
+                } else {
+                    grid.append(HLVert(p: SIMD4(SIMD3<Float>(M * q * R), 1), n: SIMD4(SIMD3<Float>(M * q), 0), c: SIMD4(Self.smoothCol(SIMD4<Double>(q.x, q.y, q.z * sn, q.z * cs)) * 0.8, Self.smBallA)))
+                }
+            } }
+            func gv(_ i: Int, _ j: Int) -> HLVert { grid[i * (LO + 1) + j] }
+            for i in 0..<LA { for j in 0..<LO { glass.append(gv(i, j)); glass.append(gv(i + 1, j)); glass.append(gv(i + 1, j + 1)); glass.append(gv(i, j)); glass.append(gv(i + 1, j + 1)); glass.append(gv(i, j + 1)) } }
+            smGlassEnd = glass.count                                     // 少し透ける玉（中の軸・奥の面が見える）
             if !st.axes { addLine(M * SIMD3(0, 0, -R * 1.25), M * SIMD3(0, 0, R * 1.25), SIMD4(0.38, 0.65, 0.98, 0.55)) }
             return
         }
@@ -1357,10 +1415,21 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let na = st.live.noteA + (noteTo - st.live.noteA) * 0.35
             if abs(na - st.live.noteA) > 0.01 || (noteTo == 0 && st.live.noteA > 0) { st.live.noteA = na < 0.01 ? 0 : na }
         }
+        // 左下の向きの札：つまみの帯が出ている間は毎コマ、ふだんは半秒ごと
+        //   6 つ：W-X・W-Y・W-Z・X-Y と、3D のカメラの Y-Z（縦）・X-Z（横）
+        let angNow: [Double] = [st.wxDeg, st.wyDeg, st.wzDeg, st.yaw * 180 / .pi, HyperLabState.norm(st.viewPitch) * 180 / .pi, HyperLabState.norm(st.viewYaw) * 180 / .pi]
+        if st.live.angOpen && angNow != st.live.ang { st.live.ang = angNow }
+        var contM = 0
+        for k in 0..<6 where st.contOn[k] { contM |= 1 << k }
+        if contM != st.live.contMask { st.live.contMask = contM }
+        let contV: [Double] = [st.contVX, st.contVY, st.contVZ, st.contVXY, st.contVYZ, st.contVXZ]
+        if contV != st.live.contV { st.live.contV = contV }
         guard now - liveT >= 0.5 else { return }
         liveT = now
-        let s = String(format: "前後（W-Y）%+.0f°　左右（W-X）%+.0f°　面内（X-Y）%+.0f°　W-Z %+.0f°", st.wyDeg, st.wxDeg, st.yaw * 180 / .pi, st.wzDeg)
+        let s = String(format: "左右（W-X）%+.0f°　前後（W-Y）%+.0f°　W-Z %+.0f°　面内（X-Y）%+.0f°", st.wxDeg, st.wyDeg, st.wzDeg, st.yaw * 180 / .pi)
         if s != st.live.angles { st.live.angles = s }
+        let angR: [Double] = angNow.map { $0.rounded() }, liveR: [Double] = st.live.ang.map { $0.rounded() }
+        if angR != liveR { st.live.ang = angNow }                          // 札の数字（1° きざみ）が変わった時だけ
         // 周回：目印が 2 つ以上ある時は目印で、なければ 8 つの極で数える（英語モードは Lap n）
         var lp = ""
         if let w = (wsrc)?(), (st.marksOn && w.marks.count >= 2) || (w.marks.count < 2 && st.polesMode > 0) || w.lap > 1 {
@@ -1706,19 +1775,32 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if side == .right && !overview { HyperLabState.rightAxisHit = [:] }   // 切り口だけ：ふつうの軸の札は描かないので、押せる場所も空に（前の画面の札の場所が残って、押すと w と入れかわっていた）
                 return
             }
+            if st.wedgeOnlyNow && dvT == 0 && side == .right && !overview {   // くさびの切り口だけ：半球のドーム 2 枚と軸だけ（殻・星・跡は出さない）
+                drawWedgeFaces(e, u)
+                if !groundNow { drawAxes4(e, u); drawAxisLabels(e, u) }
+                return
+            }
             // なめらかを丸ごと見る時：殻の代わりに「もやの玉」を 1 枚の板で描く（軸・星・極より先に。もやは奥行きを書かない）。
             //   ダイブ中も同じ式で（4D の目が寄ると玉が大きくなって、3D のカメラが中に入る。視線の先の色＝自分のいる所の色＋進む先の色が集まる）。
             //   ダイブで寄るほど うすく（景色の星・跡・極を主役に。殻も同じ）。板は目のすぐ前に画面いっぱい（玉の外の画素は fogf が捨てる）。
             //   切る・地上・詰める・内側の世界の時は、今まで通り殻で（ダイブ中は もともと切らないので、もやの玉）。
             //   地図（自分地図・W 消失地図）も同じ もやの玉で（地図は 4D の向きがちがうだけで、写し方は同じ）
             //   地図は 切る・詰めるを入れていても もやの玉のまま（殻にもどすと、自分が w ＝ 0 の極のそばにいる時に、真横から見る殻のふちが透けて 黒い帯に見えた）
-            //   切る：4D ばっさり と 平面で切る は もやのまま切る（fogf）。くさび・分ける・切り口の面を引きはがしている間は、今まで通り殻で
+            //   切る：4D ばっさり・平面で切る・くさび は もやのまま切る（fogf）。分ける・切り口の面を引きはがしている間は、今まで通り殻で
             let fogPlane = !overview && dvT == 0 && st.cutOn && st.cutKind == 1 && u.cut.x > 2.5 && u.cut.x < 3.5
             let fogBass = bassari && st.faceMode == 0 && st.faceDrag == .zero
-            let fogCutOK = (fogPlane || fogBass) && shift == nil && st.faceMorph == 0
-            let fogCut = !overview && ((st.cutOn && dvT == 0 && !fogCutOK) || st.fillOn || st.faceMorph != 0)
+            let fogWedge = !overview && dvT == 0 && st.cutOn && st.cutKind == 0      // くさび（画面に固定・物体に固定・ポリゴンカット・3D）
+            let fogCutOK = (fogPlane || fogBass || fogWedge) && shift == nil && st.faceMorph == 0
+            let fogCut = !overview && ((st.cutOn && dvT == 0 && !fogCutOK) || (st.fillOn && dvT == 0) || st.faceMorph != 0)
             let fogNow = st.coordModel == 6 && !fogCut && !groundNow && st.worldR > 0.9995
                 && simd_length(effTr) < 1e-9 && effCamW - Self.R > effClamp + 1e-6 && !Self.benchSkip.contains("faces") && !Self.fogOff
+            // 剛体（なめらかで詰めた時）：層の殻をやめて、中までぎっしりの 1 つのかたまり（solidf。透けない）。切る（ばっさり・平面・くさび）もそのまま。
+            //   分ける・切り口の面を引きはがしている間は 今まで通り殻で。ダイブへ入る時は、表面の もやの玉の上で すっと消える（ダイブ・地図は 表面の S³ の もや）
+            let rigidK: Float = dvT == 0 ? 1 : Float(1 - smoothstep(0, 0.3, dvT))
+            let rigidNow = st.coordModel == 6 && !overview && st.fillOn && rigidK > 0.001 && (!st.cutOn || dvT > 0 || fogCutOK) && st.faceMorph == 0 && !groundNow && st.worldR > 0.9995
+                && simd_length(effTr) < 1e-9 && effCamW - Self.R > effClamp + 1e-6 && !Self.benchSkip.contains("faces") && !Self.fogOff
+            let rigidFull = rigidNow && dvT == 0
+            if rigidFull && bassari { drawCutFace4(e, u, m, .zero, dry: true) }     // 面をつかむ仕組みのために描いておく（このあと剛体が上からおおう）
             // ぬった切り口の面（ばっさり・宇宙でない時）：面 → もや → 軸 の順に（面は向こうを隠す。もやは 面の手前の分だけ重ねる）
             let fogLate = fogNow && fogBass && st.cutOn && st.sliceGapNow == 0
             if fogLate { drawCutFace4(e, u, m, .zero) }
@@ -1727,18 +1809,31 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
                 let vs: [HLVert] = quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
                 var uf = u; uf.model = matrix_identity_float4x4; uf.cut = .zero
-                if !overview { if fogBass { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }   // 地図は切らない
+                if !overview { if fogBass || fogWedge { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }   // 地図は切らない
                 var hf = hg; hf.q.y = (sp ? 0.6 : 1) * demoK * (1 - 0.25 * Float(Self.diveEase(dvT).1))
                 let faceA: Float = sp ? 0.3 : 0.85
-                hf.sm.x = fogPlane ? faceA * demoK : 0; hf.sm.w = fogLate ? 1 : 0   // 平面の切り口の面の濃さ・ぬった切り口の面で止める
+                hf.sm.x = fogPlane || fogWedge ? faceA * demoK : 0; hf.sm.w = fogLate ? 1 : 0   // 平面・くさびの切り口の面の濃さ・ぬった切り口の面で止める
                 e.setRenderPipelineState(fogPipe); e.setDepthStencilState(depthAlways)
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
+            if rigidNow {
+                let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
+                let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
+                let vs: [HLVert] = quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
+                var uf = u; uf.model = matrix_identity_float4x4; uf.cut = .zero
+                if dvT == 0 { if fogBass || fogWedge { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }
+                var hf = hg; hf.q.y = demoK * rigidK; hf.sm = SIMD4(0, 0.55, 0.82, 0); hf.t = SIMD4(Self.rigidKappa, 0, 0, 0)
+                e.setRenderPipelineState(rigidPipe); e.setDepthStencilState(depthAlways)
+                vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+                e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
+                e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
-            if bassari && st.sliceGapNow == 0 && !fogLate {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
+            if bassari && st.sliceGapNow == 0 && !fogLate && !rigidFull {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
             }
             // 地図のカーソルのまわり：殻と網目だけを薄くして、カーソルを目立たせる（星は消さない）。上の地図は、ポリゴンごと抜く穴（holeIn）
@@ -1774,7 +1869,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 return Float(1 - ovOnionK * 0.96 * smoothstep(f - 0.1, f + 0.1, rn))
             }
             func drawFaces(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) {
-                if solidA > 0 && !fogNow && !r.g.isEmpty && !Self.benchSkip.contains("faces") {
+                if solidA > 0 && !fogNow && !rigidFull && !r.g.isEmpty && !Self.benchSkip.contains("faces") {
                     hg.ms.x = shellK(r)
                     e.setDepthStencilState(depthRead)
                     e.setVertexBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1)
@@ -1875,13 +1970,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if multiFam { for r in order { drawFaces(r) }; for r in order { drawWires(r) } } else { for r in order { drawFaces(r); drawWires(r) } }
                 ug = sg; ul = sl
             }
-            if bassari && (1...9).contains(st.sliceGapNow) {               // ばっさりの切り口の面（ガラス・帯だけ・宇宙のまま・ステンドグラス・宇宙ステンド・ネオン）：殻のあとに重ねる
+            if bassari && (1...9).contains(st.sliceGapNow) && !rigidFull {               // ばっさりの切り口の面（ガラス・帯だけ・宇宙のまま・ステンドグラス・宇宙ステンド・ネオン）：殻のあとに重ねる
                 // 超球を詰めた時：中の超球面の切り口の面も（引きはがす時もいっしょに）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
                 for sh in fillCutShells(st.cutPos * Self.R) { drawCutFace4(e, u, m, .zero, inner: sh); if let t = shift { drawCutFace4(e, u, m, t, inner: sh) } }   // 外の面で引きはがす動きを決めてから   // 宇宙のまま・ネオンは面を塗らず、殻の切れ目の輪（ふち）と網目の線が貫く粒だけ。引きはがしても輪がいっしょに動く
             }
             u.halo = .zero
-            if bassari {                                                 // 4D ばっさり：星も刃で切る（分けた半分の星は、ずらして向こう側だけ）
+            if rigidFull { } else if bassari {                           // 剛体：中の星は見えない。4D ばっさり：星も刃で切る（分けた半分の星は、ずらして向こう側だけ）
                 var us = u; us.cut = ug.cut; drawStars(e, us, hg)
                 if let t = shift { us.mvp = u.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(t, 1))); us.cut.z = -1; drawStars(e, us, hg) }
             } else { drawStars(e, u, hg) }
@@ -1902,7 +1997,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if let b = glassBuf {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead); u.g.z = 1; u.g.w = 0
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: glass.count)
+            if smGlassEnd > 0 {                                          // なめらかの玉：まず奥の面だけ（g.w ＝ −1）
+                var ub = u; ub.g.w = -1
+                e.setVertexBytes(&ub, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ub, length: MemoryLayout<HLUni>.stride, index: 1)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
+                e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            }
+            if glass.count > smGlassEnd { e.drawPrimitives(type: .triangle, vertexStart: smGlassEnd, vertexCount: glass.count - smGlassEnd) }
         }
         if let b = lineBuf {
             // 線は太さのある帯で（左は 2 倍の大きさに描くので、太さも 2 倍）
@@ -1931,6 +2032,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         drawAxes3(e, u)
         if st.cutOn && st.cutKind == 2 { drawSlicePlane2(e, u) }
+        if smGlassEnd > 0, let b = glassBuf {                           // なめらかの玉：手前の面（g.w ＝ −2）を 中の軸・線のあとに重ねる（軸が玉の中に見える）
+            var uf = u; uf.g.z = 1; uf.g.w = -2
+            e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)
+            e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
+        }
         var hL = HLRight(); hL.r = SIMD4(Float(Self.R), 0, 0, 0); drawStars(e, u, hL)
         drawAxisLabels(e, u); drawWalk(e, u); drawMarks(e, u)        // 軸の名前は極より先に（同じ所に重なった時、極を隠さない）
     }
@@ -2150,8 +2257,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static let sliceInFov: Float = 96                                  // 中から見る時の縦の視野（度）
     /// カメラの位置と、右・上・うしろ（画面の奥と逆）の向き
     func camBasis() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
-        let ovFixed = ovMotion || naviM != nil                           // 2 枚の地図は、ドラッグの 3D の向きを使わない
-        var yaw = side == .left ? st.lViewYaw : ovMotion ? ovViewYaw + ovSpin + st.ovDragYaw : ovFixed ? 0 : st.viewYaw, pit = side == .left ? st.lViewPitch : ovMotion ? max(-1.45, min(1.45, ovPitch + st.ovDragPitch)) : ovFixed ? 0 : st.viewPitch, dist = side == .left ? st.leftDist : st.viewDist
+        let ovFixed = ovMotion || naviM != nil                           // 2 枚の地図は、右の超球の 3D の向きを使わない（地図ごとの「手で回した分」だけ）
+        var yaw = side == .left ? st.lViewYaw : ovMotion ? ovViewYaw + ovSpin + st.ovDragYaw : ovFixed ? st.naviDragYaw : st.viewYaw, pit = side == .left ? st.lViewPitch : ovMotion ? max(-1.45, min(1.45, ovPitch + st.ovDragPitch)) : ovFixed ? st.naviDragPitch : st.viewPitch, dist = side == .left ? st.leftDist : st.viewDist
         if ovMotion { dist *= ovZoomK }
         if side == .right && dvT > 0 {                              // ダイブ：見る向きは正面へ、3D のカメラは自分のいる所（原点）へ
             let (e1, e2) = Self.diveEase(dvT)
@@ -2165,11 +2272,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             // ときどき彗星が画面の手前へ迫る（カメラとの距離がぐっと縮まり、またゆっくり離れる。ゆっくりした 2 つの波が重なって強まる時だけ）
             dist *= 1 - 0.42 * surgeK * dvThird * e1
             dist *= 1 + (st.showDist - 1) * dvThird * e1                   // ショーカメラの寄り・引き
-            yaw += st.diveYawOff * e1; pit = max(-1.45, min(1.45, pit + st.divePitchOff * e1))
+            yaw += st.diveYawOff * e1; pit = abs(st.viewPitch) > 1.5 ? pit + st.divePitchOff * e1 : max(-1.45, min(1.45, pit + st.divePitchOff * e1))
         }
         let inK = sliceInNow; if inK > 0 { dist += (0.002 - dist) * inK }   // 中から見る：カメラを球の真ん中へ（見る向きはそのまま。向こうの壁が空になる）
         var eye = SIMD3(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit)) * dist
-        let f = simd_normalize(-eye), up = SIMD3<Double>(0, 1, 0)
+        let f = simd_normalize(-eye), up = SIMD3<Double>(0, cos(pit) < 0 ? -1 : 1, 0)   // 頭の上をこえている間（Y-Z の つまみ・連続回転）は「上」を逆に：こえる所で絵が飛ばない
         var r = simd_normalize(simd_cross(f, up)), uu = simd_cross(r, f)
         let ez = side == .right && dvT > 0 ? Self.diveEase(dvT).0 : 0     // カメラのずらしや傾きは、ズームといっしょに 0 から始まり 0 で終わる（超球へ戻った瞬間に絵が飛ばない）
         if side == .right && dvT > 0 && focusW > 0 {

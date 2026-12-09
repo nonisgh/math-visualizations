@@ -220,6 +220,8 @@ struct HyperLabView: View {
     /// 右のパネルの幅と、その中でスクロールバーのために右に空ける幅（つまみやボタンがスクロールバーの下にもぐらないように）
     static let sideW: CGFloat = 352, sideBarGap: CGFloat = 22
     var seeBottom: CGFloat { st.sideUI && st.barSee && barShown ? 38 * CGFloat(st.uiScale) : 0 }
+    /// 切り口さがしの帯（下の真ん中）が出ている間、右下の色の配合の札を その上へよける高さ
+    var cutBarLift: CGFloat { st.cutOn && st.cutKind == 2 && !st.walkMode ? 26 : 0 }
     /// 下の帯を出すか：「いつも出す」なら右のパネルを隠しても残る
     var barShown: Bool { st.barAlways || !st.panelHidden }
     func pane(_ side: HyperLabRenderer.Side, _ tag: String, overview: Bool = false, motion: Bool = false, wipe: Bool = false, wipeMain: Bool = false, wipeFirst: Bool = false) -> some View {
@@ -283,8 +285,10 @@ struct HyperLabView: View {
                         else { st.pitch = HyperLabState.norm(st.pitch + Double(d.height) * 0.012); st.roll = HyperLabState.norm(st.roll + Double(d.width) * 0.012) }
                     } else if motion {                                 // 下の地図：手で回す（離すと元へ戻る）
                         st.ovDragging = true; st.ovDragYaw -= Double(d.width) * 0.008; st.ovDragPitch += Double(d.height) * 0.008
+                    } else if overview && st.naviLive {                // 自分地図：手で少し回して 奥行きを確かめる（離すと ゆっくり元へ戻る。右の超球の見る向きは変えない）
+                        st.naviDragBy(Double(d.width), Double(d.height))
                     } else if st.groundOn && !overview && opt {          // 4D の地上の ⌥＋ドラッグ：目に映った 3 次元の景色を、まわりから眺める
-                        st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch + Double(d.height) * 0.008))
+                        st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = st.pitchDragged(Double(d.height) * 0.008)
                     } else if st.groundOn && !overview {
                         // 4D の地上：目は動かさずに首を振る（左右 ＝ 進む向きから右・左へ、上下 ＝ 空・足もとへ）。ダイブ中も同じ
                         st.groundYaw = HyperLabState.norm(st.groundYaw - Double(d.width) * 0.006)
@@ -300,7 +304,7 @@ struct HyperLabView: View {
                     } else if st.knifeOn && !overview && !wipe {        // ナイフモード：超球をドラッグすると、その経度から切れていく（見る向きは回さない）
                         st.knifeStart = g.startLocation; st.knifePtr = g.location; st.knifeDown = true
                     } else {
-                        st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch + Double(d.height) * 0.008))
+                        st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = st.pitchDragged(Double(d.height) * 0.008)
                     }
                     st.bump()
                 }.onEnded { _ in last = .zero; st.sliceRelease()
@@ -309,7 +313,7 @@ struct HyperLabView: View {
                     #else
                     st.faceRelease()
                     #endif
-                    st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
+                    st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.naviDragging = false; st.naviDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
                     #if os(macOS)
                     if side == .right && !overview && !wipe && !motion && NSEvent.modifierFlags.contains(.shift) && st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 { st.unwarpSlice(); return }   // ⇧ クリック：断面の形のままの球を 丸い球へ
@@ -423,12 +427,12 @@ struct HyperLabView: View {
             }
             if side == .right && !overview && !wipe {
                 HLDiveOverlay(live: st.live)                                  // ダイブの最後：さんぽの景色へ溶け込む
-                HLAnglesLabel(live: st.live)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).padding(.bottom, seeBottom).allowsHitTesting(false)
+                HLAnglesLabel(st: st, live: st.live)                          // 左下の向きの札（押すと つまみの帯）
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).padding(.bottom, seeBottom)
                 HLLapLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.trailing, seeTrail)   // 周回（右上の隅に小さく）
                 HLPassLabel(live: st.live, scale: CGFloat(st.uiScale)).padding(.trailing, seeTrail)
                 HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.trailing, seeTrail)   // 走行中の座標（左上）
-                HLMixLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 色の配合の札（なめらか。右下）
+                HLMixLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, seeTrail).padding(.bottom, seeBottom + cutBarLift).animation(.easeInOut(duration: 0.18), value: cutBarLift)   // 色の配合の札（なめらか。右下。切り口さがしの帯が出ている間は その上へ）
                 HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 速度メーター（下）
             }
         }

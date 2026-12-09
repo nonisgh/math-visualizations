@@ -257,6 +257,44 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
 //   ・4D ばっさり（u.cut ＝ 5・軸・1・c）：2 つの点それぞれ、v[軸] ＜ c の側だけを数える。区切りの両はしの値から 境目を直線で見つけて、段々にしない。
 //       ぬった切り口の面（h.sm.w ＝ 1。面は先に描いてある）は向こうが見えないので、視線が面に当たった所で止める（面の手前の もやだけ重ねる）
 //   ・平面で切る（u.cut.x ＝ 3、u.cutN ＝ 向き・位置）：視線の区間を平面で切る。平面から入る視線には、入った所の色の面（h.sm.x ＝ 面の濃さ）を重ねる
+//   ・くさび（断面カット。u.cut.x ＝ 1 画面に固定・2 物体に固定とポリゴンカット・6 3D のくさび）：角度をはかる 2 本の成分 q（画面・3D は絵の点から、物体は 4D の点から）で、
+//       くさびの 2 枚の壁を q の上の 2 本の半直線にする（開きが 180° までは 2 枚の内がわの重なり、それより広いと合わせた所）。atan2 を使わないので継ぎ目が無い。
+//       視線が くさびの中（切った所）から残した所へ入る境目に、そこの色の面を重ねる（手前の もや → 面 → 奥の もや の順）
+struct FogPre { float4 a; float4 b; };
+// 絵の点（まっすぐの分をずらした P′）に重なる 2 つの 4D の点（a：4D の手前がわ、b：奥がわ。回したあとの向き）
+inline FogPre fogPre(float3 Pp, float kc, int fx, float S, float C, float D) {
+    float SC = S * C, A = dot(Pp, Pp) + SC * SC, B = 2.0 * kc * Pp[fx] - 2.0 * S * C * C, sd = sqrt(max(0.0, B * B - 4.0 * A * D));
+    float ua = (-B - sd) / (2.0 * A), ub = (-B + sd) / (2.0 * A);     // 1／s：小さい方が 4D の手前がわの点
+    FogPre r; r.a = float4(Pp * ua, C - SC * ua); r.b = float4(Pp * ub, C - SC * ub); r.a[fx] += kc; r.b[fx] += kc; return r;
+}
+// 切るかどうかの印（負：残す）。mode：1 ばっさり・2 画面に固定のくさび・3 物体に固定のくさび（芯の面のまわり）・4 3D のくさび
+inline float fogG(float4 v, float3 P, int mode, constant U& u, constant HR& h, float2 n1, float2 n2, bool both) {
+    if (mode == 1) return v[clamp(int(u.cut.y + 0.5), 0, 3)] - u.cut.w;
+    float2 q;
+    if (mode == 2) { q = float2(dot(P, cross(u.camR.xyz, u.camU.xyz)), dot(P, u.camR.xyz)); }
+    else if (mode == 3) { q = cutPQ(v * h.m4, u.cut.w); }
+    else { int k = int(u.cut.w + 0.5); q = k == 0 ? P.yz : (k == 1 ? P.zx : P.xy); }
+    float f1 = dot(n1, q), f2 = dot(n2, q);
+    return both ? min(f1, f2) : max(f1, f2);
+}
+// くさびの角度をはかる 2 本の成分（画面に固定・3D のくさび）：絵の点の 1 次式なので、視線の上では t の 1 次式
+inline float2 fogQ(float3 P, int mode, constant U& u) {
+    if (mode == 2) return float2(dot(P, cross(u.camR.xyz, u.camU.xyz)), dot(P, u.camR.xyz));
+    int k = int(u.cut.w + 0.5); return k == 0 ? P.yz : (k == 1 ? P.zx : P.xy);
+}
+// 物体に固定のくさびの壁：もとの 4D の点 b の 1 次式 l・b（＝ n・cutPQ(b)）
+inline float4 fogL(float2 n, float s) {
+    int k = clamp(int(s + 0.5), 0, 5), p = (k == 0 || k == 4) ? 1 : (k == 3 ? 2 : 0), q = k <= 1 ? 2 : (k == 2 ? 1 : 3);
+    float4 l = float4(0.0); l[p] = -n.x; l[q] = n.y; return l;
+}
+// 手前から順に重ねる：Fp ここまでの もやの濃さ・Tr 残りの透け・Wf もやの色の重み・fc 面の色（重みつき）
+struct FogAcc { float Fp; float Tr; float Wf; float3 fc; };
+inline FogAcc fogSlab(FogAcc s, float Fe) {                            // ここまでの もや（濃さ Fe まで）を重ねる
+    float a = max(0.0, (Fe - s.Fp) / max(1e-4, 1.0 - s.Fp)); s.Wf += s.Tr * a; s.Tr *= 1.0 - a; s.Fp = max(s.Fp, Fe); return s;
+}
+inline FogAcc fogFace(FogAcc s, float Fe, float k, float3 col) {       // 切り口の面（濃さ k・色 col）を重ねる
+    s = fogSlab(s, Fe); s.fc += s.Tr * k * col; s.Tr *= 1.0 - k; return s;
+}
 fragment float4 fogf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]]) {
     float C = h.q.z, S = h.q.w, R = h.r.x, SC = S * C, Rb = SC * R / sqrt(max(1e-4, C * C - R * R));
     int fx = clamp(int(h.fl.y + 0.5), 0, 2); float kc = h.fl.x > 0.0 ? h.fl.x * h.fl.z : 0.0;
@@ -264,42 +302,190 @@ fragment float4 fogf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR
     float D = kc * kc + C * C - R * R, b0 = 2.0 * kc * rp[fx] - 2.0 * S * C * C, b1 = 2.0 * kc * rd[fx], pr = dot(rp, rd), pp = dot(rp, rp) + SC * SC;
     float q2 = b1 * b1 - 4.0 * D, q1 = 2.0 * b0 * b1 - 8.0 * D * pr, q0 = b0 * b0 - 4.0 * D * pp, dq = q1 * q1 - 4.0 * q2 * q0;
     if (dq <= 0.0 || q2 >= 0.0) discard_fragment();
-    float sq = sqrt(dq), t0 = max(0.0, (-q1 + sq) / (2.0 * q2)), t1 = (-q1 - sq) / (2.0 * q2);
-    bool plane = u.cut.x > 2.5 && u.cut.x < 3.5, bass = u.cut.x > 4.5 && u.cut.x < 5.5, inFace = false;
+    float sq = sqrt(dq), t0 = max(0.0, (-q1 + sq) / (2.0 * q2)), t1 = (-q1 - sq) / (2.0 * q2), tb0 = t0, tb1 = t1;
+    bool plane = u.cut.x > 2.5 && u.cut.x < 3.5, inFace = false;
     if (plane) {                                                       // 残すのは dot(P, n) ≤ d の側
         float dn = dot(rd, u.cutN.xyz), on = dot(ro, u.cutN.xyz) - u.cutN.w;
         if (abs(dn) < 1e-6) { if (on > 0.0) discard_fragment(); }
         else { float tp = -on / dn; if (dn > 0.0) { t1 = min(t1, tp); } else if (tp > t0) { t0 = tp; inFace = true; } }
     }
     if (t1 <= t0) discard_fragment();
-    int ca = clamp(int(u.cut.y + 0.5), 0, 3); float cc = u.cut.w; bool opaque = h.sm.w > 0.5, stop = false;
-    const int N = 20; float dt = (t1 - t0) / float(N), len = 0.0, pg0 = 0.0, pg1 = 0.0;
-    float3 acc = float3(0.0), pc0 = float3(0.0), pc1 = float3(0.0), fcol = float3(0.0);
+    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 ? 4 : 0)));
+    float hw = abs(u.cut.z); bool both = hw <= 0.5 * M_PI_F, opaque = h.sm.w > 0.5, stop = false, walls = mode >= 2 && h.sm.x > 0.0;
+    float2 n1 = float2(-sin(u.cut.y - hw), cos(u.cut.y - hw)), n2 = float2(sin(u.cut.y + hw), -cos(u.cut.y + hw));
+    const int N = 20; float dt = (t1 - t0) / float(N), len = 0.0, pg0 = 0.0, pg1 = 0.0, kq = 3.2 * dt * 0.5 / (2.0 * Rb);   // kq：数えた長さ（len）→ もやの濃さの指数
+    float3 acc = float3(0.0), pc0 = float3(0.0), pc1 = float3(0.0);
+    FogAcc fs; fs.Fp = 0.0; fs.Tr = 1.0; fs.Wf = 0.0; fs.fc = float3(0.0);
+    // くさびの壁の面：視線が壁を通る所を 式で ぴったり求める（区切りの間で 入ってすぐ出る細い所も のがさない。区切りで探すと 壁のふちがギザギザになった）。
+    //   画面・3D のくさび：壁は絵の中の平面（t の 1 次式）。物体に固定：壁は 4D の超平面 L・v ＝ 0（v ＝ 回したあとの点）で、絵では球になる。
+    //   L・v ＝ α(t)・u ＋ β（u ＝ 1／s）なので、u ＝ −β／α を A u² ＋ B u ＋ D ＝ 0 に入れると t の 2 次式（A β² − B β α ＋ D α² ＝ 0）。
+    //   ぬるのは、切った所 → 残す所へ入る向きの壁だけ（もう 1 枚の壁の側が くさびの中になっている所）
+    float et[4]; float3 ec[4]; int ne = 0;
+    if (walls) {
+        for (int w = 0; w < 2; w++) {
+            float2 nw = w == 0 ? n1 : n2, no = w == 0 ? n2 : n1;
+            if (mode != 3) {
+                float fa0 = dot(nw, fogQ(ro, mode, u)), fa1 = dot(nw, fogQ(rd, mode, u));
+                if (fa1 < -1e-7) {
+                    float tc = -fa0 / fa1, fo = dot(no, fogQ(ro + rd * tc, mode, u));
+                    if (tc > t0 && tc < t1 && (both ? fo > 0.0 : fo < 0.0)) {
+                        FogPre pc = fogPre(rp + rd * tc, kc, fx, S, C, D);
+                        et[ne] = tc; ec[ne] = 0.5 * (smoothCol((pc.a * h.m4) / R, h.sm.y, h.sm.z) + smoothCol((pc.b * h.m4) / R, h.sm.y, h.sm.z)); ne++;
+                    }
+                }
+            } else {
+                float4 lw = fogL(nw, u.cut.w), lo = fogL(no, u.cut.w), Lw = h.m4 * lw;
+                float be = C * Lw.w + kc * Lw[fx], al0 = dot(Lw.xyz, rp) - SC * Lw.w, al1 = dot(Lw.xyz, rd);
+                float k2 = be * be - be * b1 * al1 + D * al1 * al1, k1 = 2.0 * pr * be * be - be * (b0 * al1 + b1 * al0) + 2.0 * D * al0 * al1, k0 = pp * be * be - be * b0 * al0 + D * al0 * al0;
+                float dk = k1 * k1 - 4.0 * k2 * k0; bool lin = abs(k2) < 1e-6 * (abs(k1) + abs(k0));
+                if (lin ? abs(k1) > 1e-9 : dk > 0.0) {
+                    float sk = lin ? 0.0 : sqrt(dk);
+                    for (int r = 0; r < (lin ? 1 : 2); r++) {
+                        float tc = lin ? -k0 / k1 : (-k1 + (r == 0 ? -sk : sk)) / (2.0 * k2), al = al0 + al1 * tc;
+                        if (tc <= t0 || tc >= t1 || abs(al) < 1e-7) continue;
+                        FogPre pc = fogPre(rp + rd * tc, kc, fx, S, C, D);
+                        float us = -be / al; bool isA = abs(us - (C - pc.a.w) / SC) <= abs(us - (C - pc.b.w) / SC);   // どちらの点が壁の上か
+                        float4 bc = (isA ? pc.a : pc.b) * h.m4; float fo = dot(lo, bc);
+                        if (!(both ? fo > 0.0 : fo < 0.0)) continue;
+                        float ep = 0.02 * Rb; FogPre pm = fogPre(rp + rd * (tc - ep), kc, fx, S, C, D), pq = fogPre(rp + rd * (tc + ep), kc, fx, S, C, D);
+                        if (dot(lw, (isA ? pm.a : pm.b) * h.m4) <= dot(lw, (isA ? pq.a : pq.b) * h.m4)) continue;      // 残す所 → 切った所（裏向きの壁）は ぬらない
+                        et[ne] = tc; ec[ne] = smoothCol(bc / R, h.sm.y, h.sm.z); ne++;
+                    }
+                }
+            }
+        }
+    }
     for (int i = 0; i <= N && !stop; i++) {
-        float3 Pp = rp + rd * (t0 + float(i) * dt);
-        float A = dot(Pp, Pp) + SC * SC, B = 2.0 * kc * Pp[fx] - 2.0 * S * C * C, sd = sqrt(max(0.0, B * B - 4.0 * A * D));
-        float ua = (-B - sd) / (2.0 * A), ub = (-B + sd) / (2.0 * A);     // 1／s：小さい方が 4D の手前がわの点
-        float4 va = float4(Pp * ua, C - SC * ua), vb = float4(Pp * ub, C - SC * ub); va[fx] += kc; vb[fx] += kc;
-        float3 c0 = smoothCol((va * h.m4) / R, h.sm.y, h.sm.z), c1 = smoothCol((vb * h.m4) / R, h.sm.y, h.sm.z);   // v * m4 ＝ m4 の逆（回転なので転置）で もとの 4D の点へ
-        float g0 = bass ? va[ca] - cc : -1.0, g1 = bass ? vb[ca] - cc : -1.0;                                      // 負：残す側
-        if (i == 0) { fcol = 0.5 * (c0 + c1); }
-        else {
+        float t = t0 + float(i) * dt; float3 P = ro + rd * t;
+        FogPre pv = fogPre(rp + rd * t, kc, fx, S, C, D);
+        float3 c0 = smoothCol((pv.a * h.m4) / R, h.sm.y, h.sm.z), c1 = smoothCol((pv.b * h.m4) / R, h.sm.y, h.sm.z);   // v * m4 ＝ m4 の逆（回転なので転置）で もとの 4D の点へ
+        float g0 = mode == 0 ? -1.0 : fogG(pv.a, P, mode, u, h, n1, n2, both), g1 = mode == 0 ? -1.0 : fogG(pv.b, P, mode, u, h, n1, n2, both);   // 負：残す側
+        if (i == 0) {
+            if (inFace) { fs = fogFace(fs, 0.0, h.sm.x * smoothstep(0.0, 0.08 * Rb, t1 - t0), 0.5 * (c0 + c1)); }   // 平面の切り口の面（ふちは やわらかく）
+        } else {
             bool x0 = (pg0 < 0.0) != (g0 < 0.0), x1 = (pg1 < 0.0) != (g1 < 0.0);
             float s0 = x0 ? pg0 / (pg0 - g0) : 1.0, s1 = x1 ? pg1 / (pg1 - g1) : 1.0, lim = 1.0;
             if (opaque && (x0 || x1)) { lim = min(s0, s1); stop = true; }
             float f0 = pg0 < 0.0 ? min(s0, lim) : (g0 < 0.0 ? max(0.0, lim - s0) : 0.0);
             float f1 = pg1 < 0.0 ? min(s1, lim) : (g1 < 0.0 ? max(0.0, lim - s1) : 0.0);
+            for (int e = 0; e < ne; e++) {                             // この区切りの中にある壁の面
+                if (et[e] > t - dt && et[e] <= t) {
+                    float la = len + (et[e] - (t - dt)) / dt * (f0 + f1);
+                    fs = fogFace(fs, h.q.y * (1.0 - exp(-kq * la)), h.sm.x * smoothstep(0.0, 0.06 * Rb, min(et[e] - tb0, tb1 - et[e])), ec[e]);
+                }
+            }
             acc += (pc0 + c0) * (0.5 * f0) + (pc1 + c1) * (0.5 * f1); len += f0 + f1;
         }
         pc0 = c0; pc1 = c1; pg0 = g0; pg1 = g1;
     }
-    float fk = inFace ? h.sm.x * smoothstep(0.0, 0.08 * Rb, t1 - t0) : 0.0;   // 平面の切り口の面（ふちは やわらかく）
-    if (len < 1e-4 && fk <= 0.0) discard_fragment();
-    float tau = len * dt * 0.5 / (2.0 * Rb), af = (1.0 - exp(-3.2 * tau)) * h.q.y, a = fk + af * (1.0 - fk);
-    float3 col = (fcol * fk + (len > 1e-4 ? acc / len : fcol) * af * (1.0 - fk)) / max(a, 1e-5);
+    fs = fogSlab(fs, h.q.y * (1.0 - exp(-kq * len)));                  // 残りの もや
+    float a = 1.0 - fs.Tr;
+    if (a < 1e-4) discard_fragment();
+    float3 col = ((len > 1e-4 ? acc / len : float3(0.0)) * fs.Wf + fs.fc) / a;
     float L = dot(col, float3(0.299, 0.587, 0.114));
     col = max(float3(0.0), mix(float3(L), col, 1.25));                 // 視線に沿って平均すると色が うすまるので、色みを少し戻す
     return float4(col, a);
+}
+// ---- なめらかの「剛体」（詰めた時）：層を使わず、中までぎっしりの 1 つのかたまりとして描く（透けない）----
+//   絵の中の点 P には、中身のある超球（B⁴）では 4D の視線の線（弦：手前の点 a から奥の点 b まで）がまるごと重なっている。
+//   その弦の色の平均（中の点の色 ＝ 4 軸の色まぜ × r²／R² ＋ 白 ×（1 − r²／R²）。表面は今までの色、芯へ向かって白く）を、絵の点の色にして、
+//   視線に沿って手前から重ねる。濃さは 弦の長さ × 進んだ長さ × h.t.x（とても濃いので、手前の ごく浅い所で止まる ＝ 透けない。ふちだけ やわらかい）。
+//   切る：ばっさり・物体に固定のくさびは 弦のうち残す範囲（λ の区間。境目は 1 次式）だけを数える。平面・画面と 3D のくさびは視線の区間を切る。
+//   視線の上で残す所が変わる時刻（壁を通る所）を式で求めて、その間ごとに手前を細かく刻む（細い所も のがさず、ふちがギザギザにならない）
+inline float3 axisC(int i, bool neg, float k, float d) {
+    float3 c = i == 0 ? float3(1.0, 0.365, 0.424) : i == 1 ? float3(0.239, 0.863, 0.518) : i == 2 ? float3(0.337, 0.659, 1.0) : float3(0.690, 0.486, 1.0);
+    if (neg) { float L = dot(c, float3(0.299, 0.587, 0.114)); c = mix(c, float3(L), k) * d; }
+    return c;
+}
+inline float sqInt(float p, float d, float a, float b) { return p * p * (b - a) + p * d * (b * b - a * a) + d * d * (b * b * b - a * a * a) / 3.0; }   // ∫（p ＋ λd）² dλ
+// 弦（ba 手前の端・bb 奥の端。もとの 4D の点）の λ ＝ l0〜l1 の色の積分（xyz）と λ の長さ（w）
+inline float4 chordCol(float4 ba, float4 bb, float l0, float l1, float R, float k, float d) {
+    if (l1 <= l0) return float4(0.0);
+    float3 o = float3(0.0); float m = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float p = ba[i], dd = bb[i] - ba[i], ls = abs(dd) > 1e-9 ? clamp(-p / dd, l0, l1) : l0;      // ls：この軸の ＋・− が入れかわる所
+        float i1 = sqInt(p, dd, l0, ls), i2 = sqInt(p, dd, ls, l1);
+        o += axisC(i, p + dd * 0.5 * (l0 + ls) < 0.0, k, d) * i1 + axisC(i, p + dd * 0.5 * (ls + l1) < 0.0, k, d) * i2; m += i1 + i2;
+    }
+    o /= R * R; m /= R * R;
+    float Lo = dot(o, float3(0.299, 0.587, 0.114)); o = max(float3(0.0), mix(float3(Lo), o, 1.4));
+    return float4(o + float3(0.95) * max(0.0, (l1 - l0) - m), l1 - l0);
+}
+inline float2 posRange(float fa, float fb) {                           // 弦の上で 1 次式が正の区間（無ければ x ＞ y）
+    if (fa > 0.0 && fb > 0.0) return float2(0.0, 1.0);
+    if (fa <= 0.0 && fb <= 0.0) return float2(1.0, 0.0);
+    float x = fa / (fa - fb); return fa > 0.0 ? float2(0.0, x) : float2(x, 1.0);
+}
+inline float2 keptOf(float2 r) { return r.x > r.y ? float2(0.0, 1.0) : (r.x <= 0.0 ? float2(r.y, 1.0) : float2(0.0, r.x)); }   // その残り（はしから始まる区間の反対がわ）
+fragment float4 solidf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]]) {
+    float C = h.q.z, S = h.q.w, R = h.r.x, SC = S * C;
+    int fx = clamp(int(h.fl.y + 0.5), 0, 2); float kc = h.fl.x > 0.0 ? h.fl.x * h.fl.z : 0.0;
+    float3 ro = u.eye.xyz, rd = normalize(in.wp - ro), rp = ro; rp[fx] -= kc * S;
+    float D = kc * kc + C * C - R * R, b0 = 2.0 * kc * rp[fx] - 2.0 * S * C * C, b1 = 2.0 * kc * rd[fx], pr = dot(rp, rd), pp = dot(rp, rp) + SC * SC;
+    float q2 = b1 * b1 - 4.0 * D, q1 = 2.0 * b0 * b1 - 8.0 * D * pr, q0 = b0 * b0 - 4.0 * D * pp, dq = q1 * q1 - 4.0 * q2 * q0;
+    if (dq <= 0.0 || q2 >= 0.0) discard_fragment();
+    float sq = sqrt(dq), t0 = max(0.0, (-q1 + sq) / (2.0 * q2)), t1 = (-q1 - sq) / (2.0 * q2);
+    if (u.cut.x > 2.5 && u.cut.x < 3.5) {                              // 平面で切る：残すのは dot(P, n) ≤ d の側
+        float dn = dot(rd, u.cutN.xyz), on = dot(ro, u.cutN.xyz) - u.cutN.w;
+        if (abs(dn) < 1e-6) { if (on > 0.0) discard_fragment(); }
+        else { float tp = -on / dn; if (dn > 0.0) { t1 = min(t1, tp); } else { t0 = max(t0, tp); } }
+    }
+    if (t1 <= t0) discard_fragment();
+    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 ? 4 : 0)));
+    int ca = clamp(int(u.cut.y + 0.5), 0, 3); float hw = abs(u.cut.z); bool both = hw <= 0.5 * M_PI_F;
+    float2 n1 = float2(-sin(u.cut.y - hw), cos(u.cut.y - hw)), n2 = float2(sin(u.cut.y + hw), -cos(u.cut.y + hw));
+    float4 l1v = fogL(n1, u.cut.w), l2v = fogL(n2, u.cut.w);
+    // 残す所が変わる時刻（壁・刃を通る所）
+    float ct[6]; int nc = 0; ct[nc] = t0; nc++;
+    if (mode == 2 || mode == 4) {
+        for (int w = 0; w < 2; w++) {
+            float2 nw = w == 0 ? n1 : n2; float fa0 = dot(nw, fogQ(ro, mode, u)), fa1 = dot(nw, fogQ(rd, mode, u));
+            if (abs(fa1) > 1e-7) { float tc = -fa0 / fa1; if (tc > t0 && tc < t1) { ct[nc] = tc; nc++; } }
+        }
+    } else if (mode == 1 || mode == 3) {
+        for (int w = 0; w < (mode == 1 ? 1 : 2); w++) {
+            float4 Lw = float4(0.0); float cst = 0.0;
+            if (mode == 1) { Lw[ca] = 1.0; cst = -u.cut.w; } else { Lw = h.m4 * (w == 0 ? l1v : l2v); }
+            float be = C * Lw.w + kc * Lw[fx] + cst, al0 = dot(Lw.xyz, rp) - SC * Lw.w, al1 = dot(Lw.xyz, rd);
+            float k2 = be * be - be * b1 * al1 + D * al1 * al1, k1 = 2.0 * pr * be * be - be * (b0 * al1 + b1 * al0) + 2.0 * D * al0 * al1, k0 = pp * be * be - be * b0 * al0 + D * al0 * al0;
+            float dk = k1 * k1 - 4.0 * k2 * k0; bool lin = abs(k2) < 1e-6 * (abs(k1) + abs(k0));
+            if (lin ? abs(k1) > 1e-9 : dk > 0.0) {
+                float sk = lin ? 0.0 : sqrt(dk);
+                for (int r = 0; r < (lin ? 1 : 2); r++) {
+                    float tc = lin ? -k0 / k1 : (-k1 + (r == 0 ? -sk : sk)) / (2.0 * k2);
+                    if (tc > t0 && tc < t1 && nc < 5) { ct[nc] = tc; nc++; }
+                }
+            }
+        }
+    }
+    ct[nc] = t1; nc++;
+    for (int i = 1; i < nc; i++) { float v = ct[i]; int j = i - 1; while (j >= 0 && ct[j] > v) { ct[j + 1] = ct[j]; j--; } ct[j + 1] = v; }
+    const int M = 5; float Tr = 1.0, kap = h.t.x; float3 acc = float3(0.0);
+    for (int s = 0; s + 1 < nc && Tr > 0.004; s++) {
+        float ta = ct[s], dl = ct[s + 1] - ta;
+        if (dl < 1e-5) continue;
+        for (int j = 0; j < M && Tr > 0.004; j++) {
+            float x0 = float(j) / float(M), x1 = float(j + 1) / float(M); x0 = x0 * x0 * x0; x1 = x1 * x1 * x1;   // 手前ほど細かく
+            float t = ta + dl * 0.5 * (x0 + x1); float3 P = ro + rd * t;
+            FogPre pv = fogPre(rp + rd * t, kc, fx, S, C, D);
+            float4 ba = pv.a * h.m4, bb = pv.b * h.m4, cc = float4(0.0);                                       // v * m4 ＝ もとの 4D の点
+            if (mode == 0) { cc = chordCol(ba, bb, 0.0, 1.0, R, h.sm.y, h.sm.z); }
+            else if (mode == 2 || mode == 4) { if (fogG(pv.a, P, mode, u, h, n1, n2, both) < 0.0) cc = chordCol(ba, bb, 0.0, 1.0, R, h.sm.y, h.sm.z); }
+            else if (mode == 1) { float2 kr = keptOf(posRange(pv.a[ca] - u.cut.w, pv.b[ca] - u.cut.w)); cc = chordCol(ba, bb, kr.x, kr.y, R, h.sm.y, h.sm.z); }
+            else {
+                float2 r1 = posRange(dot(l1v, ba), dot(l1v, bb)), r2 = posRange(dot(l2v, ba), dot(l2v, bb));
+                if (both) {                                            // くさびの中 ＝ 2 枚とも正の所。その両がわを残す
+                    float lo = max(r1.x, r2.x), hi = min(r1.y, r2.y);
+                    if (lo >= hi) { cc = chordCol(ba, bb, 0.0, 1.0, R, h.sm.y, h.sm.z); }
+                    else { cc = chordCol(ba, bb, 0.0, lo, R, h.sm.y, h.sm.z) + chordCol(ba, bb, hi, 1.0, R, h.sm.y, h.sm.z); }
+                } else { float2 a1 = keptOf(r1), a2 = keptOf(r2); cc = chordCol(ba, bb, max(a1.x, a2.x), min(a1.y, a2.y), R, h.sm.y, h.sm.z); }
+            }
+            if (cc.w > 1e-6) { float a = 1.0 - exp(-kap * length(pv.a - pv.b) * cc.w * dl * (x1 - x0)); acc += Tr * a * cc.xyz / cc.w; Tr *= 1.0 - a; }
+        }
+    }
+    float al = 1.0 - Tr;
+    if (al < 1e-3) discard_fragment();
+    return float4(acc / al, al * h.q.y);
 }
 // ---- 太さのある線（ワイヤー）：1 画素の線（.line）は Retina では髪の毛ほど細く、色が薄く見えるので、線分ごとに画面の上で帯に広げる ----
 //   ふちは 1 画素ぶんやわらかく。k：（画面の幅・高さ（画素）・線の太さの半分（画素）・未使用）
@@ -1112,6 +1298,13 @@ fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) {
         return float4(c0.rgb, c0.a * haloK(in.pos.xy, u) * sightK(in.pos.xy, in.wp, u));
     }
     float3 nn = normalize(in.n), dxy = max(abs(dfdx(nn)), abs(dfdy(nn)));   // 粗さに面の曲がり具合を足す（細い管がチラつかない。three.js と同じ）
+    if (u.g.w < -0.5) {                                                 // 少し透ける玉（なめらかの左）：奥の面（−1）と手前の面（−2）を分けて描く。奥は暗く、ふちは濃く（丸みが残る）
+        float nv = dot(nn, normalize(u.eye.xyz - in.wp)); bool back = nv < 0.0;
+        if (back != (u.g.w > -1.5)) discard_fragment();
+        float4 c = lightHL(in.n, in.wp, in.c, max(max(dxy.x, dxy.y), dxy.z), u);
+        if (back) { c.rgb *= 0.55; c.a *= 0.8; } else { c.a = min(1.0, c.a * (1.0 + 0.6 * pow(1.0 - nv, 3.0))); }
+        return c;
+    }
     return lightHL(in.n, in.wp, in.c, max(max(dxy.x, dxy.y), dxy.z), u);
 }
 """

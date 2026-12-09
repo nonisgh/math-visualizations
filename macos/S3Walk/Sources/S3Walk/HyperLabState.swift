@@ -14,6 +14,13 @@ final class HyperLabState: ObservableObject {
     var gpuL = 0.0, gpuR = 0.0                                        // 左右それぞれの 1 コマの GPU の時間（ミリ秒、ならした値）
     @Published var layers = 11
     @Published var auto = false { didSet { if auto { claim(.auto) } } }   // 4D 回転：超球そのものをゆっくり回す（回転ボタン）
+    // 連続回転：W-X・W-Y・W-Z・X-Y の面を、面ごとに回し続ける（入れた面だけ進める。ほかの面は手で動かせる）。並びは左下の向きの札と同じ
+    @Published var contOn: [Bool] = HyperLabState.contNone { didSet { if contOn != oldValue && contOn.prefix(4).contains(true) { claim(.cont) } } }   // 6 つ：W-X・W-Y・W-Z・X-Y・Y-Z・X-Z（札と同じ並び）。Y-Z・X-Z は 3D のカメラを縦・横に回す（Y-Z は頭の上をこえて 1 周する）
+    static let contNone = [Bool](repeating: false, count: 6)
+    /// 回転ボタン（アイコン）で止めた時の組み合わせ（次に押した時に 同じ物で回す。保存はしない）
+    var rotMemo: (auto: Bool, spin: Bool, rot2: Bool, cont: [Bool], follow: Int)? = nil
+    // 連続回転の速さ（度／秒）。札の角度が増える向きが ＋。3 つを少しずつ ちがう数にして、なかなか同じ姿に戻らないようにしてある
+    var contVX = 20.0, contVY = 13.0, contVZ = 8.0, contVXY = 10.0, contVXZ = 17.0, contVYZ = 11.0
     @Published var spin3D = false                                     // 3D 回転：今の 4D の姿（角度）はそのままで、右の 3D のカメラをゆっくり回し続ける（ろくろのように。w はからまない）
     // 2 重回転：直交する 2 つの面（X-Y と Z-W）を同時に回す。回す順は Z-W → 面内 X-Y → 前後 → 左右なので、面内と Z-W を進めると超球そのものが回り、
     //   前後・左右の傾きは見る向きのまま残る。2 つの円はそれぞれ自分の上をすべるだけで、円の形は動かない。速さが同じならクリフォード回転（全部の点が同じ速さで大円を回る）
@@ -24,6 +31,9 @@ final class HyperLabState: ObservableObject {
     @Published var rot2Amp = 60.0                                     // ゆれ幅（度）
     @Published var rot2XY = 30.0                                      // X-Y の面の速さ（度／秒）
     @Published var rot2ZW = 30.0                                      // Z-W の面の速さ（度／秒）
+    // 2 重回転の面の組み合わせ：4 本の軸を 2 つの面に分ける分け方は 3 通り（0：X-Y と W-Z・1：X-Z と W-Y・2：Y-Z と W-X）。
+    //   0 は面内と Z-W の角度を進める。1・2 は その角度が無いので、物体の座標での回転を extraR に積む（objSpin）
+    @Published var rot2Pair = 0 { didSet { if rot2Pair != oldValue { swingStart() } } }
     @Published var rot2Rings = true                                   // 2 つの円を出す
     @Published var coordModel = 0                                    // 超球の座標の面：0 緯度（w 一定の殻）・1 経度（アナ・カタを通る大きな球面）・2 両方・3 円錐（xyz での極角が一定の面）・4 全部（β。ウェブ版と同じ）・5 正 120 胞体（正十二面体 120 個で S³ を埋める）
     var lonOn: Bool { coordModel != 0 && coordModel != 6 }
@@ -218,6 +228,13 @@ final class HyperLabState: ObservableObject {
     //   0 W-X・1 W-Y（ふだん）・2 W-Z・3 X-Y・4 X-Z・5 Y-Z。角度は残りの 2 本の面ではかる（芯 W-Y なら X-Z 面＝殻の経度）。
     //   芯に w が入らない 3 つは角度の面に w が入るので、アナ側とカタ側の殻で切れる所がずれる（4D らしい切り方）
     @Published var cutSpine = 1
+    /// くさびの切り口だけ（物体に固定・ポリゴンカット）：殻を出さず、2 枚の切り口（超球面を切った半球のドーム。芯の面の大円をふちに共有）だけを描く。
+    ///   ふだんの向きでは w の向きを真横から見ているので平らな板 2 枚（開いた本）。4D で回すと 半球にふくらむ。開き 180° で 1 つの球（ばっさりの切り口）
+    @Published var wedgeOnly = false
+    var wedgeOnlyNow: Bool { cutOn && cutKind == 0 && cutRef >= 1 && wedgeOnly }
+    /// くさびの切り口だけの見た目（4D の切り口の sliceGap と同じ番号）：0 黒・1 ガラス・2 帯だけ・3 宇宙（面なし。殻の切れ目の光る線）・7 リボン（切れ目のまわりの殻のうすい帯）・9 ビーズ
+    @Published var wedgeLook = 1
+    var wedgeLookNow: Int { coordModel == 6 ? 1 : wedgeLook }          // なめらかは 線なしの色まぜのまま
     static let spineNames = ["W-X", "W-Y", "W-Z", "X-Y", "X-Z", "Y-Z"]
     /// 芯 s の角度をはかる面の 2 本（P, Q）：角度 φ の向きは −cosφ·P ＋ sinφ·Q（芯 W-Y で SphereGeometry の経度 x ＝ −cosφ・z ＝ sinφ と同じ）。シェーダーの cutPQ と同じ表
     static func spinePQ(_ s: Int) -> (Int, Int) { let k = max(0, min(5, s)); return ([1, 0, 0, 2, 1, 0][k], [2, 2, 1, 3, 3, 3][k]) }
@@ -572,6 +589,18 @@ final class HyperLabState: ObservableObject {
     @Published var splitX = 0.5                                       // 画面の仕切り：左の列の幅（窓の幅に対して）
     let splitA = HLSplitAnim()
     var ovDragYaw = 0.0, ovDragPitch = 0.0, ovDragging = false, ovDragT = 0.0   // 下の地図を手で回した分（離すと、少し待って元へ戻る）
+    /// 自分地図を手で少し回した分（3D の見る向きだけ。4D の向き＝地図の中身は変えない）。自分が玉のまん中（奥）にいるのを確かめるため。
+    ///   離すと 0.5 秒待って、ゆっくり元（真正面）へ戻る。naviLive：自分地図が出ている間（地図の窓のドラッグが これを回す）
+    var naviDragYaw = 0.0, naviDragPitch = 0.0, naviDragging = false, naviDragT = 0.0, naviLive = false
+    func naviDragBy(_ dx: Double, _ dy: Double) {
+        naviDragging = true
+        naviDragYaw = max(-1.4, min(1.4, naviDragYaw - dx * 0.008)); naviDragPitch = max(-1.2, min(1.2, naviDragPitch + dy * 0.008))
+    }
+    func naviDragStep(_ dt: Double, _ now: Double) {
+        guard !naviDragging, now - naviDragT > 0.5, naviDragYaw != 0 || naviDragPitch != 0 else { return }
+        let k = 1 - exp(-dt * 1.2); naviDragYaw -= naviDragYaw * k; naviDragPitch -= naviDragPitch * k
+        if abs(naviDragYaw) < 1e-4 && abs(naviDragPitch) < 1e-4 { naviDragYaw = 0; naviDragPitch = 0 }
+    }
     var splitK = 0.0, splitP = 0.0                                    // 交差で仕切りを下げる量（0〜1）とその進み
     func splitAt(_ k: Double) -> Double { max(splitYNow, min(0.8, splitYNow + 0.13 * k)) }
     @Published var splitY = 0.5                                       // 画面の仕切り：左の列の上の画面の高さ（ダイブしていない間）
@@ -614,7 +643,7 @@ final class HyperLabState: ObservableObject {
     @Published var idleSway = true
     private var swayK = 0.0, swayT = 0.0, swayDone = SIMD4<Double>(0, 0, 0, 0)
     func tickSway(_ dt: Double) {
-        let want = idleSway && stillFor > 2.5 && !auto && !spin3D && !rot2On && !shotOn && !diveOn && diveT == 0
+        let want = idleSway && stillFor > 2.5 && !auto && !contAny && !spin3D && !rot2On && !shotOn && !diveOn && diveT == 0
         swayK += ((want ? 1 : 0) - swayK) * (1 - exp(-dt * (want ? 0.5 : 2.5)))
         guard swayK > 1e-4 || swayDone != .zero else { return }
         swayT += dt * swayK
@@ -830,6 +859,10 @@ final class HyperLabState: ObservableObject {
         if abs(f - diveFade) > 0.01 || (f == 0 && diveFade != 0) || (f == 1 && diveFade != 1) { diveFade = f; live.fade = f }
     }
     @Published var followDrift = 0.3                                  // ゆるく回す：遊びの中でも、弱い力で少しずつ自分の方へ回り続ける（止まって見えないように。奥へ縮む距離が分かる）
+    // 全体像（ゆったり）：自分を追う（xyz のみ）で、カメラの動き出しをやわらかく、回る速さに上限を付ける（自分が画面の中を動いていくのを ながめる）。
+    //   自分が超球の裏へ回りかけた時だけ、上限を 4 倍までゆるめて追う
+    @Published var followCalm = false
+    var followCalmMax = 8.0                                            // 回る速さの上限（度／秒）
     /// 見せる角度（度）は w が主役：＋で w（アナ）が軸の＋の方へ倒れる（W-X・W-Y・W-Z）。中の roll・pitch・zw はそのまま
     ///   （W-X は roll と同じ向き、W-Y・W-Z は pitch・zw の逆向き。パネル・下の表示・書き出しの文字はこれを使う）
     //   0 − x と書くのは、0 の時に −0（「-0°」と出る）にしないため
@@ -862,7 +895,7 @@ final class HyperLabState: ObservableObject {
     var d5Yaw = 0.0, d5Pitch = 0.0                                   // 4D 変身：⇧ を押した瞬間の右の超球の見る角度（そのあとは固定。右を動かしても左は動かない）
     func d5CamQ() -> simd_quatd {
         let f = SIMD3<Double>(sin(d5Yaw) * cos(d5Pitch), sin(d5Pitch), cos(d5Yaw) * cos(d5Pitch))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(d5Yaw), 0, -sin(d5Yaw)), Ur = simd_cross(f, Rr)
         return simd_slerp(simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), simd_quatd(simd_double3x3(rows: [Rr, Ur, f])), d5CamK())
     }
     /// 左の球の見る角度（右の viewYaw・viewPitch と同じ決め方）。ふだんは正面（0・0）。⌥＋ドラッグで回し、右と同じ角度にそろう
@@ -905,7 +938,7 @@ final class HyperLabState: ObservableObject {
     /// カメラの角度（yaw・pitch）から、行が 右・上・目の向き の行列（右の超球・左の球で同じ決め方）
     static func camAxes(_ yaw: Double, _ pit: Double) -> simd_double3x3 {
         let f = SIMD3<Double>(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit))
-        let Rr = simd_normalize(SIMD3<Double>(f.z, 0, -f.x)), Ur = simd_cross(f, Rr)
+        let Rr = SIMD3<Double>(cos(yaw), 0, -sin(yaw)), Ur = simd_cross(f, Rr)
         return simd_double3x3(rows: [Rr, Ur, f])
     }
     /// 捨てた軸が、右の超球（見る角度 yaw・pitch）で向いている向きを、左の世界の向きで
@@ -1002,9 +1035,14 @@ final class HyperLabState: ObservableObject {
         // ゆらーっと：決まった分をすぐ動かさず、回る速さになめらかに乗せる（動き出しと止まりがやわらかく、少し遅れて追う）
         let now = CACurrentMediaTime(); if now - folT > 0.25 { folVY = 0; folVP = 0 }; folT = now
         guard dt > 1e-6 else { return }
-        let wantY = Self.norm(toYaw - viewYaw) * k / dt, wantP = (toPit - viewPitch) * k / dt, a = 1 - exp(-dt * 1.3)
+        let wantY = Self.norm(toYaw - viewYaw) * k / dt, wantP = (toPit - viewPitch) * k / dt, a = 1 - exp(-dt * (followCalm ? 0.5 : 1.3))
         folVY += (wantY - folVY) * a; folVP += (wantP - folVP) * a
-        viewYaw = Self.norm(viewYaw + folVY * dt); viewPitch = max(-1.2, min(1.2, viewPitch + folVP * dt)); version &+= 1
+        if followCalm {                                                    // 全体像（ゆったり）：回る速さの上限。裏へ回りかけた時（自分との角度 80°→130°）だけ 4 倍までゆるめる
+            let bk: Double = max(0, min(1, (th - 1.4) / 0.87)), boost: Double = 1 + 3 * bk * bk * (3 - 2 * bk)
+            let vmax: Double = followCalmMax * .pi / 180 * boost, vv: Double = (folVY * folVY + folVP * folVP).squareRoot()
+            if vv > vmax { folVY *= vmax / vv; folVP *= vmax / vv }
+        }
+        viewYaw = Self.norm(viewYaw + folVY * dt); viewPitch = abs(viewPitch) <= 1.5 ? max(-1.2, min(1.2, viewPitch + folVP * dt)) : viewPitch + folVP * dt; version &+= 1
     }
     private var folVY = 0.0, folVP = 0.0, folT = -9.0
     /// 右の 3D の画面での進む向き（4D の遠近も入れて、今いる所から少し進んだ所との差）。進んでいない・向きがない時は nil
@@ -1116,12 +1154,12 @@ final class HyperLabState: ObservableObject {
     static let savedKeys: [Saved] = [
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
-        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
+        .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .b("wedgeOnly", \.wedgeOnly), .i("wedgeLook", \.wedgeLook), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
         .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
-        .b("followXYZ", \.followXYZ), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
+        .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
         .d("followDrift", \.followDrift), .b("diveBlend", \.diveBlend), .b("soundPhones", \.soundPhones), .d("soundRush", \.soundRush), .b("seeThrough", \.seeThrough),
         .d("soundRail", \.soundRail), .d("soundSong2", \.soundSong), .d("soundWind2", \.soundWind), .b("soundFar", \.soundFar), .d("soundFarK", \.soundFarK),
         .d("feelK", \.feelK), .b("airOn", \.airOn), .b("coaster", \.coaster), .b("dopplerOn", \.dopplerOn), .d("dopK", \.dopK), .d("meriK", \.meriK), .d("topK", \.topK),
@@ -1139,7 +1177,7 @@ final class HyperLabState: ObservableObject {
         .i("ovCursor", \.ovCursor), .i("depth4", \.depth4), .d("depth4K", \.depth4K), .b("depth4On", \.depth4On), .b("symGlow", \.symGlow), .d("trailW", \.trailW),
         .i("trailCol", \.trailCol), .b("poleEN", \.poleEN), .b("coordOn", \.coordOn), .b("mixOn", \.mixOn), .b("panelHidden", \.panelHidden), .b("padOn", \.padOn),
         .b("clearAhead", \.clearAhead), .b("show3D", \.show3D), .b("lapClear", \.lapClear), .b("soundOn", \.soundOn), .d("soundVol", \.soundVol),
-        .b("soundSpatial", \.soundSpatial), .d("starDepth", \.starDepth), .d("rot2XY", \.rot2XY), .d("rot2ZW", \.rot2ZW), .b("rot2Rings", \.rot2Rings),
+        .b("soundSpatial", \.soundSpatial), .d("starDepth", \.starDepth), .d("rot2XY", \.rot2XY), .d("rot2ZW", \.rot2ZW), .d("contVX", \.contVX), .d("contVY", \.contVY), .d("contVZ", \.contVZ), .d("contVXY", \.contVXY), .d("contVXZ", \.contVXZ), .d("contVYZ", \.contVYZ), .b("rot2Rings", \.rot2Rings), .i("rot2Pair", \.rot2Pair),
         .b("rot2Swing", \.rot2Swing), .d("rot2Amp", \.rot2Amp), .d("shotEvery", \.shotEvery), .d("shotEase", \.shotEase), .b("shotCam", \.shotCam),
         .b("shotCurve", \.shotCurve), .d("shotCurveEvery", \.shotCurveEvery), .d("uiScale", \.uiScale)]
     var snapshot: [String: Any] {

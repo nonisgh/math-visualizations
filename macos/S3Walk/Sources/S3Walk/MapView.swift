@@ -67,7 +67,7 @@ final class HyperMapMTKView: MTKView {
     }
     func orbit(_ dx: Double, _ dy: Double) {
         guard let st else { return }
-        st.viewYaw -= dx * 0.008; st.viewPitch = max(-1.5, min(1.5, st.viewPitch - dy * 0.008)); st.bump()
+        st.viewYaw -= dx * 0.008; st.viewPitch = st.pitchDragged(-dy * 0.008); st.bump()
     }
     override func scrollWheel(with e: NSEvent) {
         if e.hasPreciseScrollingDeltas { orbit(Double(e.scrollingDeltaX), -Double(e.scrollingDeltaY)) }   // トラックパッドの 2 本指：回す

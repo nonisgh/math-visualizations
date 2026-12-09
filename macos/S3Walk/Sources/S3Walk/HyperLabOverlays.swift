@@ -217,8 +217,9 @@ extension HyperLabRenderer {
                 tri += [v(a - s, fa), v(b - s, fb), v(b + s, fb), v(a - s, fa), v(b + s, fb), v(a + s, fa)]
             }
         }
-        ring(SIMD3(1.0, 0.72, 0.2)) { SIMD4(cos($0), sin($0), 0, 0) }
-        ring(SIMD3(1.0, 0.35, 0.9)) { SIMD4(0, 0, cos($0), sin($0)) }
+        let pa: (Int, Int) = HyperLabState.rot2PlaneA[st.rot2PairNow], pb: (Int, Int) = HyperLabState.rot2PlaneB[st.rot2PairNow]   // 回っている 2 つの面（組み合わせ 3 通り）
+        ring(SIMD3(1.0, 0.72, 0.2)) { (t: Double) -> SIMD4<Double> in var v = SIMD4<Double>(0, 0, 0, 0); v[pa.0] = cos(t); v[pa.1] = sin(t); return v }
+        ring(SIMD3(1.0, 0.35, 0.9)) { (t: Double) -> SIMD4<Double> in var v = SIMD4<Double>(0, 0, 0, 0); v[pb.0] = cos(t); v[pb.1] = sin(t); return v }
         drawAxisTris(e, u0, tri, depthTest: false, flat: true)
     }
     /// 軸の名前の文字の絵（数式の斜体。暗いふちどりつき。1 度だけ作る）
@@ -588,6 +589,265 @@ extension HyperLabRenderer {
         }
         return out
     }
+    /// くさびの切り口の 1 枚（半球のドーム）の座標：切り口の面は「原点を通る超平面（法線 dp）の、d の側の半分」（d・dp は直交、長さ 1。物体の 4D）。
+    ///   超平面の中の単位球面を、極の軸 a ＝ w の向きを超平面へ落とした向き で測る：p(θ, λ) ＝ cosθ·a ＋ sinθ·(cosλ·b1 ＋ sinλ·b2)。
+    ///   こうすると w ＝ wk·cosθ で、w の高さが θ だけで決まる（殻の帯が θ の行になる）。d は a と b1 の面の中（d ＝ al·a ＋ be·b1）なので、
+    ///   d の側（p·d ≧ 0）は どの θ でも λ が −L(θ)〜L(θ) の左右対称の幅になる
+    typealias WedgeDome = (a: SIMD4<Double>, b1: SIMD4<Double>, b2: SIMD4<Double>, al: Double, be: Double, wk: Double)
+    static func wedgeDome(d: SIMD4<Double>, dp: SIMD4<Double>) -> WedgeDome {
+        func pick(_ used: [SIMD4<Double>]) -> SIMD4<Double> {            // used のどれとも直交する向きを 1 本
+            var best = SIMD4<Double>(), bl: Double = 0
+            for k in 0..<4 {
+                var v = SIMD4<Double>(); v[k] = 1
+                for b in used { v -= b * simd_dot(v, b) }
+                let l: Double = simd_length(v); if l > bl { bl = l; best = v / l }
+            }
+            return best
+        }
+        var a: SIMD4<Double> = SIMD4<Double>(0, 0, 0, 1) - dp * dp.w
+        let wk: Double = simd_length(a)
+        if wk > 1e-6 { a /= wk } else { a = d }                          // 超平面がまるごと w ＝ 0：軸はどれでも
+        let al: Double = simd_dot(a, d)
+        var b1: SIMD4<Double> = d - a * al
+        let be: Double = simd_length(b1)
+        if be > 1e-9 { b1 /= be } else { b1 = pick([dp, a]) }
+        return (a, b1, pick([dp, a, b1]), al, be, wk > 1e-6 ? wk : 0)
+    }
+    /// θ の行での λ の半分の幅 L：p·d ＝ al·cosθ ＋ be·sinθ·cosλ ≧ 0 の所
+    static func wedgeL(_ dm: WedgeDome, _ th: Double) -> Double {
+        let num: Double = -dm.al * cos(th), den: Double = dm.be * sin(th)
+        if den < 1e-12 { return num <= 1e-12 ? .pi : 0 }
+        return acos(max(-1, min(1, num / den)))
+    }
+    /// ドームがある θ の範囲：d は a から θd ＝ atan2(be, al) の所なので、d の側は θd ± 90° の中（その外の行は 切り口の外）
+    static func wedgeRange(_ dm: WedgeDome) -> (lo: Double, hi: Double) {
+        let td: Double = atan2(dm.be, dm.al)
+        return (max(0, td - .pi / 2), min(.pi, td + .pi / 2))
+    }
+    /// ドームの点：θ（極の軸 a からの角度 0〜π）と t（−1〜1。その行の λ の幅の中の位置。±1 がふち）
+    static func wedgePoint(_ dm: WedgeDome, _ th: Double, _ t: Double) -> SIMD4<Double> {
+        let la: Double = wedgeL(dm, th) * t
+        let ring: SIMD4<Double> = dm.b1 * cos(la) + dm.b2 * sin(la)
+        return dm.a * cos(th) + ring * sin(th)
+    }
+    /// くさびの 2 枚の切り口の向き（物体の 4D。d：面が広がる向き、dp：面の法線）と、ふちの大円の 2 本の軸。
+    ///   物体に固定・ポリゴンカット：芯の面のまわりの角度。3D：絵の x・y・z 軸のまわり（芯は その軸と 見る人の w′。回した後の向きを物体へ戻す）
+    func wedgeFaces() -> (faces: [(d: SIMD4<Double>, dp: SIMD4<Double>)], rim: (SIMD4<Double>, SIMD4<Double>)) {
+        let half: Double = st.cutWDeg * .pi / 360
+        func e4(_ i: Int) -> SIMD4<Double> { var v = SIMD4<Double>(); v[i] = 1; return v }
+        if st.cutRef == 3 {
+            let mi = effM.inverse, k = st.cut3Axis, a0: Double = st.cutAngDeg * .pi / 180
+            func obj(_ v: SIMD3<Double>) -> SIMD4<Double> { simd_normalize(mi * SIMD4<Double>(v.x, v.y, v.z, 0)) }
+            let fs = [-1.0, 1.0].map { (sg: Double) -> (d: SIMD4<Double>, dp: SIMD4<Double>) in
+                let ang: Double = a0 + sg * half
+                return (obj(HyperLabState.cut3Dir(ang, k)), obj(HyperLabState.cut3Dir(ang + .pi / 2, k)))
+            }
+            return (fs, (simd_normalize(mi * e4(k)), simd_normalize(mi * e4(3))))
+        }
+        let phi0: Double = st.cutRef == 2 ? st.cutPhi : st.cutAngDeg * .pi / 180
+        let (pp, qq) = HyperLabState.spinePQ(st.cutSpine)
+        let ax: [Int] = (0..<4).filter { $0 != pp && $0 != qq }
+        let fs = [-1.0, 1.0].map { (sg: Double) -> (d: SIMD4<Double>, dp: SIMD4<Double>) in
+            let ang: Double = phi0 + sg * half
+            var dp = SIMD4<Double>(); dp[pp] = sin(ang); dp[qq] = cos(ang)   // 角度の面の中で d に垂直
+            return (st.spineDir(ang), dp)
+        }
+        return (fs, (e4(ax[0]), e4(ax[1])))
+    }
+    /// ドームの上の帯の並び（θ の区間）。kind：0 すき間・1 殻の帯（col）・2 なめらか（点ごとの色）
+    func wedgeStrips(_ dm: WedgeDome) -> [(t0: Double, t1: Double, kind: Int, col: SIMD3<Float>)] {
+        let R = Self.R, rg = Self.wedgeRange(dm), tMin: Double = rg.lo, tMax: Double = rg.hi, step: Double = 3 * .pi / 180
+        var out: [(t0: Double, t1: Double, kind: Int, col: SIMD3<Float>)] = []
+        func add(_ a0: Double, _ b0: Double, _ kind: Int, _ col: SIMD3<Float>) {
+            let a: Double = max(tMin, a0), b: Double = min(tMax, b0)      // 切り口の外の行は作らない（外の行は 1 点につぶれて、ふたのような面になってしまう）
+            guard b - a > 1e-6 else { return }
+            let n = max(1, Int(((b - a) / step).rounded(.up)))
+            for i in 0..<n { out.append((a + (b - a) * Double(i) / Double(n), a + (b - a) * Double(i + 1) / Double(n), kind, col)) }
+        }
+        let zero = SIMD3<Float>(0, 0, 0)
+        if st.coordModel == 6 { add(tMin, tMax, 2, zero); return out }
+        let list = layerList()
+        let ths: [Double] = list.map { acos(min(1, abs($0.w) / R)) }
+        let uniq: [Double] = Array(Set(ths.map { ($0 * 1e6).rounded() / 1e6 })).sorted()
+        let del: Double = 0.24 * (uniq.count > 1 ? uniq[1] - uniq[0] : 0.2)
+        var bands: [(Double, Double, SIMD3<Float>)] = []
+        for (i, sh) in list.enumerated() {
+            let big: Double = sh.w < 0 ? .pi - ths[i] : ths[i]              // w の極からの角度（w ＝ R cosΘ）
+            let c0: Double = cos(max(0, big - del)), c1: Double = cos(min(.pi, big + del))   // 帯の w の上と下（R の単位）
+            let col: SIMD3<Float> = simd_min(sh.col * 1.25, SIMD3<Float>(repeating: 1))
+            if dm.wk < 1e-6 { if c0 >= 0 && c1 <= 0 { bands.append((tMin, tMax, col)) }; continue }   // このドームは全部 w ＝ 0：赤道の殻の帯だけ
+            let hi: Double = min(1, c0 / dm.wk), lo: Double = max(-1, c1 / dm.wk)   // ドームの上では w ＝ wk·cosθ
+            if hi > lo { bands.append((acos(hi), acos(lo), col)) }
+        }
+        bands.sort { $0.0 < $1.0 }
+        var cur: Double = tMin
+        for bd in bands {
+            if bd.0 > cur { add(cur, min(bd.0, tMax), 0, zero) }
+            let s0: Double = max(cur, bd.0), s1: Double = min(tMax, bd.1)
+            if s1 > s0 { add(s0, s1, 1, bd.2); cur = s1 }
+        }
+        add(cur, tMax, 0, zero)
+        return out
+    }
+    /// くさびの切り口だけ（右。物体に固定・ポリゴンカット・3D）：超球面 S³ をくさびで切った 2 枚の切り口。どちらも半球のドームで、芯の面の大円をふちに共有する。
+    ///   超球と同じ 4D の回転・遠近で写す（取り出した まんまの形）。芯に w′ が入る時（3D のくさびはいつも）、w′ を真横から見るので 平らな板 2 枚（開いた本）、
+    ///   物体に固定は 4D で回すとふくらむ。殻の所は殻の色の帯、あいだは うすいガラス。なめらかは 4 軸の色まぜ
+    func drawWedgeFaces(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        let R = Self.R, (eye, _, _, _) = camBasis()
+        let wf = wedgeFaces()
+        var solid: [HLVert] = [], glass: [HLVert] = []
+        // 4D の手前（w′ が大きい）ほど、ほんの少しカメラへ寄せる：平らに重なった時に、手前の面が上に来る（ちらつかない）
+        func place(_ p: SIMD4<Double>) -> SIMD3<Double> {
+            let v: SIMD4<Double> = effM * (p * R) + effTr
+            let s: Double = effCamW / max(effClamp, effCamW - v.w) * Self.SCALE
+            let P: SIMD3<Double> = SIMD3<Double>(v.x, v.y, v.z) * s
+            let te: SIMD3<Double> = eye - P, l: Double = simd_length(te)
+            return l > 1e-9 ? P + te * (0.004 * Self.SCALE * v.w / l) : P
+        }
+        func shade(_ n: SIMD3<Double>, _ P: SIMD3<Double>) -> Float {
+            let ln: Double = simd_length(n), te: SIMD3<Double> = eye - P, le: Double = simd_length(te)
+            guard ln > 1e-12, le > 1e-9 else { return 0.85 }
+            return Float(0.5 + 0.5 * abs(simd_dot(n, te)) / (ln * le))
+        }
+        let look = st.wedgeLookNow
+        if look == 3 || look == 7 || look == 9 { drawWedgeLines(e, u0, look: look); return }
+        let gapCol = look == 0 ? SIMD3<Float>(0.035, 0.04, 0.055) : SIMD3<Float>(0.10, 0.13, 0.20)
+        let nb = 48
+        for f in wf.faces {
+            let dm = Self.wedgeDome(d: f.d, dp: f.dp)
+            for sp in wedgeStrips(dm) {
+                if sp.kind == 0 && look == 2 { continue }                 // 帯だけ：すき間は描かない
+                if Self.wedgeL(dm, sp.t0) < 1e-9 && Self.wedgeL(dm, sp.t1) < 1e-9 { continue }   // この行は切り口の外
+                var q0: [SIMD4<Double>] = [], q1: [SIMD4<Double>] = [], r0: [SIMD3<Double>] = [], r1: [SIMD3<Double>] = []
+                for j in 0...nb {
+                    let t: Double = Double(j) / Double(nb) * 2 - 1
+                    let a4 = Self.wedgePoint(dm, sp.t0, t), b4 = Self.wedgePoint(dm, sp.t1, t)
+                    q0.append(a4); q1.append(b4); r0.append(place(a4)); r1.append(place(b4))
+                }
+                func vert(_ P: SIMD3<Double>, _ p4: SIMD4<Double>, _ k: Float) -> HLVert {
+                    let base: SIMD3<Float> = sp.kind == 0 ? gapCol : sp.kind == 2 ? Self.smoothCol(p4) : sp.col
+                    return HLVert(p: SIMD4<Float>(SIMD3<Float>(P), 1), n: .zero, c: SIMD4<Float>(base * k, sp.kind == 0 && look != 0 ? 0.3 : 1))
+                }
+                var v0: [HLVert] = [], v1: [HLVert] = []
+                for j in 0...nb {
+                    let ja = max(0, j - 1), jb = min(nb, j + 1), up: SIMD3<Double> = r1[j] - r0[j]
+                    v0.append(vert(r0[j], q0[j], shade(simd_cross(up, r0[jb] - r0[ja] + r1[jb] - r1[ja]), r0[j])))
+                    v1.append(vert(r1[j], q1[j], shade(simd_cross(up, r0[jb] - r0[ja] + r1[jb] - r1[ja]), r1[j])))
+                }
+                var tri: [HLVert] = []; tri.reserveCapacity(nb * 6)
+                for j in 0..<nb { tri += [v0[j], v1[j], v1[j + 1], v0[j], v1[j + 1], v0[j + 1]] }
+                if sp.kind == 0 && look != 0 { glass += tri } else { solid += tri }
+            }
+        }
+        // ふち：芯の面の大円（2 枚のドームが つながる所）
+        let rim: [SIMD3<Double>] = (0...144).map { (j: Int) -> SIMD3<Double> in
+            let f: Double = Double(j) / 144 * 2 * .pi; return place(wf.rim.0 * cos(f) + wf.rim.1 * sin(f))
+        }
+        if look != 2 { solid += Self.ribbon(rim, SIMD4<Float>(0.95, 0.97, 1.0, 0.9), w: 0.011, eye: eye) }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        for (tri, write) in [(solid, true), (glass, false)] where !tri.isEmpty {
+            e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(write ? depthWrite : depthRead)
+            tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+            e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+    }
+    /// 線（半径 rr の超球面の上の点の列）を、d の側（p·d ≧ 0）だけに切り分ける。またぐ所は 境目の点を足す
+    static func wedgeClip(_ pts: [SIMD4<Double>], d: SIMD4<Double>, rr: Double) -> [[SIMD4<Double>]] {
+        var out: [[SIMD4<Double>]] = [], cur: [SIMD4<Double>] = []
+        for i in 0..<pts.count {
+            let s1: Double = simd_dot(pts[i], d)
+            if i > 0 {
+                let s0: Double = simd_dot(pts[i - 1], d)
+                if (s0 < 0) != (s1 < 0) {
+                    let t: Double = s0 / (s0 - s1)
+                    var x: SIMD4<Double> = pts[i - 1] + (pts[i] - pts[i - 1]) * t
+                    x -= d * simd_dot(x, d)
+                    let l: Double = simd_length(x); if l > 1e-12 { x *= rr / l }
+                    cur.append(x)
+                    if s1 < 0 { if cur.count > 1 { out.append(cur) }; cur = [] }
+                }
+            }
+            if s1 >= 0 { cur.append(pts[i]) }
+        }
+        if cur.count > 1 { out.append(cur) }
+        return out
+    }
+    /// くさびの切り口の 1 枚の上の線：切り口の面は「原点を通る超平面（法線 dp）の、d の側の半分」なので、
+    ///   4D の切り口と同じ線（殻・経度の面・円錐・正 120 胞体の壁 ∩ 超平面）を作って、d の側だけ残す
+    func wedgeCurves(d: SIMD4<Double>, dp: SIMD4<Double>) -> [(p: [SIMD4<Double>], col: SIMD3<Float>)] {
+        let ax = max(0, min(3, st.cut4Axis))
+        var basis: [SIMD4<Double>] = [dp]                                // dp を ax 番めの行にした 直交の行列（刃 ＝ dp·p ＝ 0）
+        for k in 0..<4 where basis.count < 4 {
+            var v = SIMD4<Double>(); v[k] = 1
+            for b in basis { v -= b * simd_dot(v, b) }
+            if simd_length(v) > 1e-6 { basis.append(simd_normalize(v)) }
+        }
+        guard basis.count == 4 else { return [] }
+        var rows: [SIMD4<Double>] = [], rest = 1
+        for r in 0..<4 { if r == ax { rows.append(dp) } else { rows.append(basis[rest]); rest += 1 } }
+        let m = simd_double4x4(rows: rows)
+        var out: [(p: [SIMD4<Double>], col: SIMD3<Float>)] = []
+        for cv in neonCurves(m, cIn: 0) { for piece in Self.wedgeClip(cv.p, d: d, rr: Self.R) { out.append((piece, cv.col)) } }
+        return out
+    }
+    /// くさびの切り口だけ・線の見た目（宇宙 3・リボン 7・ビーズ 9）：面は描かず、殻などが切り口で終わる切れ目の線を描く
+    func drawWedgeLines(_ e: MTLRenderCommandEncoder, _ u0: HLUni, look: Int) {
+        let R = Self.R, (eye, _, _, _) = camBasis()
+        func place(_ pR: SIMD4<Double>) -> SIMD3<Double> {
+            let v: SIMD4<Double> = effM * pR + effTr
+            let s: Double = effCamW / max(effClamp, effCamW - v.w) * Self.SCALE
+            return SIMD3<Double>(v.x, v.y, v.z) * s
+        }
+        func bright(_ c: SIMD3<Float>, _ white: Float, _ k: Float) -> SIMD3<Float> { simd_min(simd_mix(c, SIMD3<Float>(repeating: 1), SIMD3<Float>(repeating: white)) * k, SIMD3<Float>(repeating: 1)) }
+        var solid: [HLVert] = [], glass: [HLVert] = [], glow: [HLVert] = [], hits: [BeadHit] = []
+        let wf = wedgeFaces()
+        for f in wf.faces {
+            let d = f.d, dp = f.dp
+            for cv in wedgeCurves(d: d, dp: dp) {
+                let Q: [SIMD3<Double>] = cv.p.map(place)
+                switch look {
+                case 9:                                                  // ビーズ：線の上に 同じ間かくで
+                    let step: Double = Self.beadR * 2.7; var s: Double = step * 0.5
+                    for i in 1..<Q.count {
+                        let a = Q[i - 1], b = Q[i], L: Double = simd_length(b - a)
+                        while s < L { let f: Double = s / L; hits.append((a + (b - a) * f, cv.p[i - 1] + (cv.p[i] - cv.p[i - 1]) * f, cv.col, 1, 1)); s += step }
+                        s -= L
+                    }
+                case 7:                                                  // リボン：切れ目のまわりの殻のうすい帯（刃の厚みの向き dp へ ±）。両はしの光るふち・まん中の光る芯
+                    let del: Double = Self.wedgeRibbonHalf * R
+                    func off(_ p: SIMD4<Double>, _ k: Double) -> SIMD3<Double> { let x: SIMD4<Double> = p + dp * (k * del); return place(x * (R / simd_length(x))) }
+                    let A: [SIMD3<Double>] = cv.p.map { off($0, 1) }, B: [SIMD3<Double>] = cv.p.map { off($0, -1) }
+                    let fill = SIMD4<Float>(cv.col * 0.75, 0.42)
+                    func fv(_ P: SIMD3<Double>) -> HLVert { HLVert(p: SIMD4<Float>(SIMD3<Float>(P), 1), n: .zero, c: fill) }
+                    for i in 1..<Q.count { glass += [fv(A[i - 1]), fv(B[i - 1]), fv(B[i]), fv(A[i - 1]), fv(B[i]), fv(A[i])] }
+                    let edge = SIMD4<Float>(bright(cv.col, 0.35, 1.2), 1)
+                    solid += Self.ribbon(A, edge, w: 0.0055, eye: eye); solid += Self.ribbon(B, edge, w: 0.0055, eye: eye)
+                    solid += Self.ribbon(Q, SIMD4<Float>(bright(cv.col, 0.55, 1.3), 1), w: 0.0045, eye: eye)
+                    glow += Self.ribbon(Q, SIMD4<Float>(cv.col * 0.22, 1), w: 0.03, eye: eye)
+                default:                                                 // 宇宙：細く光る線と、まわりのにじみ
+                    solid += Self.ribbon(Q, SIMD4<Float>(bright(cv.col, 0.35, 1.25), 1), w: 0.0065, eye: eye)
+                    glow += Self.ribbon(Q, SIMD4<Float>(cv.col * 0.3, 1), w: 0.026, eye: eye)
+                }
+            }
+        }
+        // ふち：芯の面の大円（2 枚の切り口がつながる所）をうっすら
+        let rim: [SIMD3<Double>] = (0...144).map { (j: Int) -> SIMD3<Double> in
+            let f: Double = Double(j) / 144 * 2 * .pi; return place((wf.rim.0 * cos(f) + wf.rim.1 * sin(f)) * R)
+        }
+        solid += Self.ribbon(rim, SIMD4<Float>(0.9, 0.94, 1.0, look == 9 ? 0.35 : 0.6), w: 0.005, eye: eye)
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        func draw(_ tri: [HLVert], _ pipe: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
+            guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+            e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
+            e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+        draw(solid, alphaPipe, depthWrite); draw(glass, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
+        if look == 9 { drawBeadHits(e, u0, effM, hits: hits, rr: R, count: 8000, center: .zero, fade: 1, heat: 0, crisp: true) }
+    }
+    /// リボンの帯の半分の幅（R に対する割合）
+    static let wedgeRibbonHalf = 0.03
     /// 4D で切る（右）：見る人に固定の超平面 w′ ＝ c（c ＝ cutPos × R）と超球の切り口。切り口は半径 √(R² − c²) の球（2 次元球面）で、
     ///   各層の殻（w ＝ 一定の球）はその中の円になる（左の「輪 ∩ 平面 ＝ 2 点」のアナロジー）。切り口の 3D をそのまま（遠近なし、ウェブ版と同じ）
     func drawSlice4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4) {
@@ -857,7 +1117,7 @@ extension HyperLabRenderer {
     /// 4D ばっさりの切り口の面：超平面 v[軸] ＝ c（v ＝ 回した後の 4D）の上の球面（半径 √(R² − c²)）を、殻と同じ写し方で 3D へ。
     ///   面の上の 1 点ずつ、どの殻の上かで塗り分ける（切り口の球と同じ sliceShade）。shift：分けた半分の面はずらして
     ///   beads：面は描かず、殻の網目の線が刃を貫く所の光る粒だけ（殻のまま）
-    func drawCutFace4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, _ shift: SIMD3<Float>, beads: Bool = false, inner: (r: Double, k: Float)? = nil) {
+    func drawCutFace4(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, _ shift: SIMD3<Float>, beads: Bool = false, inner: (r: Double, k: Float)? = nil, dry: Bool = false) {
         let R0 = Self.R, R = inner?.r ?? R0, c = st.cutPos * R0, rho = max(0, R * R - c * c).squareRoot(), ax = max(0, min(3, st.cut4Axis))
         guard rho > 1e-3 else { return }
         let oth = [0, 1, 2, 3].filter { $0 != ax }, mi = m.inverse
@@ -993,6 +1253,7 @@ extension HyperLabRenderer {
         }   // （面を斜めに見るので帯が太く見え、殻の網目にかぶさる。ふち・芯・はしごの段はそのまま）／ 粒だけ・宇宙のまま・宇宙ステンド・ネオン（ばっさりの面）：厚さなし
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 1; u.g.w = 1; u.cut = .zero
         if shift != .zero { u.mvp = u0.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(shift, 1))) }
+        if dry { return }                                                // 面をつかむ仕組みの計算だけ（剛体が上からおおう時。絵は描かない）
         let neonRib = st.sliceGapNow == 6 && inner == nil   // ネオン：輪は宙に浮く管（下で）。中の殻の切り口は 面の上の光る管
         let gap = beads || neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : st.sliceGapNow == 4 ? 4 : max(0, min(2, st.sliceGapNow)), see = gap > 0
         let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(beads || neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)   // 宇宙のまま：輪も粒も面の上に描く（引きはがしても輪がいっしょに動く）
@@ -1434,6 +1695,12 @@ extension HyperLabRenderer {
             case 1, 3: var a = SIMD3<Double>(0, 0, 0); a[max(0, min(2, st.planeAx))] = 1; return simd_dot(a, camBasis().3) > 0.5
             default: return simd_dot(st.planeN, camBasis().3) > 0.5
             }
+        case 2:
+            // 4D ばっさり（x′・y′・z′ で切る。残るのは v[軸] ＜ c の側）：切り口の面が すけて見える見た目（黒いつやつや以外）で、切り口がこちらを向いている時は お椀の中を見ることになる。
+            //   殻をふだんの順（内から外）で重ねると、外の殻の奥の壁が 中の殻の上にかぶさって、中の入れ子（たまねぎ）が見えなかった（外の殻の色の のっぺりした面に見えた）。
+            //   黒いつやつやは 面が奥行きを書いて向こうを隠すので そのまま。宇宙モード（殻が線）も今まで通り
+            guard st.cut4Keep == 1, st.cut4Axis < 3, st.sliceGapNow != 0, !st.spaceNow else { return false }
+            return camBasis().0[st.cut4Axis] > st.cutPos * Self.R * Self.SCALE
         default: return false
         }
     }

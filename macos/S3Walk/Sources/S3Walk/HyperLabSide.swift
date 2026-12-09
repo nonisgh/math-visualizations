@@ -505,33 +505,70 @@ extension HyperLabView {
                         .disabled(HyperLabState.walkSource == nil)
                         .help("超ズームで、今いる所へ飛び込んで、さんぽの景色に入る（ゆっくり約 5 秒）。もう一度押すと外へ出る。キーの D でも（ほかのキー：スペースでパネルを隠す・出す、4 で球層の色を 4 方向 ⇄ レインボー）")
     }
-    @ViewBuilder var hlRotateMenu: some View {
-                Menu {
+    /// 回転のメニューの中身（アイコンの長押し・右クリックで出る）
+    @ViewBuilder var hlRotateItems: some View {
+                    Toggle("連続回転（W-X・W-Y・W-Z を、面ごとの速さで回し続ける）", isOn: Binding(get: { st.contW }, set: { st.contW = $0; st.bump() }))
                     Toggle("4D 回転（w のからむ回転で、超球の姿を変え続ける）", isOn: $st.auto)
                     Toggle("3D 回転（今の 4D の姿のまま、3D でぐるぐる回す）", isOn: $st.spin3D)
-                    Toggle("2 重回転（X-Y と W-Z の 2 つの面を同時に回す）", isOn: $st.rot2Both)
-                    Toggle("W-Z 回転だけ（W-Z を回し続けて、ほかは自分で動かす）", isOn: $st.rot2ZWOnly)
+                    ForEach(0..<3, id: \.self) { k in
+                        Toggle("2 重回転：\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k])（2 つの面を同時に回す）", isOn: Binding(get: { st.rot2PairGet(k) }, set: { st.rot2PairSet(k, $0); st.bump() }))
+                    }
+                    Toggle("\(st.rot2NameB) 回転だけ（\(st.rot2NameB) を回し続けて、ほかは自分で動かす）", isOn: $st.rot2ZWOnly)
                     Toggle("止まっている間ゆらゆら（3D のカメラを少しゆらす）", isOn: $st.idleSway)
                     Divider()
                     Picker("自分を追う", selection: Binding(get: { st.followKind }, set: { st.followKind = $0 })) {
                         Text("追わない").tag(0); Text("自分を追う（xyz のみ）").tag(1); Text("自分を追う（xyzw）").tag(2)
                     }.pickerStyle(.inline)
                     Divider()
-                    Button("全部止める") { st.auto = false; st.spin3D = false; st.rot2On = false; st.followKind = 0 }
-                } label: { Text(st.auto || st.spin3D || st.rot2On || st.followKind != 0 ? "回転中" : "回転") }.menuIndicator(.hidden).fixedSize()
-                    .help("自動の回転は 4 つ：4D 回転（w のからむ回転。左の 3D の球の傾きと同じ角度）・3D 回転（4D の角度はそのままで、右の 3D のカメラを回す）・2 重回転（X-Y と W-Z の面を同時に回す。下の欄で速さを変えられる）・自分を追う（xyz のみ：超球の姿はそのままで、カメラが自分の見える側へ回り込む。xyzw：w もからめて超球を回す）。動画に撮る時は「全部止める」")
+                    Button("全部止める") { st.auto = false; st.spin3D = false; st.rot2On = false; st.followKind = 0; st.contOn = HyperLabState.contNone; st.bump() }
+    }
+    /// 回転ボタン：アイコン 1 つ。押すと入・切（切る時の組み合わせを おぼえて、次は同じ物で回す）。長押し・右クリックで メニュー
+    @ViewBuilder var hlRotateMenu: some View {
+                let menu = Menu { hlRotateItems } label: {
+                    Image(systemName: st.rotAny ? "rotate.3d.fill" : "rotate.3d").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(st.rotAny ? Color(red: 0.45, green: 0.85, blue: 1.0) : Color.primary)
+                } primaryAction: { st.rotToggle(); st.bump() }.menuIndicator(.hidden).fixedSize()
+                    .help("回転：押すと 入・切（切る時に 今の組み合わせを おぼえて、次に押すと同じ物で回す。はじめては 4D 回転）。長押し（押したまま）か 右クリックで、回転のメニュー。自動の回転は 5 つ：連続回転（W-X・W-Y・W-Z の面を、面ごとの速さで回し続ける。左下の向きの札を押した帯からも、面ごとに入れられる）・4D 回転（w のからむ回転。左の 3D の球の傾きと同じ角度）・3D 回転（4D の角度はそのままで、右の 3D のカメラを回す）・2 重回転（X-Y と W-Z の面を同時に回す。下の欄で速さを変えられる）・自分を追う（xyz のみ：超球の姿はそのままで、カメラが自分の見える側へ回り込む。xyzw：w もからめて超球を回す）。動画に撮る時は「全部止める」")
+                #if os(macOS)
+                menu.contextMenu { hlRotateItems }
+                #else
+                menu
+                #endif
+    }
+    /// 連続回転：面ごとのスイッチと速さ（どれかが回っている間だけ出す。X-Y は左下の向きの札から）
+    @ViewBuilder var hlContExtras: some View {
+                if st.contW {
+                    ForEach(0..<3, id: \.self) { k in
+                        HStack(spacing: 6) {
+                            Toggle(HLAnglesLabel.items[k].plane, isOn: Binding(get: { st.contOn[k] }, set: { st.contSet(k, $0); st.bump() })).hlToggle()
+                                .help("この面を回し続ける・止める（止めた面は、手で動かせる）")
+                            slider("速さ", Binding(get: { st.contSpeed(k) }, set: { st.setContSpeed(k, $0); st.bump() }), -60, 60, fmt: "%+.0f°/秒", axis: k).hlw(150)
+                                .disabled(!st.contOn[k])
+                                .help("この面の回る速さ（度／秒）。マイナスは逆回り、0 で止まる。3 つを ちがう数にすると、なかなか同じ姿に戻らない")
+                        }
+                    }
+                }
+    }
+    /// 2 重回転の面の組み合わせの選び窓（上の帯用。見た目の「回転」では スイッチ 3 つを並べる）
+    @ViewBuilder var hlRot2PairPick: some View {
+                if st.rot2On {
+                    Picker("", selection: Binding(get: { st.rot2PairNow }, set: { st.rot2Pair = $0; st.bump() })) {
+                        Text("X-Y と W-Z").tag(0); Text("X-Z と W-Y").tag(1); Text("Y-Z と W-X").tag(2)
+                    }.pickerStyle(.segmented).hlw(270).labelsHidden()
+                        .help("2 重回転の面の組み合わせ。4 本の軸を 2 つの面に分ける分け方は、この 3 通りで全部。2 つめ・3 つめは 超球そのものが回る（左下の札の角度は変わらない。初期位置で元へ）")
+                }
     }
     @ViewBuilder var hlRot2Extras: some View {
                 if st.rot2On {
-                    slider("X-Y の速さ", $st.rot2XY, -90, 90, fmt: "%+.0f°/秒").hlw(190)
-                    slider("W-Z の速さ", Binding(get: { 0 - st.rot2ZW }, set: { st.rot2ZW = -$0 }), -90, 90, fmt: "%+.0f°/秒", axis: 2).hlw(190)
+                    slider("\(st.rot2NameA) の速さ", $st.rot2XY, -90, 90, fmt: "%+.0f°/秒").hlw(190)
+                    slider("\(st.rot2NameB) の速さ", Binding(get: { 0 - st.rot2ZW }, set: { st.rot2ZW = -$0 }), -90, 90, fmt: "%+.0f°/秒", axis: 2 - st.rot2PairNow).hlw(190)
                     HStack(spacing: 2) {
                         Button("1 : 1") { st.rot2Ratio(-1) }.help("同じ速さ：クリフォード回転。全部の点が同じ速さで大円を回る")
                         Button("1 : −1") { st.rot2Ratio(1) }.help("同じ速さで逆向き：クリフォード回転のもう一方のねじれ")
-                        Button("1 : 2") { st.rot2Ratio(-2) }.help("W-Z が 2 倍：X-Y が 1 周する間に W-Z が 2 周して、元の姿に戻る")
+                        Button("1 : 2") { st.rot2Ratio(-2) }.help("\(st.rot2NameB) が 2 倍：\(st.rot2NameA) が 1 周する間に \(st.rot2NameB) が 2 周して、元の姿に戻る")
                         Button("1 : φ") { st.rot2Ratio(-(1 + 5.0.squareRoot()) / 2) }.help("黄金比：いつまでたっても元の姿に戻らない")
-                        Button("1 : 0") { st.rot2Ratio(0) }.help("W-Z を止める：ふつうの回転。W-Z の円は動かない")
-                        Button("0 : 1") { st.rot2ZWOnly = true }.help("X-Y を止める：W-Z だけを回し続ける。ほかは左の球のドラッグ（前後・左右）と面内のスライダーで動かす")
+                        Button("1 : 0") { st.rot2Ratio(0) }.help("\(st.rot2NameB) を止める：ふつうの回転。\(st.rot2NameB) の円は動かない")
+                        Button("0 : 1") { st.rot2ZWOnly = true }.help("\(st.rot2NameA) を止める：\(st.rot2NameB) だけを回し続ける。ほかは左の球のドラッグ（前後・左右）と面内のスライダーで動かす")
                     }
                     Picker("", selection: $st.rot2Swing) { Text("回す").tag(false); Text("ゆらす").tag(true) }
                         .pickerStyle(.segmented).hlw(110).labelsHidden()
@@ -540,7 +577,7 @@ extension HyperLabView {
                     Toggle("3D 回転", isOn: $st.spin3D).hlToggle()
                         .help("今の 4D の姿のまま、3D のカメラをろくろのように回す。2 重回転と一緒に使える")
                     Toggle("2 つの円", isOn: $st.rot2Rings).hlToggle()
-                        .help("回る 2 つの面の円。だいだいが X-Y（東・北・西・南）、桃色が W-Z（アナ・天・カタ・地）。円の形は動かず、点線が円に沿って流れる")
+                        .help("回る 2 つの面の円。だいだいが \(st.rot2NameA)、桃色が \(st.rot2NameB)（はじめの組なら、X-Y は 東・北・西・南、W-Z は アナ・天・カタ・地）。円の形は動かず、点線が円に沿って流れる")
                     if st.rot2ZWOnly {
                         slider("面内", Binding(get: { st.yaw * 180 / .pi }, set: { st.yaw = $0 * .pi / 180; st.bump() }), -180, 180).hlw(170)
                     }
@@ -559,22 +596,46 @@ extension HyperLabView {
                 Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden = true } } label: { Label("パネルを隠す", systemImage: "rectangle.bottomthird.inset.filled") }
                     .help("パネルを隠して、画面いっぱいに超球と景色だけ（右下の「パネル」か ⌘⌥P で戻す）")
     }
+    /// 連続回転の面ごとの行（縦の並び用）：6 つの面を 1 行ずつ、スイッチと速さ。上 3 つは w のからむ 4D の回転、下 3 つは xyz の回転（Y-Z・X-Z は 3D のカメラ）
+    @ViewBuilder var hlContCard: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(0..<6, id: \.self) { k in
+                let on: Bool = st.contOn[k], ax: Int? = k < 3 ? k : nil
+                HStack(spacing: 6) {
+                    Toggle("", isOn: Binding(get: { st.contOn[k] }, set: { st.contSet(k, $0); st.bump() })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                    slider(HLAnglesLabel.items[k].plane, Binding(get: { st.contSpeed(k) }, set: { st.setContSpeed(k, $0); st.bump() }), -60, 60, fmt: "%+.0f°/秒", axis: ax)
+                        .frame(maxWidth: .infinity).opacity(on ? 1 : 0.55)
+                }
+                .padding(.top, k == 3 ? 5 : 0)
+                .help(k < 3 ? "この面を回し続ける・止める、と速さ（度／秒。マイナスは逆回り）。w のからむ 4D の回転：超球の姿が変わり、左の 3D の球も回る"
+                      : k == 3 ? "X-Y（面内）を回し続ける・止める、と速さ（度／秒。マイナスは逆回り）"
+                      : k == 4 ? "Y-Z：3D のカメラを たてに回し続ける（でんぐり返し。頭の上をこえる間は さかさま）。右の超球だけが回る"
+                      : "X-Z：3D のカメラを 横に回し続ける（ろくろ）。右の超球だけが回る。4D の回転と いっしょに使える")
+            }
+        }
+    }
     /// 回転（縦の並び用）：メニューにしまわずに、スイッチを並べる
     @ViewBuilder var hlRotateInline: some View {
+        Toggle("連続回転（W-X・W-Y・W-Z）", isOn: Binding(get: { st.contW }, set: { st.contW = $0; st.bump() })).hlToggle()
+            .help("W-X・W-Y・W-Z の 3 つの面を、面ごとの速さで延々と回し続ける。入れると、下に面ごとのスイッチと速さが出る。左下の向きの札を押した帯からも、面ごとに入れられる。4D 回転・2 重回転・自分を追う（xyzw）とは同時に使えない")
+        hlContCard
         Toggle("4D 回転（超球の姿を変え続ける）", isOn: $st.auto).hlToggle()
             .help("w のからむ回転。左の 3D の球の傾きと同じ角度で回し続ける")
         Toggle("3D 回転（3D でぐるぐる）", isOn: $st.spin3D).hlToggle()
             .help("今の 4D の姿のまま、3D のカメラをろくろのように回す")
-        Toggle("2 重回転（X-Y と W-Z）", isOn: $st.rot2Both).hlToggle()
-            .help("X-Y と W-Z の 2 つの面を同時に回す")
-        Toggle("W-Z 回転だけ", isOn: $st.rot2ZWOnly).hlToggle()
-            .help("W-Z を回し続けて、ほかは自分で動かす")
+        // 2 重回転：面の組み合わせ 3 通り（4 本の軸を 2 つの面に分ける分け方の全部）を並べる。入れられるのは 1 つ
+        ForEach(0..<3, id: \.self) { k in
+            Toggle("2 重回転（\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k])）", isOn: Binding(get: { st.rot2PairGet(k) }, set: { st.rot2PairSet(k, $0); st.bump() })).hlToggle()
+                .help("\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k]) の 2 つの面を同時に回す。4 本の軸を 2 つの面に分ける分け方は 3 通りで、これは その 1 つ。" + (k == 0 ? "面内と W-Z の角度が進む" : "超球そのものが回る（左下の札の角度は変わらない。初期位置で元へ）"))
+        }
+        Toggle("\(st.rot2NameB) 回転だけ", isOn: $st.rot2ZWOnly).hlToggle()
+            .help("\(st.rot2NameB) を回し続けて、ほかは自分で動かす（面の組み合わせは、上の 3 つで選んだもの）")
         Toggle("止まっている間ゆらゆら", isOn: $st.idleSway).hlToggle()
             .help("歩いていない間（2.5 秒たったら）、3D のカメラを右も左もゆっくり少しゆらす。4D の角度は変えない。歩き出すと、なめらかに元の向きへ戻る")
         Picker("自分を追う", selection: Binding(get: { st.followKind }, set: { st.followKind = $0 })) {
             Text("追わない").tag(0); Text("自分を追う（xyz のみ）").tag(1); Text("自分を追う（xyzw）").tag(2)
         }.pickerStyle(.menu).font(.caption)
-        Button("全部止める") { st.auto = false; st.spin3D = false; st.rot2On = false; st.followKind = 0 }
+        Button("全部止める") { st.auto = false; st.spin3D = false; st.rot2On = false; st.followKind = 0; st.contOn = HyperLabState.contNone; st.bump() }
     }
 
     static let sideTabs: [(name: String, icon: String)] = [
@@ -675,7 +736,7 @@ extension HyperLabView {
                 VStack(alignment: .leading, spacing: 9) { hlDemoButtons; hlShotExtras }
             }
             HLCard(title: "回転") {
-                VStack(alignment: .leading, spacing: 9) { hlRotateInline; hlRot2Extras }
+                VStack(alignment: .leading, spacing: 6) { hlRotateInline; hlRot2Extras }
             }
             panelTab0
         }

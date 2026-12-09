@@ -34,6 +34,7 @@ struct HLSlider: View {
     @Binding var value: Double
     let lo: Double, hi: Double, fmt: String
     var tint: Color? = nil                                            // 軸のからむスライダー：名前と棒を軸の色に（W-X は x の赤、など）
+    var numTint: Color? = nil                                         // 数字の色（なければ いつもの水色）
     /// 軸の色（x 赤・y 緑・z 青・w 紫。右の超球の軸と同じ）
     static func axisColor(_ i: Int) -> Color { let c = HyperLabRenderer.axisCol[max(0, min(3, i))]; return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)) }
     @State private var text = ""
@@ -94,7 +95,7 @@ struct HLSlider: View {
                         .onAppear { text = shown; DispatchQueue.main.async { editing = true } }
                 } else {
                     // Premiere のような数字：左右にドラッグで値が変わる（Shift で細かく）・クリックで打ちこむ
-                    Text(shown).font(.caption.monospacedDigit()).foregroundStyle(Color(red: 0.42, green: 0.72, blue: 1))
+                    Text(shown).font(.caption.monospacedDigit()).foregroundStyle(numTint ?? Color(red: 0.42, green: 0.72, blue: 1))
                         .padding(.horizontal, 3).padding(.vertical, 1)
                         .background(Color.white.opacity(scrub0 == nil ? 0.0001 : 0.08), in: RoundedRectangle(cornerRadius: 3))
                         .gesture(DragGesture(minimumDistance: 2).onChanged { g in
@@ -383,6 +384,12 @@ final class HLStats: ObservableObject { @Published var text = "" }
 /// 動いている間に変わる表示（角度の読み・景色の重ねぐあい）。パネル全体を描き直すと 40 ms ほど止まってカクつくので、ここだけ描き直す
 final class HLLive: ObservableObject { @Published var angles = ""; @Published var fade = 0.0; @Published var lap = ""; @Published var coords = ""; @Published var pass = ""; @Published var passA = 0.0; @Published var passCol = SIMD3<Float>(1, 1, 1); @Published var noteA = 0.0; @Published var meter = 1.0; @Published var meterA = 0.0; @Published var meterShow = false; @Published var meterTop = 1.6
     /// 色の配合の札（なめらか）：自分のいる所の x・y・z・w（符号つき、0.005 きざみ）。札が 2 乗して割合にする
+    /// 左下の向きの札：W-X・W-Y・W-Z・X-Y・Y-Z・X-Z の角度（度）。Y-Z・X-Z は 3D のカメラの縦・横。angOpen：つまみの帯が出ている間（描く係が毎コマ新しくする）
+    @Published var ang: [Double] = [0, 0, 0, 0, 0, 0]
+    /// 連続回転：回っている面（ビット 0 W-X・1 W-Y・2 W-Z・3 X-Y）と、面ごとの速さ（度／秒）。描く係が毎コマ合わせる
+    @Published var contMask = 0
+    @Published var contV: [Double] = [20, 13, 8, 10, 11, 17]
+    var angOpen = false
     @Published var mixShow = false
     @Published var mix = SIMD4<Double>(0, 0, 0, 1)
     /// 割合（合計 100 にそろえる：切り捨ててから、端数の大きい順に 1 ずつ足す）
@@ -547,11 +554,101 @@ struct PassCaption {
         return ("\(en == "Zenith" || en == "Nadir" ? en : en + " Pole")（\(MapRenderer.poleName(m))）\(wt.isEmpty ? "" : wt + " ")通過", MapRenderer.poleDotCol(shown), a)
     }
 }
+/// 左下の向きの札（4D の回転の角度）。項目を押すと、その上に線のつまみの帯が出る：線をドラッグ・数字を左右にドラッグ・数字をクリックして手入力・矢印キー。
+///   面の字と数字は軸の色（W-X は全部 x の赤、W-Y は y の緑、W-Z は z の青。面内 X-Y だけ 字は X 赤・Y 緑で、数字は白）
 struct HLAnglesLabel: View {
+    let st: HyperLabState
     @ObservedObject var live: HLLive
+    @State private var open: Int? = nil
+    static let items: [(name: String, plane: String, axis: Int?)] = [("左右", "W-X", 0), ("前後", "W-Y", 1), ("", "W-Z", 2), ("面内", "X-Y", nil), ("3D たて", "Y-Z", nil), ("3D よこ", "X-Z", nil)]   // 上の段：w を使う 3 つ。下の段：w を使わない 3 つ（Y-Z・X-Z は 3D のカメラ）
+    static func tint(_ k: Int) -> Color { items[k].axis.map { HLSlider.axisColor($0) } ?? Color(white: 0.92) }
+    /// −180〜180 にそろえる（自動の回転でたまった分を落とす）
+    static func wrap(_ v: Double) -> Double { v.remainder(dividingBy: 360) }
+    private func val(_ k: Int) -> Double { live.ang.count == 6 ? live.ang[k] : 0 }
+    private func set(_ k: Int, _ v: Double) {
+        switch k {
+        case 0: st.wxDeg = v; case 1: st.wyDeg = v; case 2: st.wzDeg = v; case 3: st.yaw = v * .pi / 180
+        case 4: st.viewPitch = v * .pi / 180                                 // 3D のカメラの縦（つまみは 頭の上をこえて 1 周できる。手のドラッグは ±86° まで）
+        default: st.viewYaw = v * .pi / 180
+        }
+        st.bump()
+        if live.ang.count == 6 { live.ang[k] = v }
+    }
+    private func item(_ k: Int) -> Text {
+        let it = Self.items[k]
+        var t = Text("")                                                   // 札は面の字と角度だけ（左右・前後などの名前は 帯の題に）
+        for ch in it.plane where ch != "-" {                               // 札は「WX」：字ごとの色が区切りになるので「-」は書かない（角度のマイナスと まぎれない）
+            let i = "XYZW".firstIndex(of: ch).map { "XYZW".distance(from: "XYZW".startIndex, to: $0) }
+            let own: Color = i.map { HLSlider.axisColor($0) } ?? Color.white.opacity(0.55)
+            // 字は その軸の色（W は紫）。角度の数字と ▶ は、W の面なら相手の軸の色
+            t = t + Text(String(ch)).foregroundColor(own).bold()
+        }
+        t = t + Text(" ")
+        return t + Text(String(format: "%+.0f°", val(k))).foregroundColor(Self.tint(k)) + Text(spinning(k) ? " ▶" : "").foregroundColor(Self.tint(k))
+    }
+    private func spinning(_ k: Int) -> Bool { live.contMask & (1 << k) != 0 }
+    private func setSpin(_ k: Int, _ on: Bool) {
+        st.contSet(k, on); st.bump()
+        live.contMask = on ? live.contMask | (1 << k) : live.contMask & ~(1 << k)
+    }
+    private func speed(_ k: Int) -> Double { live.contV.count == 6 ? live.contV[k] : 0 }
+    private func setSpeed(_ k: Int, _ v: Double) {
+        st.setContSpeed(k, v); st.bump()
+        if live.contV.count == 6 { live.contV[k] = v }
+    }
     var body: some View {
-        Text(live.angles).font(.system(size: 10, design: .monospaced)).padding(6)
+        VStack(alignment: .leading, spacing: 5) {
+            if let k = open {
+                let it = Self.items[k]
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .center, spacing: 8) {
+                        HLSlider(name: (it.name.isEmpty ? "" : it.name + " ") + it.plane.replacingOccurrences(of: "-", with: ""), value: Binding(get: { Self.wrap(val(k)) }, set: { set(k, $0) }),
+                                 lo: -180, hi: 180, fmt: "%+.0f°", tint: Self.tint(k), numTint: Self.tint(k))
+                            .frame(width: 300)
+                        Button { set(k, 0) } label: { Text("0°").font(.caption2) }.buttonStyle(.plain).foregroundStyle(.secondary).help("0° に戻す")
+                        Button { withAnimation(.easeInOut(duration: 0.18)) { open = nil } } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("つまみを閉じる")
+                    }
+                    // 連続回転：この面を回し続ける・止める、と速さ
+                    HStack(alignment: .center, spacing: 10) {
+                        Button { setSpin(k, !spinning(k)) } label: {
+                            Text(spinning(k) ? "■ 止める" : "▶ 回し続ける").font(.caption).foregroundStyle(Self.tint(k))
+                                .frame(width: 92).padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Self.tint(k).opacity(spinning(k) ? 0.2 : 0.0001)))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Self.tint(k).opacity(0.6), lineWidth: 1))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .help("この面を延々と回し続ける（連続回転）。もう一度押すと止まる。ほかの面も、それぞれの帯から入れられる。4D 回転・2 重回転・自分を追う（xyzw）とは同時に使えない")
+                        HLSlider(name: "速さ", value: Binding(get: { speed(k) }, set: { setSpeed(k, $0) }),
+                                 lo: -60, hi: 60, fmt: "%+.0f°/秒", tint: Self.tint(k), numTint: Self.tint(k))
+                            .frame(width: 198)
+                            .help("回し続ける速さ（度／秒）。マイナスは逆回り、0 で止まる")
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Self.tint(k).opacity(0.45), lineWidth: 1))
+                .transition(.opacity.combined(with: .offset(y: 8)))
+                .id(k)
+            }
+            // 2 段：上は w を使う面（W-X・W-Y・W-Z）、下は使わない面（X-Y・Y-Z・X-Z）
+            VStack(alignment: .leading, spacing: 1) { ForEach(0..<2, id: \.self) { row in HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { col in
+                    let k: Int = row * 3 + col
+                    item(k).font(.system(size: 10, design: .monospaced))
+                        .frame(minWidth: 74, alignment: .leading)
+                        .padding(.horizontal, 4).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(open == k ? 0.16 : 0.0001)))
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { open = open == k ? nil : k } }
+                        .help("押すと、つまみの帯が出る（線をドラッグ・数字を左右にドラッグ・数字をクリックして手入力・矢印キー）。もう一度押すと消える。上の段は w を使う 4D の回転、下の段は w を使わない回転（Y-Z・X-Z は 3D のカメラ：右の超球をドラッグして回すのと同じ）")
+                }
+            } } }
+            .padding(.horizontal, 3).padding(.vertical, 4)
             .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .onChange(of: open) { _, o in live.angOpen = o != nil }
+        .onDisappear { live.angOpen = false }
     }
 }
 struct HLDiveOverlay: View {

@@ -97,8 +97,11 @@ extension HyperLabRenderer {
     func tickNavi() {
         guard overview, !ovMotion, st.naviCenter, ovLive, let w = (wsrc)?(), simd_length(w.vL) > 0.5, simd_length(w.vR) > 0.5 else {
             if overview && !ovMotion && naviM != nil { st.splitK = 0; st.splitP = 0; st.splitA.k = 0; splitVel = 0 }
+            if overview && !ovMotion { st.naviLive = false }
             naviM = nil; naviBall = 0; naviHole = 0; return }
+        st.naviLive = true
         let now = nowT, dt = max(0, min(0.1, now - naviLast)); naviLast = now
+        st.naviDragStep(dt, CACurrentMediaTime())                        // 手で回した分は、離すと ゆっくり元へ
         let p = simd_normalize(w.pos), f0 = simd_length(w.fwd) > 0.5 ? w.fwd : w.vL
         if naviM == nil { naviR = w.vR; naviF = f0; naviU = w.vU }
         let k = 1 - exp(-dt * 3)

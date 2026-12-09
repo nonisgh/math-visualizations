@@ -14,9 +14,9 @@ struct HLMotionRun {
 
 extension HyperLabState {
     /// 4 つの角度を自動で動かす係
-    enum AngleDriver { case auto, rot2, follow, followXYZ, shots }
+    enum AngleDriver { case auto, rot2, follow, followXYZ, shots, cont }
     /// 取り合いになる組：入れた係が、ここに並んだ係を切る（4D 回転と 2 重回転・2 重回転と自分を追う・自分を追う 2 つ・視点切りかえと自分を追う）
-    static let angleConflicts: [AngleDriver: [AngleDriver]] = [.auto: [.rot2], .rot2: [.auto, .follow], .follow: [.followXYZ, .rot2], .followXYZ: [.follow], .shots: [.follow]]
+    static let angleConflicts: [AngleDriver: [AngleDriver]] = [.auto: [.rot2, .cont], .rot2: [.auto, .follow, .cont], .follow: [.followXYZ, .rot2, .cont], .followXYZ: [.follow], .shots: [.follow], .cont: [.auto, .rot2, .follow]]   // 連続回転は 4D 回転・2 重回転・自分を追う（xyzw）と取り合う
     func claim(_ d: AngleDriver) {
         for o in Self.angleConflicts[d] ?? [] {
             switch o {
@@ -25,16 +25,42 @@ extension HyperLabState {
             case .follow: followOn = false
             case .followXYZ: followXYZ = false
             case .shots: shotOn = false
+            case .cont: if contOn.prefix(4).contains(true) { contOn = [false, false, false, false, contOn[4], contOn[5]] }   // 4D の角度を進める 4 つだけ切る（3D のカメラの X-Z は取り合わない）
             }
         }
     }
     func swingStart() { run.swingC = SIMD2(yaw, zw); run.swingP = .zero }
+    /// 連続回転：どれかの面が回っている
+    var contAny: Bool { contOn.contains(true) }
+    /// 連続回転の W の 3 面（W-X・W-Y・W-Z）をまとめて入れる・切る（X-Y はそのまま）
+    var contW: Bool {
+        get { contOn[0] || contOn[1] || contOn[2] }
+        set { contOn = [newValue, newValue, newValue, contOn[3], contOn[4], contOn[5]] }
+    }
+    /// 自動の回転・追いかけの どれかが入っている（回転ボタンのアイコンが光る）
+    var rotAny: Bool { auto || contAny || spin3D || rot2On || followKind != 0 }
+    /// 回転ボタン（アイコン）の 1 押し：回っていれば 全部止めて組み合わせを おぼえる。止まっていれば さっきの組み合わせで回す（はじめては 4D 回転）
+    func rotToggle() {
+        if rotAny {
+            rotMemo = (auto: auto, spin: spin3D, rot2: rot2On, cont: contOn, follow: followKind)
+            auto = false; spin3D = false; rot2On = false; followKind = 0; contOn = Self.contNone
+        } else if let m = rotMemo {
+            followKind = m.follow; contOn = m.cont; rot2On = m.rot2; spin3D = m.spin; auto = m.auto
+        } else { auto = true }
+    }
+    /// 手のドラッグの たて：ふだんは 真上・真下の手前（±1.5）で止まる（方位・仰角の使いごこち）。
+    ///   つまみや連続回転で 頭の上をこえている間だけ、止めずに そのまま動かす
+    func pitchDragged(_ d: Double) -> Double { abs(viewPitch) <= 1.5 ? max(-1.5, min(1.5, viewPitch + d)) : Self.norm(viewPitch + d) }
+    func contSet(_ k: Int, _ on: Bool) { var c = contOn; c[max(0, min(5, k))] = on; contOn = c }
+    func contSpeed(_ k: Int) -> Double { switch k { case 0: return contVX; case 1: return contVY; case 2: return contVZ; case 3: return contVXY; case 4: return contVYZ; case 5: return contVXZ; default: return 0 } }
+    func setContSpeed(_ k: Int, _ v: Double) { switch k { case 0: contVX = v; case 1: contVY = v; case 2: contVZ = v; case 3: contVXY = v; case 4: contVYZ = v; case 5: contVXZ = v; default: break } }
     /// 書き出しの裏で動かす超球へ、今の傾きと自動の動きを写す（Exporter）
     func copyMotion(from s: HyperLabState) {
         zw = s.zw; pitch = s.pitch; roll = s.roll; yaw = s.yaw; cutPos = s.cutPos
-        auto = s.auto; spin3D = s.spin3D; rot2XY = s.rot2XY; rot2ZW = s.rot2ZW; rot2Swing = s.rot2Swing; rot2Amp = s.rot2Amp; rot2On = s.rot2On
+        auto = s.auto; spin3D = s.spin3D; rot2XY = s.rot2XY; rot2ZW = s.rot2ZW; rot2Swing = s.rot2Swing; rot2Amp = s.rot2Amp; rot2Pair = s.rot2Pair; extraR = s.extraR; rot2On = s.rot2On
+        contVX = s.contVX; contVY = s.contVY; contVZ = s.contVZ; contVXY = s.contVXY; contVXZ = s.contVXZ; contVYZ = s.contVYZ; contOn = s.contOn
         shotEvery = s.shotEvery; shotEase = s.shotEase; shotCam = s.shotCam; shotCurve = s.shotCurve; shotCurveEvery = s.shotCurveEvery; shotOn = s.shotOn
-        viewYaw = s.viewYaw; viewPitch = s.viewPitch; followOn = s.followOn; followXYZ = s.followXYZ; followSlack = s.followSlack; followSpeed = s.followSpeed; followHeading = s.followHeading; followDrift = s.followDrift
+        viewYaw = s.viewYaw; viewPitch = s.viewPitch; followOn = s.followOn; followXYZ = s.followXYZ; followSlack = s.followSlack; followSpeed = s.followSpeed; followHeading = s.followHeading; followDrift = s.followDrift; followCalm = s.followCalm; followCalmMax = s.followCalmMax
         cutOn = s.cutOn; cutSweep = s.cutSweep; cutKind = s.cutKind
     }
     // 超球デモ（約 1 分強）：W 消失の真正面で、中に閉じ込められた赤玉を見せ、4D の回転で表へ出す。超球の見る向きをときどき変えて、左の 3D の球と同じ動きに見えないようにする
@@ -175,13 +201,47 @@ extension HyperLabState {
         if run.shotYaw { yaw = to(3) }
         version &+= 1
     }
+    /// 2 重回転の面の組み合わせ 3 通り：w を使わない面（A）と、w を使う面（B）。面の添字は rot4 の回し方と同じ向き
+    static let rot2A = ["X-Y", "X-Z", "Y-Z"], rot2B = ["W-Z", "W-Y", "W-X"]
+    static let rot2PlaneA: [(Int, Int)] = [(0, 1), (0, 2), (1, 2)], rot2PlaneB: [(Int, Int)] = [(2, 3), (1, 3), (0, 3)]
+    var rot2PairNow: Int { max(0, min(2, rot2Pair)) }
+    var rot2NameA: String { Self.rot2A[rot2PairNow] }
+    var rot2NameB: String { Self.rot2B[rot2PairNow] }
+    /// 組 k の 2 重回転が入っている（スイッチ用）。入れると その組に切りかえて回す。切るのは 今の組の時だけ
+    func rot2PairGet(_ k: Int) -> Bool { rot2On && !rot2ZWOnly && rot2PairNow == k }
+    func rot2PairSet(_ k: Int, _ on: Bool) {
+        if on { rot2Pair = k; rot2Both = true } else if rot2PairNow == k { rot2On = false }
+    }
+    /// 面（i・j）で角度 a だけ回す行列（rot4 の 1 段と同じ向き）
+    static func planeRot(_ i: Int, _ j: Int, _ a: Double) -> simd_double4x4 {
+        var m = matrix_identity_double4x4; let c: Double = cos(a), s: Double = sin(a)
+        m[i][i] = c; m[j][j] = c; m[i][j] = s; m[j][i] = -s
+        return m
+    }
+    /// 4 つの角度だけの回転の行列（extraR をかける前）
+    func angleM() -> simd_double4x4 {
+        let g = SIMD4<Double>(zw, yaw, pitch, roll)
+        return simd_double4x4(columns: (rot4(SIMD4<Double>(1, 0, 0, 0), g), rot4(SIMD4<Double>(0, 1, 0, 0), g), rot4(SIMD4<Double>(0, 0, 1, 0), g), rot4(SIMD4<Double>(0, 0, 0, 1), g)))
+    }
+    /// 物体の座標での回転 g（4 つの角度の内側にかかる回転）を、積み重ねた回転 extraR に足す。
+    ///   全体は extraR・A（A は 4 つの角度）なので、extraR・A・g ＝（extraR・A・g・A⁻¹）・A。長く回しても ゆがまないように、列を直交に直す
+    func objSpin(_ g: simd_double4x4) {
+        let a: simd_double4x4 = angleM()
+        let m: simd_double4x4 = extraR * a * g * a.transpose
+        var c: [SIMD4<Double>] = [m[0], m[1], m[2], m[3]]
+        for i in 0..<4 {
+            for j in 0..<i { c[i] -= c[j] * simd_dot(c[i], c[j]) }
+            c[i] = simd_normalize(c[i])
+        }
+        extraR = simd_double4x4(columns: (c[0], c[1], c[2], c[3]))
+    }
     /// 今の速さの組み合わせの名前
     var rot2Kind: String {
-        let a = abs(rot2XY), b = abs(rot2ZW)
+        let a = abs(rot2XY), b = abs(rot2ZW), na = rot2NameA, nb = rot2NameB
         if a < 0.5 && b < 0.5 { return "止まっている" }
-        if rot2Swing { return a < 0.5 ? "W-Z だけをゆらす" : b < 0.5 ? "X-Y だけをゆらす" : abs(a - b) < 0.5 ? "クリフォード回転でゆらす" : "2 重回転でゆらす" }
-        if a < 0.5 { return "W-Z だけの回転（X-Y の円は動かない）" }
-        if b < 0.5 { return "X-Y だけの回転（W-Z の円は動かない）" }
+        if rot2Swing { return a < 0.5 ? "\(nb) だけをゆらす" : b < 0.5 ? "\(na) だけをゆらす" : abs(a - b) < 0.5 ? "クリフォード回転でゆらす" : "2 重回転でゆらす" }
+        if a < 0.5 { return "\(nb) だけの回転（\(na) の円は動かない）" }
+        if b < 0.5 { return "\(na) だけの回転（\(nb) の円は動かない）" }
         return abs(a - b) < 0.5 ? "クリフォード回転（全部の点が同じ速さ）" : "2 重回転（動かない点はない）"
     }
     /// Z-W 回転だけ：Z-W を回し続けて、ほかの角度（前後・左右・面内）は手で動かす
@@ -202,13 +262,34 @@ extension HyperLabState {
         if demoOn { return }                                           // デモは大きな画面の 1 コマごとに進める（tickDive）
         if shotOn { tickShot(dt) }
         if spin3D && !followXYZ { viewYaw = Self.norm(viewYaw + 0.3 * dt); version &+= 1 }   // 3D 回転：3D のカメラだけ回す（1 周 約 21 秒）。xyz のみで追う間はカメラをそちらに任せて休む
-        if rot2On {
+        if rot2On && rot2PairNow != 0 {                                // 2 重回転の 2 つめ・3 つめの組：物体の座標での回転を extraR に積む
+            let vx: Double = rot2XY * .pi / 180, vz: Double = rot2ZW * .pi / 180
+            var da: Double = vx * dt, db: Double = vz * dt
+            if rot2Swing {                                             // ゆらす：sin の進んだ分だけ回す（止めた面は動かさない）
+                let amp: Double = rot2Amp * .pi / 180, p0: SIMD2<Double> = run.swingP
+                if abs(rot2XY) < 0.5 { run.swingP.x = 0; da = 0 } else { da = amp * (sin(p0.x + vx * dt) - sin(p0.x)); run.swingP.x = (p0.x + vx * dt).truncatingRemainder(dividingBy: 2 * .pi) }
+                if abs(rot2ZW) < 0.5 { run.swingP.y = 0; db = 0 } else { db = amp * (sin(p0.y + vz * dt) - sin(p0.y)); run.swingP.y = (p0.y + vz * dt).truncatingRemainder(dividingBy: 2 * .pi) }
+            }
+            let pa: (Int, Int) = Self.rot2PlaneA[rot2PairNow], pb: (Int, Int) = Self.rot2PlaneB[rot2PairNow]
+            if da != 0 || db != 0 { objSpin(Self.planeRot(pa.0, pa.1, da) * Self.planeRot(pb.0, pb.1, db)) }
+            version &+= 1
+        } else if rot2On {
             let vx = rot2XY * .pi / 180, vz = rot2ZW * .pi / 180
             if rot2Swing {                                             // 止めた面は手で動かせるように触らない（動き出す時に、そこを真ん中にする）
                 let a = rot2Amp * .pi / 180
                 if abs(rot2XY) < 0.5 { run.swingC.x = yaw; run.swingP.x = 0 } else { run.swingP.x = (run.swingP.x + vx * dt).truncatingRemainder(dividingBy: 2 * .pi); yaw = Self.norm(run.swingC.x + a * sin(run.swingP.x)) }
                 if abs(rot2ZW) < 0.5 { run.swingC.y = zw; run.swingP.y = 0 } else { run.swingP.y = (run.swingP.y + vz * dt).truncatingRemainder(dividingBy: 2 * .pi); zw = Self.norm(run.swingC.y + a * sin(run.swingP.y)) }
             } else { yaw = Self.norm(yaw + vx * dt); zw = Self.norm(zw + vz * dt) }
+            version &+= 1
+        }
+        if contAny {                                                   // 連続回転：入れた面だけ進める（札の角度が増える向きが ＋。前後と W-Z は角度の符号が逆）
+            let k: Double = .pi / 180 * dt
+            if contOn[0] { roll = Self.norm(roll + contVX * k) }
+            if contOn[1] { pitch = Self.norm(pitch - contVY * k) }
+            if contOn[2] { zw = Self.norm(zw - contVZ * k) }
+            if contOn[3] { yaw = Self.norm(yaw + contVXY * k) }
+            if contOn[4] && !followXYZ { viewPitch = Self.norm(viewPitch + contVYZ * k) }   // Y-Z：3D のカメラを縦に回す（頭の上をこえて 1 周。こえている間は絵が さかさま）
+            if contOn[5] && !followXYZ { viewYaw = Self.norm(viewYaw + contVXZ * k) }   // X-Z：3D のカメラを横に回す（xyz のみで追う間は カメラをそちらに任せる）
             version &+= 1
         }
         guard auto else { return }

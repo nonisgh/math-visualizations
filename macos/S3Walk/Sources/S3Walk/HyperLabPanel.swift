@@ -15,6 +15,8 @@ extension HyperLabView {
                 hlShotExtras
                 hlDiveButton
                 hlRotateMenu
+                hlContExtras
+                hlRot2PairPick
                 hlRot2Extras
                 Button("初期位置") { st.reset() }
                 RecordPanelButton()
@@ -89,6 +91,14 @@ extension HyperLabView {
                         slider("戻す速さ", Binding(get: { st.followSpeed }, set: { st.followSpeed = $0 }), 0.2, 3, fmt: "%.1f").hlw(120)
                         slider("ゆるく回す", Binding(get: { st.followDrift }, set: { st.followDrift = $0 }), 0, 1, fmt: "%.2f").hlw(120)
                             .help("遊びの中でも、弱い力で少しずつ自分の方へ回り続ける。0 で遊びの中は止まる")
+                        if st.followXYZ {
+                            Toggle("全体像（ゆったり）", isOn: Binding(get: { st.followCalm }, set: { st.followCalm = $0; st.bump() })).hlToggle()
+                                .help("カメラの動き出しをやわらかくして、回る速さに上限を付ける。ぴったり追わずに、自分が超球の中を動いていくのを ながめる（全体像をつかむ）。自分が超球の裏へ回りかけた時だけ、上限の 4 倍まで速く回って追う。切ると今までの追い方")
+                            if st.followCalm {
+                                slider("回る速さの上限", Binding(get: { st.followCalmMax }, set: { st.followCalmMax = $0.rounded() }), 2, 30, fmt: "%.0f°/秒").hlw(170)
+                                    .help("カメラが回る速さの上限（度／秒）。小さいほど ゆったり。自分が裏へ回りかけた時は、この 4 倍まで")
+                            }
+                        }
                     }
             }
             HLRow(title: "4D の向き") {
@@ -270,6 +280,16 @@ extension HyperLabView {
                     slider(["x′", "y′", "z′", "w′"][max(0, min(3, st.cut4Axis))] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cut4Axis)
                     Toggle("自動で動かす", isOn: Binding(get: { st.cutSweep }, set: { st.setSweep($0) })).hlToggle()
                         .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
+                }
+            }
+            if st.cutKind == 0 {
+                HLLine {
+                    Toggle("切り口だけ", isOn: Binding(get: { st.wedgeOnly }, set: { st.wedgeOnly = $0; st.cutOn = true; st.bump() })).hlToggle().disabled(st.cutRef < 1)
+                        .help("くさびの 2 枚の切り口だけを取り出して見る（物体に固定・ポリゴンカット・3D）。3D のくさびは 絵の軸のまわりで切るので、切り口はいつも平らな板 2 枚で、4D で回すと 板の上のもようが流れる。超球面をくさびで切った切り口は、半球のドーム 2 枚が ふちの大円でつながった形。ふだんの向きでは 平らな板 2 枚（開いた本）に見えるが、4D の向き（左右傾き W-X など）で回すと 半球にふくらむ。開き具合 180° で、2 枚がぴったり 1 つの球になる")
+                    Picker("", selection: Binding(get: { st.wedgeLookNow }, set: { st.wedgeLook = $0; st.bump() })) {
+                        Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text("宇宙").tag(3); Text("リボン").tag(7); Text("ビーズ").tag(9) }
+                        .hlSeg(380).labelsHidden().disabled(!st.wedgeOnlyNow || st.coordModel == 6)
+                        .help("くさびの切り口の見た目。黒：殻と殻のすき間を黒でふさぐ。ガラス：すき間はうすいガラス。帯だけ：殻の帯だけ。宇宙：面を描かず、殻が切り口で終わる切れ目だけを細く光らせる（殻は厚さのない膜なので、本当はこれだけ）。リボン：切れ目のまわりの殻を うすい帯で残す（両はしの光るふちと まん中の光る芯）。ビーズ：切れ目の線に、丸を糸に通したようにならべる。宇宙・リボン・ビーズは、経度・円錐・正 120 胞体の線も出る。なめらかは 色まぜのまま")
                 }
             }
             if st.cutKind == 2 {
