@@ -195,6 +195,8 @@ final class OrigamiState: ObservableObject {
     @Published var intMethod = 0                                    // 0 輪切りを積む・1 4 次元の水を注ぐ・2 玉を詰める（OrigamiBalls.swift）
     // ---- 玉を詰める ----
     let balls4 = BallSim(dim: 4), balls3 = BallSim(dim: 3)
+    let coin4 = CoinSim(dim: 4), coin3 = CoinSim(dim: 3)           // 1 つ下の次元の玉（4D に 3 次元の玉・3D に円板）
+    @Published var coinR = 0.45                                     // その大きさ（箱の半分に対する半径）
     @Published var ballR = 0.38                                      // 玉の半径（箱の半分の幅を 1 として）
     @Published var ballsAuto = false                                // どんどん入れる
     @Published var ballGravMode = 2                                 // 玉の重力の向き：0 画面の奥・1 画面の下・2 箱の −w（+W→−W）

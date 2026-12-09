@@ -852,6 +852,14 @@ struct IntegralTab: View {
                         .help("0 で無重力（ふわふわ浮かぶ）")
                     Btn("角に 16 個 ＋ 真ん中（4 次元だけの ふしぎ）", on: false) { st.ballsCorners() }
                         .help("半径が箱の半分の幅の ½ の玉を、超立方体の 16 の角に置くと、真ん中のすきまに入る玉の半径も ちょうど ½（√4 − 1 ＝ 1）。3 次元（左の立方体）では 8 つの角の玉のあいだに、0.37 の玉しか入らない")
+                    HStack(spacing: 6) {
+                        Btn("🫓 3 次元の玉を落とす（4 次元ではペラペラ）", on: st.coin4.on) { st.coinDrop() }
+                        LiveRead(live: st.live) { NumRow("大きさ", $st.coinR, 0.15...0.7, "%.2f", scale: 1) }
+                    }
+                    .help("4 次元の箱に、ふつうの 3 次元の玉を落とします。4 本目の向きには厚みが 0 なので、4 次元から見るとペラペラ（左の窓の、3D の箱に落とす 2 次元の円板と同じ）。ふちから床に当たって倒れ、最後は床の胞の中に寝ます。重力が箱の −w なら、床は内側の小さな立方体で、寝た玉はその中の まんまるの玉に見えます。重力の向きと強さは上と同じ")
+                    if st.coin4.on {
+                        axText("4 次元に入れた 3 次元の玉は、4 本目の向きに厚み 0。向きによって まんまる ⇄ だ円 ⇄ 円板 と見え方が変わります。厚みがないので立っていられず、パタンと倒れて床に寝ます（左は 3D の箱の 2 次元の円板：コインが倒れるのと同じ）").font(.caption2).foregroundStyle(UIC.sub)
+                    }
                     LiveRead(live: st.live) {
                         Text(String(format: "4 次元：%d 個・詰まり %.0f%%　／　3 次元：%d 個・%.0f%%（立方体を積むと 100%%）", st.balls4.p.count, st.balls4.fill * 100, st.balls3.p.count, st.balls3.fill * 100)).font(.system(size: 11))
                     }
