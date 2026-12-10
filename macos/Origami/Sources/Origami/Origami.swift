@@ -197,6 +197,8 @@ final class OrigamiState: ObservableObject {
     let balls4 = BallSim(dim: 4), balls3 = BallSim(dim: 3)
     let coin4 = CoinSim(dim: 4), coin3 = CoinSim(dim: 3)           // 1 つ下の次元の玉（4D に 3 次元の玉・3D に円板）
     @Published var coinR = 0.45                                     // その大きさ（箱の半分に対する半径）
+    @Published var coinAuto = false                                 // どんどん落とす
+    var coinDropT = 0.0
     @Published var ballR = 0.38                                      // 玉の半径（箱の半分の幅を 1 として）
     @Published var ballsAuto = false                                // どんどん入れる
     @Published var ballGravMode = 2                                 // 玉の重力の向き：0 画面の奥・1 画面の下・2 箱の −w（+W→−W）
@@ -222,7 +224,7 @@ final class OrigamiState: ObservableObject {
     @Published var bilTrail = false                                 // 道の線（壁打ちの時はいつも）
     @Published var bilCourse = -1                                   // びっくりコース（−1 はなし）：3 次元に写すと「そんな動きする？！」になる打ち方（2026-12-08）
     @Published var bilDiffuse = false                               // 乱反射：壁に当たるたびに、中へ向かう でたらめな向きへ はね返る（速さはそのまま。点が大きく飛ぶ）
-    @Published var bilMap = true                                    // 4 次元の近さマップ：玉に近い胞ほど かすみが濃く、当たると光る
+    @Published var bilMap = true                                    // バウンドライト：玉が当たった胞が光る
     @Published var bilMapK = 1.0                                    // その強さ
     var ballPlayLast = 0
     var waterT = 0.0, waterTT = 0.0                                  // 1 回りの中の時刻・通しの時刻
@@ -1798,7 +1800,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         var shownCells = 0, sideVis = [Double](repeating: 1, count: CV.count)
         let lidsNow = n <= 4 ? st.lidOpens() : []                           // 積分のふた（OrigamiLid.swift）
         holeLook = [:]; holeEdge = [:]; holeCI = [:]; holeRodIdx = [:]
-        let mapG = cells.map { st.bilMapLook($0, n) }                    // 4 次元の近さマップ（胞ごとの かすみ・光。上から重ねる膜は mapHazeBatches）
+        let mapG = cells.map { st.bilMapLook($0, n) }                    // バウンドライト（胞ごとの光。上から重ねる膜は mapHazeBatches）
         for (ci, P) in CV.enumerated() {
             let col00 = OrigamiState.rgb(pcols[min(ci, pcols.count - 1)])
             //   5 次元：展開図のあいだは色を濃く・あざやかに（同じ色のセロハンが重なる感じ）
@@ -1832,7 +1834,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
                 let isBorrow = wsMulK > 0 && OrigamiState.fixed(cells[ci], n).0 != n - 1
                 let cB: SIMD3<Float> = isBorrow ? c + (SIMD3<Float>(0.16, 0.12, 0.24) - c) * (0.75 * wsMulK) : c
                 let aB: Double = isBorrow ? a * (1 + 0.6 * Double(wsMulK)) : a
-                // 4 次元の近さマップ（ボール跳ね返り）：玉に近い胞ほど その胞の色のかすみが濃く、当たった瞬間はパッと光る（積分の うすめ とは別に足す）
+                // バウンドライト（ボール跳ね返り）：当たった瞬間、その胞がパッと光る（積分の うすめ とは別に足す）
                 let mg = mapG[ci]
                 if mg.0 + mg.1 > 0.002 {
                     let vc = OrigamiRenderer.vivid(col0), cm = cB + (vc - cB) * Float(min(1, 0.75 * mg.0 + mg.1))

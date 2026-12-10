@@ -238,18 +238,34 @@ struct BallHit { var p: SIMD4<Double>; var ax: Int; var sg: Double; var ball: In
 ///   真ん中 c・速さ v・法線 n・法線の回る速さ t（n に垂直）。玉の中での回転（自転）は形が変わらないので持たない。
 ///   壁に当たるのは、その壁の向き d をペラペラの面に写した向き u の端（c ＋ R u）。面が壁と平行（寝ている）なら全体で接する（腕 0）。
 ///   ぶつかると、真ん中の速さと、倒れる回転（n と u の面の回転）に分けて はね返す（力積）。厚み 0 なので立っていられず、倒れて床に寝る
+struct Coin {
+    var c = SIMD4<Double>(0, 0, 0, 0), v = SIMD4<Double>(0, 0, 0, 0), n = SIMD4<Double>(0, 0, 0, 1), t = SIMD4<Double>(0, 0, 0, 0)
+    var R = 0.45, hue = 0.12
+    var touch: [Double] = Array(repeating: 0, count: 8)              // 壁ごとの「今さわっている」強さ（光る点。0〜1）
+    var wall = -1                                                     // 寝ている壁（軸 × 2 ＋（＋なら 1））。寝ていなければ −1
+    var layer = 0                                                     // 重なりの段（0 が いちばん下）
+}
+/// たくさん入れる（2026-12-10、ユーザー「3 次元の玉もどんどん入れてみたい」）：
+///   寝た玉どうし（同じ壁・同じ段）は、その壁の 3 次元（3D の窓は 2 次元）の中で ふつうの玉のように ぶつかって広がる（その中に重力は無い）。
+///   重なった所に寝た玉は 1 つ上の段になり、下の段とは ぶつからずに すべる（厚み 0 なので、何段 重ねても高さは 0。4 次元の箱は いつまでも うまらない）。
+///   下の段から はずれたら、ぶつからない いちばん下の段へ もどる。宙を飛んでいる玉どうしは ぶつからない（かんたんな版）
 final class CoinSim {
     let dim: Int
-    var on = false
-    var c = SIMD4<Double>(0, 0, 0, 0), v = SIMD4<Double>(0, 0, 0, 0), n = SIMD4<Double>(0, 0, 0, 1), t = SIMD4<Double>(0, 0, 0, 0)
-    var R = 0.45, H = OrigamiState.half, hue = 0.12, time = 0.0
-    var touch: [Double] = Array(repeating: 0, count: 8)              // 壁ごとの「今さわっている」強さ（光る点。0〜1）
+    var coins: [Coin] = []
+    var H = OrigamiState.half, time = 0.0
+    static let maxCoins = 80
     init(dim: Int) { self.dim = dim }
+    var on: Bool { !coins.isEmpty }
+    // 確かめ用：1 つ目の玉
+    var c: SIMD4<Double> { coins.first?.c ?? .zero }
+    var n: SIMD4<Double> { coins.first?.n ?? .zero }
+    var v: SIMD4<Double> { coins.first?.v ?? .zero }
+    var t: SIMD4<Double> { coins.first?.t ?? .zero }
     /// 倒れる回転の重さ（m R² に対する割合）：3 次元の玉は 1/5、円板（直径のまわり）は 1/4
     var icoef: Double { dim == 4 ? 0.2 : 0.25 }
-    func clear() { on = false; touch = Array(repeating: 0, count: 8) }
+    func clear() { coins = [] }
     /// ペラペラの面の中の、たがいに垂直な向き（dim − 1 本）
-    func inPlane() -> [SIMD4<Double>] {
+    func inPlane(_ n: SIMD4<Double>) -> [SIMD4<Double>] {
         var out: [SIMD4<Double>] = []
         for a in 0..<dim {
             var e = SIMD4<Double>(0, 0, 0, 0); e[a] = 1
@@ -261,81 +277,140 @@ final class CoinSim {
         }
         return out
     }
-    /// 上（重力の逆）のほうから、ななめに傾けて、くるくる回しながら落とす
-    func drop(_ seed: Int, g: SIMD4<Double>, size: Double) {
+    /// 上（重力の逆）のほうから、ななめに傾けて、くるくる回しながら落とす（横の場所は でたらめ）
+    @discardableResult func drop(_ seed: Int, g: SIMD4<Double>, size: Double) -> Bool {
+        guard coins.count < Self.maxCoins else { return false }
         func rnd(_ k: Int) -> Double { let x = sin(Double(seed * 613 + k * 47) * 12.9898) * 43758.5453; return x - floor(x) }
-        R = size * H
+        var cn = Coin()
+        cn.R = size * H
         let gl = simd_length(g)
         var up = SIMD4<Double>(0, 0, 0, 0); up[dim - 1] = 1
         if gl > 1e-6 { up = -g / gl }
         var nn = SIMD4<Double>(0, 0, 0, 0)
         for a in 0..<dim { nn[a] = rnd(a) * 2 - 1 }
         nn += up * 0.25                                               // 少しだけ寝かせぎみ（でも立ちぎみ）
-        n = simd_normalize(nn)
+        cn.n = simd_normalize(nn)
         var tt = SIMD4<Double>(0, 0, 0, 0)
         for a in 0..<dim { tt[a] = rnd(a + 10) * 2 - 1 }
-        tt -= n * simd_dot(tt, n)
-        t = simd_length(tt) > 1e-6 ? simd_normalize(tt) * (1.2 + 1.5 * rnd(20)) : .zero
-        // 真ん中：上のほう。どの壁にもはみ出さない高さまで
-        var cc = up * (H * 0.9)
-        for _ in 0..<40 {
+        tt -= cn.n * simd_dot(tt, cn.n)
+        cn.t = simd_length(tt) > 1e-6 ? simd_normalize(tt) * (1.2 + 1.5 * rnd(20)) : .zero
+        // 真ん中：上のほう＋横は でたらめ。どの壁にもはみ出さない所まで真ん中へ寄せる
+        var side = SIMD4<Double>(0, 0, 0, 0)
+        for a in 0..<dim { side[a] = (rnd(a + 40) * 2 - 1) * H * 0.6 }
+        side -= up * simd_dot(side, up)
+        var cc = up * (H * 0.9) + side
+        for _ in 0..<60 {
             var ok = true
-            for a in 0..<dim { let pl = (1 - n[a] * n[a]).squareRoot(); if abs(cc[a]) + R * pl > H * 0.97 { ok = false } }
+            for a in 0..<dim { let pl = (1 - cn.n[a] * cn.n[a]).squareRoot(); if abs(cc[a]) + cn.R * pl > H * 0.97 { ok = false } }
             if ok { break }
-            cc *= 0.92
+            cc *= 0.94
         }
-        c = cc; v = .zero; hue = rnd(30); time = 0; on = true
-        touch = Array(repeating: 0, count: 8)
+        cn.c = cc; cn.hue = rnd(30)
+        coins.append(cn)
+        return true
     }
+    /// 寝ているか：壁 a・向き sg に法線がそろって、その壁にくっついている
+    func lyingWall(_ k: Coin) -> Int {
+        for a in 0..<dim where abs(k.n[a]) > 0.995 {
+            let sg: Double = k.c[a] > 0 ? 1 : -1
+            if abs(sg * k.c[a] - H) < 0.004 * H { return a * 2 + (sg > 0 ? 1 : 0) }
+        }
+        return -1
+    }
+    /// 同じ壁に寝た 2 つの玉の、壁の中での真ん中のずれ（壁の軸を除く）
+    func flatGap(_ i: Int, _ j: Int, _ w: Int) -> SIMD4<Double> { var d = coins[j].c - coins[i].c; d[w / 2] = 0; return d }
     func step(_ dt0: Double, g: SIMD4<Double>) {
         guard on else { return }
-        let nSub = 8, dt = min(0.05, dt0) / Double(nSub), mu = 0.45
-        var touchNow = Array(repeating: 0.0, count: 8)
+        let nSub = 8, dt = min(0.05, dt0) / Double(nSub)
+        var touchNow = [[Double]](repeating: Array(repeating: 0, count: 8), count: coins.count)
         for _ in 0..<nSub {
             time += dt
-            v += g * dt
-            c += v * dt
-            // 法線を回す（球面の上を t の向きへ、大円にそって）
-            let w = simd_length(t)
-            if w > 1e-9 {
-                let th = w * dt, th1 = t / w
-                let n2 = n * cos(th) + th1 * sin(th)
-                t = (th1 * cos(th) - n * sin(th)) * w
-                n = n2
-            }
-            n = simd_normalize(n); t -= n * simd_dot(t, n)
-            v *= exp(-0.05 * dt); t *= exp(-0.15 * dt)                 // 空気の抵抗（ほんの少し）
-            for a in 0..<dim {
-                for s in [-1.0, 1.0] {
-                    var d = SIMD4<Double>(0, 0, 0, 0); d[a] = s
-                    let pr = d - n * simd_dot(d, n), pl = simd_length(pr)
-                    let r = pl > 1e-6 ? pr / pl * R : SIMD4<Double>(0, 0, 0, 0)    // 当たる所（真ん中から）。寝ている時は 0
-                    let pen = s * c[a] + R * pl - H
-                    guard pen > -1e-9 else { continue }
-                    touchNow[a * 2 + (s > 0 ? 1 : 0)] = 1
-                    let N = -d                                              // 壁から中へ
-                    c += N * max(0, pen)
-                    let IR2 = icoef * R * R
-                    let vc = v - n * simd_dot(t, r), vN = simd_dot(N, vc)
-                    if vN < 0 {
-                        let nN = simd_dot(N, n), K = 1 + nN * nN * simd_length_squared(r) / IR2
-                        let e = vN < -0.6 ? 0.3 : 0.0                       // ゆっくり当たった時は はね返らない（床でカタカタし続けないように）
-                        let J = -(1 + e) * vN / K
-                        v += N * J; t -= r * (J * nN / IR2)
-                        // まさつ：当たった所の すべる速さを へらす（倒れながら すべっていかないように）
-                        let vc2 = v - n * simd_dot(t, r), vt = vc2 - N * simd_dot(N, vc2), vtl = simd_length(vt)
-                        if vtl > 1e-6 {
-                            let T = vt / vtl, nT = simd_dot(T, n), KT = 1 + nT * nT * simd_length_squared(r) / IR2
-                            let jt = min(vtl / KT, mu * J)
-                            v -= T * jt; t += r * (jt * nT / IR2)
-                        }
+            for i in coins.indices { stepOne(&coins[i], dt, g: g, touch: &touchNow[i]) }
+            flatCollide()
+        }
+        for i in coins.indices { for w in 0..<8 { coins[i].touch[w] = touchNow[i][w] > 0 ? 1 : max(0, coins[i].touch[w] - dt0 * 3) } }
+        updateLayers()
+    }
+    /// 1 つの玉：重力・回転・壁
+    func stepOne(_ k: inout Coin, _ dt: Double, g: SIMD4<Double>, touch: inout [Double]) {
+        let mu = 0.45, R = k.R
+        k.v += g * dt
+        k.c += k.v * dt
+        // 法線を回す（球面の上を t の向きへ、大円にそって）
+        let w = simd_length(k.t)
+        if w > 1e-9 {
+            let th = w * dt, th1 = k.t / w
+            let n2 = k.n * cos(th) + th1 * sin(th)
+            k.t = (th1 * cos(th) - k.n * sin(th)) * w
+            k.n = n2
+        }
+        k.n = simd_normalize(k.n); k.t -= k.n * simd_dot(k.t, k.n)
+        k.v *= exp(-0.05 * dt); k.t *= exp(-0.15 * dt)                 // 空気の抵抗（ほんの少し）
+        for a in 0..<dim {
+            for s in [-1.0, 1.0] {
+                var d = SIMD4<Double>(0, 0, 0, 0); d[a] = s
+                let pr = d - k.n * simd_dot(d, k.n), pl = simd_length(pr)
+                let r = pl > 1e-6 ? pr / pl * R : SIMD4<Double>(0, 0, 0, 0)    // 当たる所（真ん中から）。寝ている時は 0
+                let pen = s * k.c[a] + R * pl - H
+                guard pen > -1e-9 else { continue }
+                touch[a * 2 + (s > 0 ? 1 : 0)] = 1
+                let N = -d                                              // 壁から中へ
+                k.c += N * max(0, pen)
+                let IR2 = icoef * R * R
+                let vc = k.v - k.n * simd_dot(k.t, r), vN = simd_dot(N, vc)
+                if vN < 0 {
+                    let nN = simd_dot(N, k.n), K = 1 + nN * nN * simd_length_squared(r) / IR2
+                    let e = vN < -0.6 ? 0.3 : 0.0                       // ゆっくり当たった時は はね返らない（床でカタカタし続けないように）
+                    let J = -(1 + e) * vN / K
+                    k.v += N * J; k.t -= r * (J * nN / IR2)
+                    // まさつ：当たった所の すべる速さを へらす（倒れながら すべっていかないように）
+                    let vc2 = k.v - k.n * simd_dot(k.t, r), vt = vc2 - N * simd_dot(N, vc2), vtl = simd_length(vt)
+                    if vtl > 1e-6 {
+                        let T = vt / vtl, nT = simd_dot(T, k.n), KT = 1 + nT * nT * simd_length_squared(r) / IR2
+                        let jt = min(vtl / KT, mu * J)
+                        k.v -= T * jt; k.t += r * (jt * nT / IR2)
                     }
-                    t *= exp(-2.5 * dt)                                         // 床の上ではゆれが おさまっていく
-                    t -= n * simd_dot(t, n)
                 }
+                k.t *= exp(-2.5 * dt)                                   // 床の上ではゆれが おさまっていく
+                k.t -= k.n * simd_dot(k.t, k.n)
             }
         }
-        for i in 0..<8 { touch[i] = touchNow[i] > 0 ? 1 : max(0, touch[i] - dt0 * 3) }
+    }
+    /// 同じ壁・同じ段に寝た玉どうし：壁の中で ふつうの玉のように押し合って はね返る（はね返り 0.6）
+    func flatCollide() {
+        let m = coins.count
+        guard m > 1 else { return }
+        for i in 0..<(m - 1) {
+            let wi = coins[i].wall
+            guard wi >= 0 else { continue }
+            for j in (i + 1)..<m where coins[j].wall == wi && coins[j].layer == coins[i].layer {
+                let d = flatGap(i, j, wi), l = simd_length(d), rr = coins[i].R + coins[j].R
+                guard l < rr, l > 1e-9 else { continue }
+                let u = d / l, push = (rr - l) * 0.5
+                coins[i].c -= u * push; coins[j].c += u * push
+                let vr = simd_dot(coins[j].v - coins[i].v, u)
+                if vr < 0 { let J = -(1 + 0.6) * vr * 0.5; coins[i].v -= u * J; coins[j].v += u * J }
+            }
+        }
+    }
+    /// 寝た玉の段：寝た瞬間に、重なる玉があれば その上の段へ。下の段から はずれたら、ぶつからない いちばん下の段へ
+    func updateLayers() {
+        for i in coins.indices {
+            let w = lyingWall(coins[i])
+            if w < 0 { coins[i].wall = -1; coins[i].layer = 0; continue }
+            func overlaps(_ L: Int) -> Bool {
+                coins.indices.contains { j in j != i && coins[j].wall == w && coins[j].layer == L && simd_length(flatGap(i, j, w)) < coins[i].R + coins[j].R - 1e-4 }
+            }
+            if coins[i].wall != w {                                       // いま寝た：重なっている段のいちばん上の 1 つ上へ
+                coins[i].wall = w
+                var L = 0
+                while overlaps(L) { L += 1 }
+                coins[i].layer = L
+            } else if coins[i].layer > 0 {
+                // 下へ もどれるか：その段で だれとも重ならない いちばん下の段
+                for L in 0..<coins[i].layer where !overlaps(L) { coins[i].layer = L; break }
+            }
+        }
     }
 }
 
@@ -396,15 +471,20 @@ extension OrigamiState {
             }
         }
         balls4.step(dt); balls3.step(dt)
+        if coinAuto {                                                    // どんどん落とす：0.5 秒ごとに 1 つ（いっぱいになったら止まる）
+            coinDropT += dt
+            if coinDropT >= 0.5 { coinDropT = 0; if coin4.coins.count >= CoinSim.maxCoins { coinAuto = false } else { coinDrop() } }
+        }
         coin4.step(dt, g: balls4.gvec); coin3.step(dt, g: balls3.gvec)
         ballsRev &+= 1
     }
     /// 1 つ入れる：右（4D）と左（3D）それぞれ、まだ入る時だけ（同じ大きさの玉なら 4 次元の箱のほうがずっとたくさん入るので、別々に）
-    func ballsDropOne() { coin4.clear(); coin3.clear(); ballsSeed += 1; if !balls4.isFull(ballsSeed) { balls4.drop(ballsSeed) }; if !balls3.isFull(ballsSeed) { balls3.drop(ballsSeed) } }
-    func ballsClear() { balls4.clear(); balls3.clear(); ballsAuto = false; coin4.clear(); coin3.clear() }
+    func ballsDropOne() { coin4.clear(); coin3.clear(); coinAuto = false; ballsSeed += 1; if !balls4.isFull(ballsSeed) { balls4.drop(ballsSeed) }; if !balls3.isFull(ballsSeed) { balls3.drop(ballsSeed) } }
+    func ballsClear() { balls4.clear(); balls3.clear(); ballsAuto = false; coin4.clear(); coin3.clear(); coinAuto = false }
     /// 1 つ下の次元の玉を落とす（入っている玉は空に）
     func coinDrop() {
-        balls4.clear(); balls3.clear(); ballsAuto = false; ballsSeed += 1
+        if !balls4.p.isEmpty || !balls3.p.isEmpty { balls4.clear(); balls3.clear() }
+        ballsAuto = false; ballsSeed += 1
         coin4.drop(ballsSeed, g: balls4.gvec, size: coinR); coin3.drop(ballsSeed, g: balls3.gvec, size: coinR)
     }
     /// はね返り：玉を 1 つ打ち出す（4D と左の 3D に同じように。8 個まで）
@@ -543,29 +623,21 @@ extension OrigamiState {
         if k == 6 { for sim in [balls4, balls3] { sim.put(SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0), hue: 0.12); sim.cheatSpeed = sp; sim.cheatBuild(levels: 5) } }
         ballsRev &+= 1
     }
-    /// 4 次元の近さマップ（2026-12-10、ユーザー「4 次元に浮いている時に、立方体の色・トーン・かすみが変わる。接した時に表示。距離で濃さが変わる」）：
-    ///   胞（壁）ごとに、いちばん近い玉の表面からのすきま d を、端から端（2(H − r)）で割って近さ x（0 遠い・0.5 真ん中・1 接している）に。
-    ///   かすみ ＝ x³（近づくと急に濃く）。向かい合う胞は すきまの和がいつも同じなので、片方が濃くなると もう片方はうすくなる（シーソー）。
-    ///   光 ＝ その壁に当たってから 0.45 秒（はじめ 1 → 0）。ボール跳ね返りの時だけ（3D の窓は立方体の 6 つの面で同じように）
+    /// バウンドライト（2026-12-10、ユーザー「4 次元の空間マップ」→「バウンドライトという名前に。当たった時だけ光らせて」）：
+    ///   玉が胞（壁）に当たった瞬間、その胞がパッと光って 0.45 秒で消える。（はじめは近さで かすみを濃くしていたが、当たった時だけに）
+    ///   ボール跳ね返りの時だけ（3D の窓は立方体の 6 つの面で同じように）。返すのは（かすみ、光）で、かすみは いつも 0
     func bilMapLook(_ cell: Cell, _ n: Int) -> (Double, Double) {
         guard bilMap, intOn, intMethod == 2, ballPlay == 1, n == 3 || n == 4 else { return (0, 0) }
         let sim = n == 4 ? balls4 : balls3
         guard !sim.p.isEmpty else { return (0, 0) }
-        let (a, sg) = Self.fixed(cell, n), H = sim.H
-        var haze = 0.0
-        for i in sim.p.indices {
-            let r = i < sim.rad.count ? sim.rad[i] : sim.r, span = max(1e-6, 2 * (H - r))
-            let gap = max(0, H - r - sg * sim.p[i][a])
-            let x = max(0, min(1, 1 - gap / span))
-            haze = max(haze, x * x * x)
-        }
+        let (a, sg) = Self.fixed(cell, n)
         var flash = 0.0
         for h in sim.hits.reversed() {
             let age = sim.time - h.t
             if age > 0.45 { break }
             if h.ax == a && h.sg * sg > 0 { flash = max(flash, 1 - age / 0.45) }
         }
-        return (haze * bilMapK, flash * bilMapK)
+        return (0, flash * bilMapK)
     }
     func ballsCorners() { ballsAuto = false; coin4.clear(); coin3.clear(); balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
 }
@@ -640,8 +712,8 @@ extension OrigamiRenderer {
         intMarks = marks
         return mapHazeBatches(sim, P)
     }
-    /// 4 次元の近さマップの かすみ：胞（3D の窓は面）を、その胞の色の うすい膜で上から包む。玉に近いほど濃く（bilMapLook）。
-    ///   当たった瞬間の光は、足し合わせ（光る）の膜でもう 1 枚。超立方体のガラスの色にうもれないように、胞の色の上に別に重ねる
+    /// バウンドライトの膜：当たった胞（3D の窓は面）を、その胞の色の光る膜（足し合わせ）で上から包む（bilMapLook）。
+    ///   超立方体のガラスの色にうもれないように、胞の色の上に別に重ねる。かすみの膜（いまは使わない）も残してある
     func mapHazeBatches(_ sim: BallSim, _ P: (SIMD4<Double>) -> SIMD3<Double>) -> [IntTriBatch] {
         guard st.bilMap, n == 3 || n == 4 else { return [] }
         let k = st.intVis, H = sim.H, dim = n
@@ -773,18 +845,21 @@ extension OrigamiRenderer {
         // 1 つ下の次元の玉：面の中の向き（4D は 3 本、3D は 2 本）の端を写して、だ円体に（真横からだと円板・寝ると まんまる）。
         //   3D の円板は、法線の向きにほんの少しだけ厚み（だ円体の手伝いが 4% は残す）。さわっている壁には光る点
         let cs = n == 4 ? st.coin4 : st.coin3
-        if cs.on {
-            let C = P(cs.c), B = cs.inPlane()
-            var E = B.map { b -> SIMD3<Double> in C + (P(cs.c + b * cs.R) - P(cs.c - b * cs.R)) * 0.5 }
-            if E.count == 2 { E.append(C + (P(cs.c + cs.n * cs.R * 0.02) - P(cs.c - cs.n * cs.R * 0.02)) * 0.5) }
-            if E.count == 3 { var s = Self.ellipsoid(C, E, spin: 0, alpha: 0.85 * k); s.m.z = Float(1 + cs.hue); sph.append(s) }
+        for cn0 in cs.coins {
+            // 重なった段は、描く時だけ ほんの少し内側へずらす（同じ面に重なった円板が ちらついて割れて見えないように。計算の場所は そのまま）
+            var cn = cn0
+            if cn.wall >= 0 { let a = cn.wall / 2, sg: Double = cn.wall % 2 == 1 ? 1 : -1; cn.c[a] -= sg * Double(cn.layer + 1) * 0.0025 * H }
+            let C = P(cn.c), B = cs.inPlane(cn.n)
+            var E = B.map { b -> SIMD3<Double> in C + (P(cn.c + b * cn.R) - P(cn.c - b * cn.R)) * 0.5 }
+            if E.count == 2 { E.append(C + (P(cn.c + cn.n * cn.R * 0.02) - P(cn.c - cn.n * cn.R * 0.02)) * 0.5) }
+            if E.count == 3 { var s = Self.ellipsoid(C, E, spin: 0, alpha: 0.85 * k); s.m.z = Float(1 + cn.hue); sph.append(s) }
             for a in 0..<cs.dim {
                 for sg in [-1.0, 1.0] {
-                    let tk = cs.touch[a * 2 + (sg > 0 ? 1 : 0)]
-                    guard tk > 0.01 else { continue }
+                    let tk = cn.touch[a * 2 + (sg > 0 ? 1 : 0)]
+                    guard tk > 0.01, cn.wall < 0 || cs.coins.count <= 3 else { continue }   // 寝た玉が たくさんの時は、寝た玉の点を出さない（光る点だらけにならないように）
                     var d = SIMD4<Double>(0, 0, 0, 0); d[a] = sg
-                    let pr = d - cs.n * simd_dot(d, cs.n), pl = simd_length(pr)
-                    var q = cs.c + (pl > 1e-6 ? pr / pl * cs.R : .zero); q[a] = sg * H
+                    let pr = d - cn.n * simd_dot(d, cn.n), pl = simd_length(pr)
+                    var q = cn.c + (pl > 1e-6 ? pr / pl * cn.R : .zero); q[a] = sg * H
                     marks.append(TLBall(p: SIMD4(gpuB(P(q)), Float(0.05 * pulse * tk)), col: SIMD4(SIMD3<Float>(1.0, 0.84, 0.3) * Float(k * tk), 2)))
                 }
             }

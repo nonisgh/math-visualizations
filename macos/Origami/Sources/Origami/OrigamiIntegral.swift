@@ -833,10 +833,10 @@ struct IntegralTab: View {
                     }
                     LiveRead(live: st.live) { NumRow("打ち出す速さ", $st.bilSpeed, 0.5...6, "%.1f", scale: 1) }
                     HStack(spacing: 8) {
-                        Toggle("📡 4 次元の近さマップ", isOn: $st.bilMap).font(.system(size: 11))
+                        Toggle("💡 バウンドライト", isOn: $st.bilMap).font(.system(size: 11))
                         if st.bilMap { LiveRead(live: st.live) { NumRow("強さ", $st.bilMapK, 0.2...2, "%.1f", scale: 1) } }
                     }
-                    .help("玉が 4 次元のどこに浮いているかを、8 つの胞（壁）の かすみで見せます。玉に近い胞ほど、その胞の色が濃くなり（近づくと急に）、当たった瞬間はパッと光ります。向かい合う 2 つの胞は、すきまの和がいつも同じなので、片方が濃くなると もう片方はうすくなる（シーソー）。4 組のシーソーで、4 次元の場所が読めます。左の立方体も 6 つの面で同じように")
+                    .help("玉が胞（壁）に当たった瞬間、その胞がパッと その胞の色で光ります（0.45 秒で消える）。どの胞に当たったかが、4 次元の中でも ひと目で分かります。左の立方体も 6 つの面で同じように")
                     Toggle("重力（ポンポンはずむ）", isOn: $st.bilGrav).font(.system(size: 11))
                         .help("切ると無重力のビリヤード（まっすぐ進む）。入れると +W→−W に落ちながら はずむ（向きは「詰める」の重力の向き、強さもそちら）")
                     LiveRead(live: st.live) {
@@ -858,12 +858,18 @@ struct IntegralTab: View {
                     Btn("角に 16 個 ＋ 真ん中（4 次元だけの ふしぎ）", on: false) { st.ballsCorners() }
                         .help("半径が箱の半分の幅の ½ の玉を、超立方体の 16 の角に置くと、真ん中のすきまに入る玉の半径も ちょうど ½（√4 − 1 ＝ 1）。3 次元（左の立方体）では 8 つの角の玉のあいだに、0.37 の玉しか入らない")
                     HStack(spacing: 6) {
-                        Btn("🫓 3 次元の玉を落とす（4 次元ではペラペラ）", on: st.coin4.on) { st.coinDrop() }
-                        LiveRead(live: st.live) { NumRow("大きさ", $st.coinR, 0.15...0.7, "%.2f", scale: 1) }
+                        Btn("🫓 3 次元の玉を落とす", on: false) { st.coinDrop() }
+                        Btn(st.coinAuto ? "どんどん：落としている" : "どんどん落とす", on: st.coinAuto) { st.coinAuto.toggle() }
+                        Btn("空にする", on: false) { st.ballsClear() }
                     }
+                    LiveRead(live: st.live) { NumRow("3 次元の玉の大きさ", $st.coinR, 0.15...0.7, "%.2f", scale: 1) }
                     .help("4 次元の箱に、ふつうの 3 次元の玉を落とします。4 本目の向きには厚みが 0 なので、4 次元から見るとペラペラ（左の窓の、3D の箱に落とす 2 次元の円板と同じ）。ふちから床に当たって倒れ、最後は床の胞の中に寝ます。重力が箱の −w なら、床は内側の小さな立方体で、寝た玉はその中の まんまるの玉に見えます。重力の向きと強さは上と同じ")
                     if st.coin4.on {
-                        axText("4 次元に入れた 3 次元の玉は、4 本目の向きに厚み 0。向きによって まんまる ⇄ だ円 ⇄ 円板 と見え方が変わります。厚みがないので立っていられず、パタンと倒れて床に寝ます（左は 3D の箱の 2 次元の円板：コインが倒れるのと同じ）").font(.caption2).foregroundStyle(UIC.sub)
+                        LiveRead(live: st.live) {
+                            let f4 = st.coin4.coins.filter { $0.wall >= 0 }, f3 = st.coin3.coins.filter { $0.wall >= 0 }
+                            Text(String(format: "4 次元：%d こ（寝た %d こ・%d 段）／ 3 次元：%d こ（寝た %d こ・%d 段）　4 次元の体積は いつも 0", st.coin4.coins.count, f4.count, (f4.map { $0.layer }.max() ?? -1) + 1, st.coin3.coins.count, f3.count, (f3.map { $0.layer }.max() ?? -1) + 1)).font(.system(size: 11))
+                        }
+                        axText("4 次元に入れた 3 次元の玉は、4 本目の向きに厚み 0。向きによって まんまる ⇄ だ円 ⇄ 円板 と見え方が変わります。厚みがないので立っていられず、パタンと倒れて床に寝ます（左は 3D の箱の 2 次元の円板：コインが倒れるのと同じ）。寝た玉どうしは床の中で ふつうの玉のように ぶつかって広がり（床の中に重力は無い）、重なった所に寝た玉は 1 つ上の段へ。厚み 0 なので何段 重ねても高さは 0、4 次元の箱は いつまでも うまりません").font(.caption2).foregroundStyle(UIC.sub)
                     }
                     LiveRead(live: st.live) {
                         Text(String(format: "4 次元：%d 個・詰まり %.0f%%　／　3 次元：%d 個・%.0f%%（立方体を積むと 100%%）", st.balls4.p.count, st.balls4.fill * 100, st.balls3.p.count, st.balls3.fill * 100)).font(.system(size: 11))
