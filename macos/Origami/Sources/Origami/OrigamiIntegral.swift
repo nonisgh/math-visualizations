@@ -832,6 +832,11 @@ struct IntegralTab: View {
                         }
                     }
                     LiveRead(live: st.live) { NumRow("打ち出す速さ", $st.bilSpeed, 0.5...6, "%.1f", scale: 1) }
+                    HStack(spacing: 8) {
+                        Toggle("📡 4 次元の近さマップ", isOn: $st.bilMap).font(.system(size: 11))
+                        if st.bilMap { LiveRead(live: st.live) { NumRow("強さ", $st.bilMapK, 0.2...2, "%.1f", scale: 1) } }
+                    }
+                    .help("玉が 4 次元のどこに浮いているかを、8 つの胞（壁）の かすみで見せます。玉に近い胞ほど、その胞の色が濃くなり（近づくと急に）、当たった瞬間はパッと光ります。向かい合う 2 つの胞は、すきまの和がいつも同じなので、片方が濃くなると もう片方はうすくなる（シーソー）。4 組のシーソーで、4 次元の場所が読めます。左の立方体も 6 つの面で同じように")
                     Toggle("重力（ポンポンはずむ）", isOn: $st.bilGrav).font(.system(size: 11))
                         .help("切ると無重力のビリヤード（まっすぐ進む）。入れると +W→−W に落ちながら はずむ（向きは「詰める」の重力の向き、強さもそちら）")
                     LiveRead(live: st.live) {

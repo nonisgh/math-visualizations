@@ -222,6 +222,8 @@ final class OrigamiState: ObservableObject {
     @Published var bilTrail = false                                 // 道の線（壁打ちの時はいつも）
     @Published var bilCourse = -1                                   // びっくりコース（−1 はなし）：3 次元に写すと「そんな動きする？！」になる打ち方（2026-12-08）
     @Published var bilDiffuse = false                               // 乱反射：壁に当たるたびに、中へ向かう でたらめな向きへ はね返る（速さはそのまま。点が大きく飛ぶ）
+    @Published var bilMap = true                                    // 4 次元の近さマップ：玉に近い胞ほど かすみが濃く、当たると光る
+    @Published var bilMapK = 1.0                                    // その強さ
     var ballPlayLast = 0
     var waterT = 0.0, waterTT = 0.0                                  // 1 回りの中の時刻・通しの時刻
     var waterH = -1.0 { willSet { uiChanged() } }                   // 水位（−1 空 〜 ＋1 いっぱい）
@@ -1796,6 +1798,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         var shownCells = 0, sideVis = [Double](repeating: 1, count: CV.count)
         let lidsNow = n <= 4 ? st.lidOpens() : []                           // 積分のふた（OrigamiLid.swift）
         holeLook = [:]; holeEdge = [:]; holeCI = [:]; holeRodIdx = [:]
+        let mapG = cells.map { st.bilMapLook($0, n) }                    // 4 次元の近さマップ（胞ごとの かすみ・光。上から重ねる膜は mapHazeBatches）
         for (ci, P) in CV.enumerated() {
             let col00 = OrigamiState.rgb(pcols[min(ci, pcols.count - 1)])
             //   5 次元：展開図のあいだは色を濃く・あざやかに（同じ色のセロハンが重なる感じ）
@@ -1829,6 +1832,14 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
                 let isBorrow = wsMulK > 0 && OrigamiState.fixed(cells[ci], n).0 != n - 1
                 let cB: SIMD3<Float> = isBorrow ? c + (SIMD3<Float>(0.16, 0.12, 0.24) - c) * (0.75 * wsMulK) : c
                 let aB: Double = isBorrow ? a * (1 + 0.6 * Double(wsMulK)) : a
+                // 4 次元の近さマップ（ボール跳ね返り）：玉に近い胞ほど その胞の色のかすみが濃く、当たった瞬間はパッと光る（積分の うすめ とは別に足す）
+                let mg = mapG[ci]
+                if mg.0 + mg.1 > 0.002 {
+                    let vc = OrigamiRenderer.vivid(col0), cm = cB + (vc - cB) * Float(min(1, 0.75 * mg.0 + mg.1))
+                    let cF = simd_min(cm * Float(1 + 0.5 * mg.0 + 1.4 * mg.1), SIMD3<Float>(repeating: 1))
+                    let aBase = aB * sideVis[ci] * (1 - 0.72 * secF) * (st.intLook >= 1 ? 1 - intV : 1) * (1 - 0.78 * st.diceDim)
+                    return (cF, Float(min(0.97, aBase + (0.5 * mg.0 + 0.45 * mg.1) * sideVis[ci])))
+                }
                 return (cB, Float(aB * sideVis[ci] * (1 - 0.72 * secF) * (st.intLook >= 1 ? 1 - intV : 1) * (1 - 0.78 * st.diceDim)))
             }
             for p in P { lo = simd_min(lo, SIMD2(p.x, p.y)); hi = simd_max(hi, SIMD2(p.x, p.y)) }

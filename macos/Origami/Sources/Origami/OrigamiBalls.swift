@@ -543,6 +543,30 @@ extension OrigamiState {
         if k == 6 { for sim in [balls4, balls3] { sim.put(SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0), hue: 0.12); sim.cheatSpeed = sp; sim.cheatBuild(levels: 5) } }
         ballsRev &+= 1
     }
+    /// 4 次元の近さマップ（2026-12-10、ユーザー「4 次元に浮いている時に、立方体の色・トーン・かすみが変わる。接した時に表示。距離で濃さが変わる」）：
+    ///   胞（壁）ごとに、いちばん近い玉の表面からのすきま d を、端から端（2(H − r)）で割って近さ x（0 遠い・0.5 真ん中・1 接している）に。
+    ///   かすみ ＝ x³（近づくと急に濃く）。向かい合う胞は すきまの和がいつも同じなので、片方が濃くなると もう片方はうすくなる（シーソー）。
+    ///   光 ＝ その壁に当たってから 0.45 秒（はじめ 1 → 0）。ボール跳ね返りの時だけ（3D の窓は立方体の 6 つの面で同じように）
+    func bilMapLook(_ cell: Cell, _ n: Int) -> (Double, Double) {
+        guard bilMap, intOn, intMethod == 2, ballPlay == 1, n == 3 || n == 4 else { return (0, 0) }
+        let sim = n == 4 ? balls4 : balls3
+        guard !sim.p.isEmpty else { return (0, 0) }
+        let (a, sg) = Self.fixed(cell, n), H = sim.H
+        var haze = 0.0
+        for i in sim.p.indices {
+            let r = i < sim.rad.count ? sim.rad[i] : sim.r, span = max(1e-6, 2 * (H - r))
+            let gap = max(0, H - r - sg * sim.p[i][a])
+            let x = max(0, min(1, 1 - gap / span))
+            haze = max(haze, x * x * x)
+        }
+        var flash = 0.0
+        for h in sim.hits.reversed() {
+            let age = sim.time - h.t
+            if age > 0.45 { break }
+            if h.ax == a && h.sg * sg > 0 { flash = max(flash, 1 - age / 0.45) }
+        }
+        return (haze * bilMapK, flash * bilMapK)
+    }
     func ballsCorners() { ballsAuto = false; coin4.clear(); coin3.clear(); balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
 }
 
@@ -614,7 +638,49 @@ extension OrigamiRenderer {
         }
         intSpheres = sph
         intMarks = marks
-        return []
+        return mapHazeBatches(sim, P)
+    }
+    /// 4 次元の近さマップの かすみ：胞（3D の窓は面）を、その胞の色の うすい膜で上から包む。玉に近いほど濃く（bilMapLook）。
+    ///   当たった瞬間の光は、足し合わせ（光る）の膜でもう 1 枚。超立方体のガラスの色にうもれないように、胞の色の上に別に重ねる
+    func mapHazeBatches(_ sim: BallSim, _ P: (SIMD4<Double>) -> SIMD3<Double>) -> [IntTriBatch] {
+        guard st.bilMap, n == 3 || n == 4 else { return [] }
+        let k = st.intVis, H = sim.H, dim = n
+        let slots = n == 4 ? OrigamiState.palSlots4 : OrigamiState.palSlots3, cc = st.cellColors(n)
+        var haze: [IntVert] = [], glow: [IntVert] = []
+        for cell in OrigamiState.cells(n) {
+            let (mh, mf) = st.bilMapLook(cell, n)
+            guard mh + mf > 0.004 else { continue }
+            let (a, sg) = OrigamiState.fixed(cell, n)
+            let key = (sg > 0 ? "p" : "n") + ["x", "y", "z", "w"][min(a, 3)]
+            let base: SIMD3<Float> = { if let i = slots.firstIndex(of: key), i < cc.count { return OrigamiState.rgb(cc[i]) }; return st.axisColor(a, n) }()
+            let col = simd_min(OrigamiRenderer.vivid(base) * 1.15, SIMD3<Float>(repeating: 1))
+            let fr = (0..<dim).filter { $0 != a }
+            // 胞の頂点（自由な軸ごとに ±H）を写す
+            func V(_ bits: Int) -> SIMD3<Double> {
+                var q = SIMD4<Double>(0, 0, 0, 0); q[a] = sg * H
+                for (j, f) in fr.enumerated() { q[f] = (bits >> j) & 1 == 1 ? H : -H }
+                return P(q)
+            }
+            // 面（自由な軸が 3 本なら 6 枚、2 本なら 1 枚）
+            var quads: [[Int]] = []
+            if fr.count == 3 { for f in 0..<3 { for sv in 0..<2 { let o = (0..<3).filter { $0 != f }; let b0 = sv << f; quads.append([b0, b0 | 1 << o[0], b0 | 1 << o[0] | 1 << o[1], b0 | 1 << o[1]]) } } }
+            else { quads.append([0, 1, 3, 2]) }
+            let aH = Float(min(0.6, (fr.count == 3 ? 0.16 : 0.34) * mh) * k), aG = Float(min(1, (fr.count == 3 ? 0.22 : 0.4) * mf) * k)
+            for q in quads {
+                let p = q.map { V($0) }
+                for t in [(0, 1, 2), (0, 2, 3)] {
+                    for v in [p[t.0], p[t.1], p[t.2]] {
+                        let g = gpuB(v)
+                        if aH > 0.002 { haze.append(IntVert(p: SIMD4(g, 1), c: SIMD4(col * aH, aH))) }
+                        if aG > 0.002 { glow.append(IntVert(p: SIMD4(g, 1), c: SIMD4(col * aG, aG))) }
+                    }
+                }
+            }
+        }
+        var out: [IntTriBatch] = []
+        if !haze.isEmpty { out.append(IntTriBatch(add: false, verts: haze)) }
+        if !glow.isEmpty { out.append(IntTriBatch(add: true, verts: glow)) }
+        return out
     }
 }
 
