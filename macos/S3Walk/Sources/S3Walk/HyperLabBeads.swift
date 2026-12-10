@@ -80,18 +80,20 @@ extension HyperLabRenderer {
     }
     func drawCutBeads(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, rr: Double, count: Int, center: SIMD3<Double>?, fade: Float = 1, heat: Double = 0, place: (SIMD4<Double>) -> SIMD3<Double>) {
         let ax = max(0, min(3, st.cut4Axis)), c = st.cutPos * Self.R
-        var hits: [(P: SIMD3<Double>, p: SIMD4<Double>, col: SIMD3<Float>, k: Float, a: Float)] = []   // a：濃さ（色の場のビーズは 平行から離れるほどうすく）
+        var hits: [(P: SIMD3<Double>, p: SIMD4<Double>, col: SIMD3<Float>, k: Float, a: Float)] = []
+        var dirs: [SIMD3<Double>] = []                                   // 細長いビーズ：粒ごとの輪の向き（画面の 3D。色の場の粒は 0 ＝ 丸いまま）   // a：濃さ（色の場のビーズは 平行から離れるほどうすく）
         if st.sliceGapNow == 9 {
             // ビーズ：殻の切り口の輪（宇宙・リボンと同じ所。経度・円錐・正 120 胞体の線も）に、くっきりした丸を 糸に通したように同じ間かくでならべる
             // 詰めた中の殻（半径 rr）は 外の殻を sc 倍に縮めたもの：刃を 1／sc 倍の所に置いて外の殻を切った線を、sc 倍に
             let sc = rr / Self.R, cE = c / sc
             guard abs(cE) < Self.R - 1e-6 else { return }
-            let step = Self.beadR * 2.7
+            let step = Self.beadR * (st.beadLongNow ? 4.3 : 2.7)         // 細長いビーズは 粒が長いぶん 間を広く
             for cv in neonCurves(m, cIn: abs(sc - 1) < 1e-9 ? nil : cE) where cv.p.count > 1 {
                 let P4 = cv.p.map { $0 * sc }, Q = P4.map(place); var s = step * 0.5
                 for i in 1..<Q.count {
                     let a = Q[i - 1], b = Q[i], L = simd_length(b - a)
-                    while s < L { let f = s / L; hits.append((a + (b - a) * f, P4[i - 1] + (P4[i] - P4[i - 1]) * f, cv.col, 1, 1)); s += step }
+                    let dd: SIMD3<Double> = L > 1e-12 ? (b - a) / L : .zero
+                    while s < L { let f = s / L; hits.append((a + (b - a) * f, P4[i - 1] + (P4[i] - P4[i - 1]) * f, cv.col, 1, 1)); dirs.append(dd); s += step }
                     s -= L
                 }
             }
@@ -124,19 +126,21 @@ extension HyperLabRenderer {
                         let col = simd_mix(lc[i0], lc[i1], SIMD3(repeating: Float(Self.smooth(0, 1, tt - Double(i0)))))
                         let d = abs(t - Double(max(0, min(nL - 1, Int(t.rounded())))))
                         let p = po * sc
-                        hits.append((place(p), p, col, Float(0.3 + 0.7 * max(0, 1 - 2 * d)), Float(pk)))
+                        hits.append((place(p), p, col, Float(0.3 + 0.7 * max(0, 1 - 2 * d)), Float(pk))); dirs.append(.zero)
                     }
                 }
             }
         } else {                                                         // ホップ：輪が刃を貫く点（虹）
             for h in Self.hopfHits(m, ax: ax, c: c, rr: rr, count: count) { hits.append((place(h.p), h.p, h.col, 1, 1)) }
         }
-        drawBeadHits(e, u0, m, hits: hits, rr: rr, count: count, center: center, fade: fade, heat: heat, crisp: st.sliceGapNow == 9)
+        // 通常（宇宙モードでない）：ビーズもホップも つやのある玉。宇宙：ビーズは またたく星（芯・光のにじみ・十字の光）、ホップは ぼんやり光る星（今まで通り）
+        drawBeadHits(e, u0, m, hits: hits, rr: rr, count: count, center: center, fade: fade, heat: heat, crisp: st.sliceGapNow == 9 || !st.spaceNow, star: st.sliceGapNow == 9 && st.spaceNow, dirs: st.beadLongNow && dirs.count == hits.count ? dirs : nil)
     }
     /// ビーズ・ホップの点を描く（点の集まりを受け取って）。crisp：くっきりした光る玉（ビーズ）／ぼんやり光る星（ホップ）
     typealias BeadHit = (P: SIMD3<Double>, p: SIMD4<Double>, col: SIMD3<Float>, k: Float, a: Float)
-    func drawBeadHits(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, hits: [BeadHit], rr: Double, count: Int, center: SIMD3<Double>?, fade: Float, heat: Double, crisp crispIn: Bool) {
+    func drawBeadHits(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, hits: [BeadHit], rr: Double, count: Int, center: SIMD3<Double>?, fade: Float, heat: Double, crisp crispIn: Bool, star: Bool = false, dirs: [SIMD3<Double>]? = nil) {
         guard !hits.isEmpty else { return }
+        let tNow: Double = ProcessInfo.processInfo.systemUptime
         let (eye, Rv, Uv, _) = camBasis()
         let L4 = simd_normalize(SIMD4<Double>(0.45, 0.6, 0.35, 0.55))  // 4D の光の向き（見る向きの 4D で：右上・手前・w の＋の側から）
         let crisp = crispIn                                   // ビーズ：光る玉（ふちなし。リボンと同じ光・にじみ・光沢・遠近）。ホップ：ぼんやり光る星
@@ -148,7 +152,19 @@ extension HyperLabRenderer {
         // ビーズの遠近：カメラからいちばん近いビーズ 1 … いちばん遠いビーズ 0。手前ほど大きく明るく、奥ほど小さく暗く
         var dmin = Double.infinity, dmax = 0.0
         if crisp { for h in hits { let d = simd_length(h.P - eye); dmin = min(dmin, d); dmax = max(dmax, d) } }
-        for h in hits {
+        let csK = (0..<K).map { cos(Double($0) / Double(K) * 2 * .pi) }, snK = (0..<K).map { sin(Double($0) / Double(K) * 2 * .pi) }
+        // 細長いビーズ：粒の形の楕円（eT 長い向き・eN 短い向き・ea／eb 倍）。輪の向きを画面に写して、その向きに 1.6 倍・横は 0.8 倍。
+        //   輪を正面から見て 向きが画面に写らない所は 丸いまま（なめらかに）。dirs なしは 今までの丸い粒
+        let ellOf: (Int) -> (SIMD3<Double>, SIMD3<Double>, Double, Double) = { hi in
+            guard let ds = dirs, hi < ds.count else { return (Rv, Uv, 1, 1) }
+            let d = ds[hi], tx = simd_dot(d, Rv), ty = simd_dot(d, Uv), tl = (tx * tx + ty * ty).squareRoot()
+            guard tl > 0.15 else { return (Rv, Uv, 1, 1) }
+            let g = Self.smooth(0.15, 0.5, tl)
+            return ((Rv * tx + Uv * ty) / tl, (Uv * tx - Rv * ty) / tl, 1 + 0.6 * g, 1 - 0.2 * g)
+        }
+        for (hi, h) in hits.enumerated() {
+            let (eT, eN, ea, eb) = ellOf(hi)
+            func rim2(_ j: Int) -> SIMD3<Double> { eT * (csK[j] * ea) + eN * (snK[j] * eb) }   // 丸い粒では rim[j] と同じ
             let P = h.P, v = m * h.p
             var k = Float(0.45 + 0.55 * max(0, simd_dot(v / rr, L4))) * fade * h.k
             if let ctr = center, simd_dot(P - ctr, eye - P) < 0 { k *= Float(0.5 + 0.5 * sliceInNow) }  // 球の奥の半分（中から見る時は 全部が空なので暗くしない）
@@ -162,17 +178,34 @@ extension HyperLabRenderer {
                 // 光るビーズ（リボンのふちと同じ光）：まん中は色に白をまぜた明るい光、きわは色そのまま。陰で暗くはしない
                 // ばっさりの面の上（center なし）は 少しすけて 殻の網目になじむ
                 let al = fade * (center == nil ? 0.62 : 1) * h.a
+                if star {
+                    // 宇宙のビーズ：光る丸い玉。左上が明るく きわは色の玉（丸みが見える）・小さな つやの点・まわりの小さな光のにじみ（足し合わせ）。
+                    // 十字の光はなし（トゲに見えるので）。粒ごとに少しずつずれて、にじみと つやが またたく
+                    let hs: Double = abs(sin(P.x * 127.1 + P.y * 311.7 + P.z * 74.7) * 43758.5453).truncatingRemainder(dividingBy: 1)
+                    let tw = Float(0.72 + 0.28 * sin(tNow * (1.6 + 1.2 * hs) + hs * 6.283))
+                    let rb = rad * 0.95
+                    let hiS = P + (Uv - Rv) * (rb * 0.3)
+                    let sTop = SIMD4<Float>(simd_min(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * lum * 1.45, SIMD3(repeating: 1)), al)
+                    let sRim = SIMD4<Float>(simd_min(col * lum * 1.0, SIMD3(repeating: 1)), al)
+                    for j in 0..<K { tri += [v3(hiS, sTop), v3(P + rim2(j) * rb, sRim), v3(P + rim2((j + 1) % K) * rb, sRim)] }
+                    let gz = SIMD4<Float>(0, 0, 0, 1), gw = SIMD4<Float>(col * (0.68 * lum * al * tw), 1)
+                    for j in 0..<K { add += [v3(P, gw), v3(P + rim2(j) * (rad * 2.5), gz), v3(P + rim2((j + 1) % K) * (rad * 2.5), gz)] }
+                    let spS = SIMD4<Float>(SIMD3(repeating: 0.9 * al * (0.6 + 0.4 * tw) * min(1, k * 1.4)), 1)
+                    let spQ = P + (Uv - Rv) * (rb * 0.42)
+                    for j in 0..<K { add += [v3(spQ, spS), v3(spQ + rim2(j) * (rb * 0.28), gz), v3(spQ + rim2((j + 1) % K) * (rb * 0.28), gz)] }
+                    continue
+                }
                 let hiP = P + (Uv - Rv) * (rad * 0.2)
                 let cTop = SIMD4<Float>(simd_min(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: 0.45)) * lum * 1.15, SIMD3(repeating: 1)), al)
                 let cRim = SIMD4<Float>(simd_min(col * lum * 0.95, SIMD3(repeating: 1)), al)
-                for j in 0..<K { tri += [v3(hiP, cTop), v3(P + rim[j] * rad, cRim), v3(P + rim[(j + 1) % K] * rad, cRim)] }
+                for j in 0..<K { tri += [v3(hiP, cTop), v3(P + rim2(j) * rad, cRim), v3(P + rim2((j + 1) % K) * rad, cRim)] }
                 // まわりの光のにじみ（足し合わせ。リボンの光る線と同じ仲間に）
                 let gw = SIMD4<Float>(col * (0.32 * lum * al), 1), gz = SIMD4<Float>(0, 0, 0, 1)
-                for j in 0..<K { add += [v3(P, gw), v3(P + rim[j] * (rad * 2.3), gz), v3(P + rim[(j + 1) % K] * (rad * 2.3), gz)] }
+                for j in 0..<K { add += [v3(P, gw), v3(P + rim2(j) * (rad * 2.3), gz), v3(P + rim2((j + 1) % K) * (rad * 2.3), gz)] }
                 // 光沢：左上に小さくはっきりした照り返し（またたきはなし。止まった玉のつや）
                 let sp = SIMD4<Float>(SIMD3(repeating: 0.8 * al * (0.5 + 0.5 * near) * min(1, k * 1.4)), 1), z0 = SIMD4<Float>(0, 0, 0, 1)
                 let spP = P + (Uv - Rv) * (rad * 0.4)
-                for j in 0..<K { add += [v3(spP, sp), v3(spP + rim[j] * (rad * 0.26), z0), v3(spP + rim[(j + 1) % K] * (rad * 0.26), z0)] }
+                for j in 0..<K { add += [v3(spP, sp), v3(spP + rim2(j) * (rad * 0.26), z0), v3(spP + rim2((j + 1) % K) * (rad * 0.26), z0)] }
                 continue
             }
             for j in 0..<K {                                              // まわりのぼんやりした光と、白っぽい芯

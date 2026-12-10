@@ -942,13 +942,15 @@ extension HyperLabRenderer {
         if inK > 0 { sl.g.x *= Float(1 - inK) }                           // 中から見る：見えるのは全部 球の内がわ（裏）なので、裏も表と同じ明るさに
         sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
         if st.sliceGapNow == 3 || st.sliceGapNow == 5 || st.sliceGapNow == 7 { sl.b.z = Float(st.sliceThick * R) }
-        if st.sliceGapNow == 7 { let wk = Float(st.warpK), t0 = Self.ribbonThin; sl.b.z *= t0 + (1 - t0) * wk; sl.f.z = 0.35 + 0.65 * wk }   // リボン：断面の形のままの間は ばっさりと同じ細さ・うすさ。⇧ クリックで丸くなるほど広がる   // 宇宙・宇宙ステンド（0）・リボン（2 ％）：切り口の厚さ（4D の長さ）
+        sl.g.y = st.ribCloth ? 1 : st.spaceNow || st.sliceGapNow == 7 ? 0 : st.sliceGapNow == 3 ? 2 : st.sliceGapNow == 6 || st.sliceGapNow == 7 ? 1 : 0   // 通常の姿（宇宙モードでない）：リボンは 布の帯、ネオンは 色ガラスの管（1）、線は 光らない色の線（2）
+        sl.g.z = st.spaceNow && (st.sliceGapNow == 0 || st.sliceGapNow == 1) ? 1 : 0   // 宇宙の姿：黒は夜空の色（ふちに青い光）、ガラスは奥の星がよく透ける
+        if st.sliceGapNow == 7 { let wk = Float(st.warpK), t0 = st.ribCloth ? 0.75 * Self.ribNormalW : Self.ribbonThin; sl.b.z *= t0 + (1 - t0) * wk; sl.f.z = 0.35 + 0.65 * wk }   // 球（wk 1）は前の太さ。断面の形のまま（wk 0）は ばっさりと同じ細さ   // リボン：断面の形のままの間は ばっさりと同じ細さ・うすさ。⇧ クリックで丸くなるほど広がる   // 宇宙・宇宙ステンド（0）・リボン（2 ％）：切り口の厚さ（4D の長さ）
         var u = u0; let k = Float(rho * Self.SCALE + (st.sliceGapNow == 6 ? Self.neonHalfWidth(st.spaceNow) : 0))   // ネオン：映り込みの膜は 輪（管）の外側をなでる大きさに（輪郭のきわは シェーダーで透明に）
         u.model = mdl(k); u.g.z = 1; u.g.w = 1; u.cut = .zero
         let neonRib = st.sliceGapNow == 6   // ネオン：輪は宙に浮く管（あとで）、球の面は膜と映り込みだけ
         let gap = neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 4 ? 4 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : max(0, min(2, st.sliceGapNow)), see = gap > 0   // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）・ステンドグラス・宇宙のまま・宇宙ステンド・ネオン。すける時は奥の面のしまも見える
         let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)
-        if neonRib { sl.b.z = 1 }                        // ネオン：映り込み・シャボン玉のふちの光の強さ（リングはなし）
+        if neonRib { sl.b.z = st.spaceNow ? Float(Self.neonFilmSpace) : 1 }   // ネオン：映り込み・シャボン玉のふちの光の強さ（リングはなし）。宇宙はうすく（管がくっきり）
         if neonRib {                                                     // ネオンの輪：ばっさりの時と同じけばけばしい光る輪が、切り口だけの球の中に浮かぶ（アナロジー球のように。粒より先に）
             let ax = max(0, min(3, st.cut4Axis)), fl = st.sliceFlip, sq = st.sliceQ, wq3 = st.sliceWarp
             let place: (SIMD4<Double>) -> SIMD3<Double> = { p in
@@ -1246,18 +1248,25 @@ extension HyperLabRenderer {
         sl.g.x = Float(Self.smooth(0, 0.08, Self.isIdent3(fw) ? lensTh + (1 - lensTh) * smFB : lensTh))
         sl.b = SIMD4(Float(Self.MIN_THETA), Float((Double.pi / 2 - Self.MIN_THETA) / Double(n - 1)), 0.28, Float(st.hemi))
         if beads || st.sliceGapNow == 3 || st.sliceGapNow == 5 || st.sliceGapNow == 6 || st.sliceGapNow == 7 { sl.b.z = 0 }
+        var ribClear: Float = 0                                          // 宇宙の布のリボン：ばっさりの面の上で すける割合
         if !beads && st.sliceGapNow == 7 {                                   // リボン：ばっさりの面は ribbonThin 倍の厚さ（0.84 ％）・帯の塗りもうすく。引きはがして球になる間に 切り口だけと同じ（2 ％・ふつうの塗り）へ広がる（つなぎ目でぱっと変わらない）
             let sm0 = Float(inner == nil ? nMorph?.sm ?? 0 : faceMorphNow?.sm ?? 0)
             let sm = sm0 * Float(st.faceMode == 1 && st.faceKeep ? 0 : st.faceMode == 3 ? st.warpK : 1)   // ⇧ で引きはがす間は細いまま（形のまま）。ゆがんだ切り口だけから戻る時は その時の幅から
-            sl.b.z = Float(st.sliceThick * R) * (Self.ribbonThin + (1 - Self.ribbonThin) * sm); sl.f.z = 0.35 + 0.65 * sm
+            let thin0: Float = st.ribCloth ? 0.75 : Float(Self.ribbonThin)      // 通常（丸みのある帯）：ばっさりの面でも 幅を広めに（盛り上がりが見えるように）
+            let thinN = thin0 * (st.ribCloth ? Self.ribNormalW : 1)     // 通常：ばっさりの面の上は細い帯。引きはがして球になるほど 切り口だけの球の前の太さへ（つなぎ目なし）
+            sl.b.z = Float(st.sliceThick * R) * (thinN + (1 - thinN) * sm); sl.f.z = 0.35 + 0.65 * sm
+            if st.ribCloth && st.spaceNow { ribClear = Self.ribClearSpace * (1 - sm) }   // 引きはがして球になるほど 切り口だけの球と同じ濃さへ（つなぎ目なし）
         }   // （面を斜めに見るので帯が太く見え、殻の網目にかぶさる。ふち・芯・はしごの段はそのまま）／ 粒だけ・宇宙のまま・宇宙ステンド・ネオン（ばっさりの面）：厚さなし
+        sl.g.y = st.ribCloth ? 1 + ribClear : st.spaceNow || st.sliceGapNow == 7 ? 0 : st.sliceGapNow == 3 ? 2 : st.sliceGapNow == 6 || st.sliceGapNow == 7 ? 1 : 0   // 通常の姿（宇宙モードでない）：リボンは 布の帯、ネオンは 色ガラスの管（1）、線は 光らない色の線（2）
+        sl.g.z = st.spaceNow && (st.sliceGapNow == 0 || st.sliceGapNow == 1) ? 1 : 0   // 宇宙の姿：黒は夜空の色（ふちに青い光）、ガラスは奥の星がよく透ける
+        sl.g.w = Self.ribFlatTest ? 1 : Float(0.25 * (1 - Self.ribHump))   // ばっさりの通常リボンの丸みの強さ（くらべる絵だけ：球の見た目のまま）
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 1; u.g.w = 1; u.cut = .zero
         if shift != .zero { u.mvp = u0.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(shift, 1))) }
         if dry { return }                                                // 面をつかむ仕組みの計算だけ（剛体が上からおおう時。絵は描かない）
         let neonRib = st.sliceGapNow == 6 && inner == nil   // ネオン：輪は宙に浮く管（下で）。中の殻の切り口は 面の上の光る管
         let gap = beads || neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : st.sliceGapNow == 4 ? 4 : max(0, min(2, st.sliceGapNow)), see = gap > 0
         let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(beads || neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)   // 宇宙のまま：輪も粒も面の上に描く（引きはがしても輪がいっしょに動く）
-        if neonRib { sl.b.z = Float(nMorph?.sm ?? 0) }                    // ネオン：輪の光の映り込み（霞）は 引きはがして球になるほど（切り口のままは膜なし：殻は厚さのない膜なので面はできない）
+        if neonRib { sl.b.z = Float(nMorph?.sm ?? 0) * (st.spaceNow ? Float(Self.neonFilmSpace) : 1) }                    // ネオン：輪の光の映り込み（霞）は 引きはがして球になるほど（切り口のままは膜なし：殻は厚さのない膜なので面はできない）
         if st.sliceGapNow == 8 || st.sliceGapNow == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（引きはがす時も 面といっしょに）
             let mor: (sm: Double, tq: simd_quatd, ff: Double)? = inner == nil ? nMorph.map { ($0.sm, $0.tq, $0.ff) } : (shift == .zero ? faceMorphNow.map { ($0.sm, $0.tq, $0.ff) } : nil)
             let off = inner == nil ? nOff : (shift == .zero ? faceMorphNow?.off ?? .zero : .zero)
@@ -1302,7 +1311,16 @@ extension HyperLabRenderer {
     static let noFaceSign = ProcessInfo.processInfo.environment["S3_NO_FACE_SIGN"] != nil   // 確かめ用：面の法線をそろえる前の描き方（前と後をくらべる）
     /// リボンの帯の太さ：ばっさりの面（と、⇧ で断面の形のまま引きはがした球）は 切り口だけの球の この割合（2 ％ × 0.42 ＝ 0.84 ％。前は 0.3）
     static let ribbonThin: Float = 0.42
-    static func neonHalfWidth(_ space: Bool) -> Double { space ? 0.014 : 0.008 }
+    /// 通常（宇宙モードでない）のばっさりの面の上のリボンの幅（ふだんの 0.75 に かける）。切り口だけの球になると 前の太さへ
+    static let ribNormalW: Float = 0.6
+    /// 宇宙モードの布のリボン：ばっさりの面の上で すける割合（g.y ＝ 1 ＋ この値で シェーダーへ）
+    static let ribClearSpace: Float = 0.3
+    /// くらべる絵だけ（S3_RIB_FLAT）：ばっさりの通常リボンを、丸い帯にせず 球のリボンの見た目のまま描く
+    static let ribFlatTest: Bool = ProcessInfo.processInfo.environment["S3_RIB_FLAT"] != nil
+    /// ばっさりの通常リボンの丸み（立体感）の強さ：1 まん中が盛り上がった管 … 0 平らな帯。断面図らしく ほぼ平ら（0.2）（くらべる絵だけ S3_RIB_HUMP で変えられる）
+    static let ribHump: Double = min(1, max(0, Double(ProcessInfo.processInfo.environment["S3_RIB_HUMP"] ?? "") ?? 0.2))
+    static let neonFilmSpace: Double = 0.45                              // 宇宙のネオン：球の映り込みの膜の強さ（1 が前の濃さ）
+    static func neonHalfWidth(_ space: Bool) -> Double { space ? 0.014 : 0.011 }   // 通常（色ガラスの管）は少し太く（照り返しと胴が見えるように）
     static func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
     /// ネオン：殻（緯度）∩ 刃の超平面 ＝ 円を、宙に浮く光る管（画面を向いたリボン）で。place：物体の 4D の点 → 画面の 3D（ばっさり・引きはがす途中・切り口だけの球）
     /// ネオンの線：切り口（刃の超平面 ∩ 超球面 ＝ 2 次元の球面）と 座標の面 が交わる線を、物体の 4D の点（半径 R）で。
@@ -1437,7 +1455,9 @@ extension HyperLabRenderer {
     }
     /// ネオン：切り口の座標の面の線を、宙に浮く光る管（画面を向いたリボン）で。place：物体の 4D の点 → 画面の 3D（ばっさり・引きはがす途中・切り口だけの球）
     func drawNeonRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, tube: Double, center: SIMD3<Double>, shade: Double, inset: Double = 0, place: (SIMD4<Double>) -> SIMD3<Double>) {
-        let eye = camBasis().0, hw = Self.neonHalfWidth(st.spaceNow)
+        let (eye, cRv, cUv, _) = camBasis(), hw = Self.neonHalfWidth(st.spaceNow)
+        let glassT = !st.spaceNow                                       // 通常の姿（宇宙モードでない）：光らない色ガラスの管（外へのにじみなし。光の来る側のふちに白い照り返し）
+        let Lsc: SIMD3<Double> = simd_normalize(cUv - cRv)              // 照り返しの光の向き（画面の左上から）
         var rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = []
         for cv in neonCurves(m) {
             var pts = cv.p.map(place)
@@ -1475,15 +1495,35 @@ extension HyperLabRenderer {
                 let back = Float(1 - shade * 0.55 * sb)
                 let lit = Float(1.0 - 0.3 * z * tube) * back, ww = hw, tf = Float(tube)   // 遠近は光の加減だけ（太さはどこも同じ）
                 let flat = SIMD4<Float>(c13 * back, 1)
-                rows.append(nodes.map { (of, ot, kind) -> HLVert in
+                let sL: Double = simd_dot(-sd, Lsc)                    // ＋：管の外側のふちが光の側
+                let hO = Float(Self.smooth(-0.2, 0.6, sL)), hI = Float(Self.smooth(-0.2, 0.6, -sL))
+                rows.append(nodes.map { (of, ot0, kind) -> HLVert in
                     let c4: SIMD4<Float>, f4: SIMD4<Float>
+                    var ot = ot0
+                    if glassT {                                         // 色ガラスの管：外のにじみは ふちのすぐ外で消す。胴は殻の色、ふちは濃く、光の側のふちに白い照り返し
+                        let body = simd_min(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: 0.12)) * 1.2, SIMD3(repeating: 1)) * lit, wht = simd_min(simd_mix(col, SIMD3(repeating: 1), SIMD3(repeating: 0.9)), SIMD3(repeating: 1)) * lit
+                        switch kind {
+                        case 0: c4 = SIMD4(col * 0.3 * lit, 0); f4 = SIMD4(flat.x, flat.y, flat.z, 0); ot = -1.2
+                        case 1: c4 = SIMD4(col * 0.7 * lit, 0.95); f4 = flat
+                        case 2: c4 = SIMD4(simd_mix(body, wht, SIMD3(repeating: hO)), 0.9 + 0.1 * hO); f4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * back, 1)
+                        case 3: c4 = SIMD4(simd_mix(body, wht, SIMD3(repeating: hI)), 0.9 + 0.1 * hI); f4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * back, 1)
+                        case 4: c4 = SIMD4(col * 0.62 * lit, 1); f4 = flat
+                        case 5: c4 = SIMD4(col * 0.3 * lit, 0); f4 = SIMD4(flat.x, flat.y, flat.z, 0)
+                        default: c4 = SIMD4(col * 0.3 * lit, 0); f4 = SIMD4(flat.x, flat.y, flat.z, 0); ot = 1.2
+                        }
+                        let oo = of + (ot - of) * tube
+                        return HLVert(p: SIMD4(SIMD3<Float>(p + sd * (ww * oo)), 1), n: .zero, c: simd_mix(f4, c4, SIMD4(repeating: tf)))
+                    }
+                    var of = of                                         // 宇宙：切り口のままの帯も ふちを なめらかに（外と内へ うすく消える）
+                    if kind == 0 { of = of < 0 ? -1.8 : 1.8; ot = ot0 < 0 ? -4.2 : 4.2 }   // 外へのにじみを広く（輪でない線は両はしが この種類）
+                    if kind == 6 { of = 1.8; ot = 6.5 }                 // 内へのにじみも広く
                     switch kind {
                     case 0: c4 = SIMD4(c13 * lit, 0); f4 = SIMD4(flat.x, flat.y, flat.z, 0)                             // 外の光のにじみ（すき通る）
-                    case 1: c4 = SIMD4(simd_min(col * 1.25, SIMD3(repeating: 1)) * lit, 0.95); f4 = flat              // 管の外側のふち
-                    case 2: c4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.82)) * lit, 1); f4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * back, 1)   // 芯：白く強く光る（切り口のままも）
+                    case 1: c4 = SIMD4(simd_min(col * 1.35, SIMD3(repeating: 1)) * lit, 0.85); f4 = flat              // 管の外側のふち（くっきりの線にしない）
+                    case 2: c4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.9)) * lit, 1); f4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * back, 1)   // 芯：白く強く光る（切り口のままも）
                     case 3: c4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.35)) * lit, 1); f4 = SIMD4(simd_mix(c13, SIMD3(repeating: 1), SIMD3(repeating: 0.6)) * back, 1)   // 管の胴（芯の光が広がる）
-                    case 4: c4 = SIMD4(col * 0.5 * lit, 1); f4 = flat                                                 // 内側のふち：その色の陰
-                    case 5: c4 = SIMD4(col * 0.9 * lit, 0.36); f4 = SIMD4(flat.x, flat.y, flat.z, 0)                  // 内へのにじみの始まり
+                    case 4: c4 = SIMD4(simd_min(col * 1.0, SIMD3(repeating: 1)) * lit, 0.9); f4 = flat                // 内側のふち：暗い陰をやめて その色のまま
+                    case 5: c4 = SIMD4(col * 1.0 * lit, 0.55); f4 = flat                                             // 内へのにじみの始まり（強め）。切り口のままは帯の内のふち
                     default: c4 = SIMD4(col * 0.6 * lit, 0); f4 = SIMD4(flat.x, flat.y, flat.z, 0)                    // にじみの終わり
                     }
                     let oo = of + (ot - of) * tube

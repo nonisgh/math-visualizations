@@ -569,6 +569,8 @@ extension HyperLabView {
                         Button("1 : φ") { st.rot2Ratio(-(1 + 5.0.squareRoot()) / 2) }.help("黄金比：いつまでたっても元の姿に戻らない")
                         Button("1 : 0") { st.rot2Ratio(0) }.help("\(st.rot2NameB) を止める：ふつうの回転。\(st.rot2NameB) の円は動かない")
                         Button("0 : 1") { st.rot2ZWOnly = true }.help("\(st.rot2NameA) を止める：\(st.rot2NameB) だけを回し続ける。ほかは左の球のドラッグ（前後・左右）と面内のスライダーで動かす")
+                        Button { st.rot2SwapSpeeds() } label: { Image(systemName: "arrow.left.arrow.right") }
+                            .help("2 つの面の速さを入れかえる（1 : 2 → 2 : 1）。もう一度 押すと元へ")
                     }
                     Picker("", selection: $st.rot2Swing) { Text("回す").tag(false); Text("ゆらす").tag(true) }
                         .pickerStyle(.segmented).hlw(110).labelsHidden()
@@ -623,13 +625,20 @@ extension HyperLabView {
             .help("w のからむ回転。左の 3D の球の傾きと同じ角度で回し続ける")
         Toggle("3D 回転（3D でぐるぐる）", isOn: $st.spin3D).hlToggle()
             .help("今の 4D の姿のまま、3D のカメラをろくろのように回す")
-        // 2 重回転：面の組み合わせ 3 通り（4 本の軸を 2 つの面に分ける分け方の全部）を並べる。入れられるのは 1 つ
-        ForEach(0..<3, id: \.self) { k in
-            Toggle("2 重回転（\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k])）", isOn: Binding(get: { st.rot2PairGet(k) }, set: { st.rot2PairSet(k, $0); st.bump() })).hlToggle()
-                .help("\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k]) の 2 つの面を同時に回す。4 本の軸を 2 つの面に分ける分け方は 3 通りで、これは その 1 つ。" + (k == 0 ? "面内と W-Z の角度が進む" : "超球そのものが回る（左下の札の角度は変わらない。初期位置で元へ）"))
+        // 2 重回転：1 行に（スイッチ＋面の組み合わせ 3 通りの選び窓。4 本の軸を 2 つの面に分ける分け方の全部）。選び窓は 切ってある間も選べる
+        HStack(spacing: 6) {
+            Toggle("", isOn: Binding(get: { st.rot2Both }, set: { st.rot2Both = $0; st.bump() })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+            Text("2 重回転").font(.caption)
+            Picker("", selection: Binding(get: { st.rot2Pair }, set: { st.rot2Pair = $0; st.bump() })) {
+                ForEach(0..<3, id: \.self) { k in Text("\(HyperLabState.rot2A[k]) と \(HyperLabState.rot2B[k])").tag(k) }
+            }.pickerStyle(.menu).labelsHidden().font(.caption).fixedSize()
+            Button { st.rot2SwapSpeeds() } label: { Image(systemName: "arrow.left.arrow.right").font(.caption) }
+                .buttonStyle(.borderless)
+                .help("2 つの面の速さを入れかえる（1 : 2 → 2 : 1）。もう一度 押すと元へ")
         }
+        .help("2 つの面を同時に回す。右の選び窓で 面の組み合わせ（X-Y と W-Z・X-Z と W-Y・Y-Z と W-X）を選ぶ。4 本の軸を 2 つの面に分ける分け方は この 3 通りで全部。X-Y と W-Z は 面内と W-Z の角度が進む。ほかの 2 つは 超球そのものが回る（左下の札の角度は変わらない。初期位置で元へ）")
         Toggle("\(st.rot2NameB) 回転だけ", isOn: $st.rot2ZWOnly).hlToggle()
-            .help("\(st.rot2NameB) を回し続けて、ほかは自分で動かす（面の組み合わせは、上の 3 つで選んだもの）")
+            .help("\(st.rot2NameB) を回し続けて、ほかは自分で動かす（面の組み合わせは、上の 2 重回転の選び窓で選んだもの）")
         Toggle("止まっている間ゆらゆら", isOn: $st.idleSway).hlToggle()
             .help("歩いていない間（2.5 秒たったら）、3D のカメラを右も左もゆっくり少しゆらす。4D の角度は変えない。歩き出すと、なめらかに元の向きへ戻る")
         Picker("自分を追う", selection: Binding(get: { st.followKind }, set: { st.followKind = $0 })) {

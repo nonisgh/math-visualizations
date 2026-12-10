@@ -40,7 +40,11 @@ final class HyperLabState: ObservableObject {
     /// なめらか（境目なし）の右の殻の数：3 倍に増やして 1 枚ずつ薄く（殻の段々が見えないように）。重くなりすぎないよう 36 枚まで（もとが多ければ そのまま）
     var layersNow: Int { coordModel == 6 ? max(layers, min(36, layers * 3)) : max(2, layers) }           // 6 なめらか（境目なし）：形は緯度の殻のまま、色を 4 軸の色まぜの式でぬって、網目の線を出さない
     /// 今の切り口の見た目：なめらか（境目なし）は帯がないので、ぬった球（0）か、宇宙では光るガスの膜（1）だけ
-    var sliceGapNow: Int { coordModel == 6 ? (spaceNow ? 1 : 0) : sliceGap }
+    var sliceGapNow: Int { coordModel == 6 ? (spaceNow ? 1 : 0) : Self.gapFor(sliceGap, spaceNow) }
+    /// 断面の形の、通常と宇宙の作り分け：ステンド（4）と宇宙ステンド（5）は 同じ形の 2 つの姿。宇宙モードで自動に入れかわる
+    static func gapFor(_ g: Int, _ space: Bool) -> Int { g == 4 || g == 5 ? (space ? 5 : 4) : g == 10 ? 9 : g == 11 ? 7 : g }
+    /// 細長いビーズ（10）：形と光り方はビーズ（9）と同じで、粒を 輪の向きに少し細長く（点線のように）
+    var beadLongNow: Bool { sliceGap == 10 && coordModel != 6 }   // 帯だけ（2）と線（3）は どちらのモードでも別々に選べる（線は ふだん：光らない細い色の線）
     @Published var c120Ring = true                                   // 正 120 胞体を 10 部屋の輪ごとの色で塗る（切ると高さ w の虹色）
     @Published var roomTint = 1.0                                     // 正 120 胞体のダイブ中の部屋の色の濃さ（自分のまわりの壁）                               // 緯度だけの時は、今までの殻の作り方
     @Published var mode = 0                                          // 0 ハイブリッド・1 ワイヤー・2 半透明
@@ -305,6 +309,8 @@ final class HyperLabState: ObservableObject {
     @Published var cut4Keep = 0                                       // 4D で切った時の見せ方：0 切り口だけ・1 ばっさり（4D の超平面で玉全体をまっぷたつにして、半分を残す）
     @Published var sliceGap = 0                                       // 切り口の殻のすき間：0 黒いつやつや・1 ガラス（すける光の玉）・2 なし（帯だけ。脳が球をおぎなう）・3 宇宙（面を描かず切れ目の輪と粒）・4 ステンド・5 宇宙ステンド・6 ネオン（太い光る管の輪）・7 リボン（宇宙を 2 ％ の厚さの板で切る：うすい帯の輪）・8 ホップ（ホップの輪が刃を貫く虹の点）・9 ビーズ（殻の切り口の輪を くっきりした丸の列で）
     var sliceThick: Double { sliceGapNow == 7 ? 0.02 : 0 }   // 切り口の厚さ（R に対する割合）：宇宙は 0（本物の超平面。殻は輪・線は点）、リボンは 2 ％ のうすい板（殻は帯・線は はしごの段）
+    /// リボンを 布の帯で描くか：リボン（7）は どちらのモードでも布の帯。スペースリボン（11）は どちらのモードでも 光るリボン（宇宙モードの姿のまま）
+    var ribCloth: Bool { sliceGapNow == 7 && sliceGap != 11 }
     @Published var sliceSpin = true                                   // くるくる：切り口の球がゆっくり回り続ける
     @Published var sliceInside = false                                // 中から見る（断面プラネタリウム）：切り口だけの球の真ん中にカメラを置いて、内がわを見回す
     var sliceInK = 0.0                                                // 外 0 → 中 1（1.4 秒で すーっと入る・出る）
@@ -891,6 +897,10 @@ final class HyperLabState: ObservableObject {
     }
     /// 4D 変身のドラッグで積み重ねた回転（回したあとの座標で、4 つの角度のあとにかける）。右の超球にもかかる。モードを変える・初期位置で元へ
     var extraR = matrix_identity_double4x4
+    /// 2 重回転の 2 つめ・3 つめの組で、左の 3D の球（x・y・w）にも見える分（W-Y か W-X の面の回転）を積んだもの。
+    ///   左の球は extraR を読まないので（4D 変身の分は左にかけない作り）、2 重回転の分だけ ここで左へ渡す。z のまざる面（X-Z・Y-Z）は左の球の回転にはならないので入れない。
+    ///   投影（新）・4 軸（斜め）・軸入れかえの左は 4D のまま（extraR ごと）回すので、そちらでは使わない。初期位置・左の見方を変えると元へ
+    var rot2L = matrix_identity_double3x3
     /// 4D 変身の見る角度：右の超球のカメラの向きへ d5CamK だけ回した向き
     var d5Yaw = 0.0, d5Pitch = 0.0                                   // 4D 変身：⇧ を押した瞬間の右の超球の見る角度（そのあとは固定。右を動かしても左は動かない）
     func d5CamQ() -> simd_quatd {
@@ -1238,7 +1248,7 @@ final class HyperLabState: ObservableObject {
         else if !sendLater { sendLater = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in self?.sendLater = false; self?.lastSend = CACurrentMediaTime(); self?.objectWillChange.send() } }
     }
     private var lastSend = 0.0, sendLater = false
-    func reset() { wHide = !analogyOn; wHideFrom = wHide ? 1 : 0; wHideT0 = -9; swapAxis = -1; swapTw = []; extraR = matrix_identity_double4x4; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
+    func reset() { wHide = !analogyOn; wHideFrom = wHide ? 1 : 0; wHideT0 = -9; swapAxis = -1; swapTw = []; extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3; pitch = 0; roll = 0; yaw = 0; zw = 0; viewYaw = 0; viewPitch = 0; p3Yaw = 0; p3Pitch = 0; p3FromYaw = 0; p3FromPitch = 0; p3T0 = -9; p3BaseSet = false; lViewYaw = 0; lViewPitch = 0; alignT0 = -9; viewDist = 7.5; leftDist = 5.5; followHoldP = Self.walkSource?().pos; bump() }
     /// 初期位置を押した時の自分の場所（そこから動くまで「自分を追う」を休む）
     var followHoldP: V4?
     static func norm(_ a: Double) -> Double { var x = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi); if x < 0 { x += 2 * .pi }; return x - .pi }

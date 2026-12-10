@@ -57,7 +57,7 @@ extension HyperLabState {
     /// 書き出しの裏で動かす超球へ、今の傾きと自動の動きを写す（Exporter）
     func copyMotion(from s: HyperLabState) {
         zw = s.zw; pitch = s.pitch; roll = s.roll; yaw = s.yaw; cutPos = s.cutPos
-        auto = s.auto; spin3D = s.spin3D; rot2XY = s.rot2XY; rot2ZW = s.rot2ZW; rot2Swing = s.rot2Swing; rot2Amp = s.rot2Amp; rot2Pair = s.rot2Pair; extraR = s.extraR; rot2On = s.rot2On
+        auto = s.auto; spin3D = s.spin3D; rot2XY = s.rot2XY; rot2ZW = s.rot2ZW; rot2Swing = s.rot2Swing; rot2Amp = s.rot2Amp; rot2Pair = s.rot2Pair; extraR = s.extraR; rot2L = s.rot2L; rot2On = s.rot2On
         contVX = s.contVX; contVY = s.contVY; contVZ = s.contVZ; contVXY = s.contVXY; contVXZ = s.contVXZ; contVYZ = s.contVYZ; contOn = s.contOn
         shotEvery = s.shotEvery; shotEase = s.shotEase; shotCam = s.shotCam; shotCurve = s.shotCurve; shotCurveEvery = s.shotCurveEvery; shotOn = s.shotOn
         viewYaw = s.viewYaw; viewPitch = s.viewPitch; followOn = s.followOn; followXYZ = s.followXYZ; followSlack = s.followSlack; followSpeed = s.followSpeed; followHeading = s.followHeading; followDrift = s.followDrift; followCalm = s.followCalm; followCalmMax = s.followCalmMax
@@ -225,6 +225,20 @@ extension HyperLabState {
     }
     /// 物体の座標での回転 g（4 つの角度の内側にかかる回転）を、積み重ねた回転 extraR に足す。
     ///   全体は extraR・A（A は 4 つの角度）なので、extraR・A・g ＝（extraR・A・g・A⁻¹）・A。長く回しても ゆがまないように、列を直交に直す
+    /// 左の 3D の球（x・y・w）での W-Y の面の回転（4D の planeRot(1, 3, a) と同じ向き。左の前後の角度の回転と同じ形）
+    static func lRotWY(_ a: Double) -> simd_double3x3 { let c = cos(a), s = sin(a); return simd_double3x3(rows: [SIMD3(1, 0, 0), SIMD3(0, c, -s), SIMD3(0, s, c)]) }
+    /// 左の 3D の球での W-X の面の回転（4D の planeRot(0, 3, a) と同じ向き）
+    static func lRotWX(_ a: Double) -> simd_double3x3 { let c = cos(a), s = sin(a); return simd_double3x3(rows: [SIMD3(c, 0, -s), SIMD3(0, 1, 0), SIMD3(s, 0, c)]) }
+    /// 左の球へ渡す 2 重回転の分を積む（物体の座標で：今の角度の内側にかける）。積むたびに直交にそろえる
+    func leftSpin(_ g: simd_double3x3) {
+        let m: simd_double3x3 = rot2L * g
+        var c: [SIMD3<Double>] = [m[0], m[1], m[2]]
+        for i in 0..<3 {
+            for j in 0..<i { c[i] -= c[j] * simd_dot(c[i], c[j]) }
+            c[i] = simd_normalize(c[i])
+        }
+        rot2L = simd_double3x3(columns: (c[0], c[1], c[2]))
+    }
     func objSpin(_ g: simd_double4x4) {
         let a: simd_double4x4 = angleM()
         let m: simd_double4x4 = extraR * a * g * a.transpose
@@ -256,6 +270,8 @@ extension HyperLabState {
     }
     /// 速さの比を選ぶ：X-Y の速さはそのままで、Z-W を X-Y の k 倍に
     func rot2Ratio(_ k: Double) { if abs(rot2XY) < 0.5 { rot2XY = 30 }; rot2ZW = rot2XY * k }
+    /// 2 重回転の 2 つの面の速さを入れかえる（1 : 2 → 2 : 1）。スライダーの見せ方（2 つめは −rot2ZW）のまま入れかえるので、表示の数がそのまま入れかわる
+    func rot2SwapSpeeds() { let a: Double = rot2XY, b: Double = 0 - rot2ZW; rot2XY = b; rot2ZW = 0 - a; bump() }
     /// 毎コマ（受け持ちの画面が呼ぶ）：視点切りかえ・3D 回転・2 重回転・4D 回転（ウェブ版の「複合」：前後と左右を 1 : 0.67 の速さで）の順に角度を進める
     func tick(_ dt: Double) {
         swapStep()                                                     // 右の札で入れかえた x・y の角度を動かす
@@ -272,6 +288,7 @@ extension HyperLabState {
             }
             let pa: (Int, Int) = Self.rot2PlaneA[rot2PairNow], pb: (Int, Int) = Self.rot2PlaneB[rot2PairNow]
             if da != 0 || db != 0 { objSpin(Self.planeRot(pa.0, pa.1, da) * Self.planeRot(pb.0, pb.1, db)) }
+            if db != 0 { leftSpin(rot2PairNow == 1 ? Self.lRotWY(db) : Self.lRotWX(db)) }   // 左の 3D の球：W-Y・W-X の分だけ（z のまざる面は左の球の回転にならない）
             version &+= 1
         } else if rot2On {
             let vx = rot2XY * .pi / 180, vz = rot2ZW * .pi / 180

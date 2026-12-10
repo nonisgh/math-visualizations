@@ -1134,6 +1134,20 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
             float3 nc = min(sc * 1.3, float3(1.0));
             col = (nc * (tube + glo) + mix(sc, float3(1.0), 0.45) * bead * 1.2 + float3(core * 0.6)) * bn;
             a = max(max(tube, glo), bead) * bn;
+            if (s.g.y < 0.5) {                                         // 宇宙のネオン：ふちを なめらかに、芯を白く、にじみを広く強く
+                float fadeT = mix(0.35, 1.0, smoothstep(0.003, 0.012, ft)), xS = dr / max(hw, 1e-3);
+                float tubeS = (1.0 - smoothstep(hw - 1.6, hw + 1.2, dr)) * fadeT;
+                float coreS = exp(-xS * xS * 2.5) * tubeS;
+                float gloS = exp(-max(dr - 0.6 * hw, 0.0) / max(hw * 1.8, 1.5)) * 0.45 * fadeT * (1.0 - tubeS);
+                col = (nc * (tubeS + gloS) + mix(nc, float3(1.0), 0.6) * coreS * 0.5 + mix(sc, float3(1.0), 0.45) * bead * 1.2 + float3(core * 0.6)) * bn;
+                a = max(max(tubeS, gloS), bead) * bn;
+            }
+            if (s.g.y > 0.5) {                                         // 通常の姿：光らない色ガラスの管（にじみなし。管のまん中は明るく、ふちは濃い色）
+                float x = clamp(dr / max(hw, 1e-3), 0.0, 1.0);
+                float3 gl = mix(sc * 0.75, mix(sc, float3(1.0), 0.6), (1.0 - x * x) * 0.85);
+                col = (gl * tube + mix(sc, float3(1.0), 0.35) * bead * 0.8) * bn;
+                a = max(tube * 0.92, bead * 0.8) * bn;
+            }
             col += fld.rgb; a = max(a, fld.a);                         // 色の場（平行に近い時）
             if (fam == 0 && fgl > 0.0) { float ln = (1.0 - smoothstep(0.5, 1.4, dl)) * fgl; col += mix(sc, float3(1.0), 0.45) * ln * bn; a = max(a, ln * 0.8 * bn); }   // 網目の線も
             if (a < 0.004) discard_fragment();
@@ -1187,12 +1201,44 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
             float fz = s.f.z > 0.0 ? s.f.z : 1.0;                       // 帯の塗りの濃さ（ばっさりの面は うすく）
             col = (sc * memb * (0.16 + 0.22 * cv) * fz + mix(sc, float3(1.0), 0.25) * rim * 1.1 + lit * rung * 1.1 + lit * bead * 1.2 + float3(core * 0.6) + sc * ring * 0.9) * bk;
             a = max(max(memb * (0.14 + 0.16 * cv) * fz, max(rim * 0.9, rung * 0.85)), max(bead, ring * 0.7)) * bk;
+            if (s.g.y > 0.5 && s.g.y < 1.5) {                          // 通常の姿（宇宙モードでない）：光の当たった つやのある布の帯（自分では光らない）。まん中は殻の色、ふちは少し暗い折り返し
+                float3 cloth = lightHL(in.n, in.wp, float4(sc * (0.62 + 0.38 * cv) * bk, 1.0), 0.0, u).rgb;
+                // ばっさりの面の上（fz ＜ 1）：等高線のような ふちの線はやめて、まん中が盛り上がった丸みのある帯に（ビーズの玉のような立体感）。
+                //   幅の向きに 丸い陰（まん中が明るく、ふちへ なめらかに暗く）と、まん中に細い つやの筋。引きはがして球になるほど ふつうの布の帯へ
+                float cut = s.g.w > 0.5 ? 1.0 : clamp((fz - 0.35) / 0.65, 0.0, 1.0);   // 0 ばっさりの面 … 1 切り口だけの球（g.w：くらべる絵用に 球の見た目のまま）
+                // 帯の盛り上がり（まん中 1 … ふち 0）：ふちで急に落ちないよう なだらかな山に（かくつかない）。ふちは 2 画素ぶん ぼかして消す
+                float vs = clamp(dS / max(hk + aS, 1e-6), 0.0, 1.0);
+                float hump = 1.0 - vs * vs;
+                float soft = 1.0 - smoothstep(hk - 2.0 * aS, hk + aS, dS);
+                // 丸みの強さ hk2（g.w ＝ 0.25 ×（1 − 強さ））：弱めるほど 断面図のような 平らな帯に近づく（ふちは なめらかなまま）
+                float hk2 = s.g.w > 0.5 ? 1.0 : 1.0 - 4.0 * s.g.w;
+                float humpC = mix(1.0, hump, hk2);
+                float3 rnd = lightHL(in.n, in.wp, float4(sc * (0.4 + 0.6 * humpC) * bk, 1.0), 0.0, u).rgb;
+                float3 shine = mix(sc, float3(1.0), 0.75) * pow(hump, 6.0) * 0.55 * hk2 * bk;   // まん中の つやの筋
+                float3 roundC = rnd + shine;
+                float roundA = soft * mix(0.8, 0.25 + 0.7 * hump, hk2);
+                float fill = memb * (0.62 + 0.3 * cv);
+                float rimA = rim * 0.85 * cut;                             // 球の時だけ ふちの線
+                float3 flatC = mix(cloth, sc * 0.42 * bk, rimA / 0.85);
+                col = mix(roundC, flatC, cut);
+                col = mix(col, mix(sc, float3(1.0), 0.3) * bk, max(rung * 0.45, ring * 0.55) * cut);
+                a = max(mix(roundA, max(fill, rimA), cut), max(rung * 0.45, ring * 0.55) * cut) * bk;
+                a *= 1.0 - clamp(s.g.y - 1.0, 0.0, 0.45);              // 宇宙の布のリボン：ばっさりの面の上で少しすける（g.y ＝ 1 ＋ すける割合）
+            }
         }
         if (fam == 0 && fgl > 0.0) {                                   // 色の場の網目：殻の網目の線も うっすら（平行に近いと 切り口の球は 殻そのものの形）。宇宙・リボン・ネオンのどれも
             float ln = (1.0 - smoothstep(0.5, 1.4, dl)) * fgl;
             col += mix(sc, float3(1.0), 0.45) * ln * bk; a = max(a, ln * 0.8 * bk);
         }
         if (s.k.w < 0.5) { col *= 1.18; a = min(1.0, a * 1.1); }      // 宇宙・リボン：光を少し強く（輪・粒・帯・はしごの段をまとめて）
+        if (s.g.y > 1.5) {                                             // 通常の線（宇宙モードでない）：光らない 少し太めの色の線（光が当たって陰がつく）と、網目の線が刃を貫く所に つやのある点
+            float ringN = (1.0 - smoothstep(0.9, 2.0, dr)) * mix(0.35, 1.0, smoothstep(0.003, 0.012, ft));
+            float dotN = 1.0 - smoothstep(2.0, 3.4, rr), dotCore = 1.0 - smoothstep(0.3, 1.2, length(float2(dr, dl) - float2(0.6, 0.6)));
+            float3 lc = lightHL(in.n, in.wp, float4(sc * 0.85 * bk, 1.0), 0.0, u).rgb;
+            float3 dc = mix(sc * 0.9, float3(1.0), 0.15 + 0.55 * dotCore) * bk;   // 点：殻の色の玉に 左上の照り返し
+            col = mix(lc, dc, dotN);
+            a = max(ringN * 0.92, dotN * 0.95) * bk;
+        }
         float fk = s.k.w > 0.5 ? 1.0 - clamp(s.b.z, 0.0, 1.0) : 1.0;   // ネオンの球は 輪の光の映り込みの膜がもうある（そのぶん 色の場は出さない）
         col += fld.rgb * fk; a = max(a, fld.a * fk);
         if (a < 0.004) discard_fragment();
@@ -1246,14 +1292,16 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
         float nv = abs(dot(nn, vv)), rim = pow(1.0 - nv, 3.0);
         float bk = fbK(front, 0.55, s);                                    // 奥の面は少し暗く（奥行きがわかる）
         float3 glow = sc * (1.15 * band + 0.9 * edge + tint) * bk + float3(0.35, 0.55, 1.0) * rim * 0.45;   // tint：120 胞体の部屋の色
-        float a = clamp((0.55 * band + 0.5 * edge + tint) * bk + 0.05 + rim * 0.35, 0.0, 0.92);
+        float a = clamp((0.55 * band + 0.5 * edge + tint) * bk + (s.g.z > 0.5 ? 0.015 : 0.05) + rim * 0.35, 0.0, 0.92);   // 宇宙の姿：すき間はもっと透けて 奥の星が見える
         float3 spec = front ? lightHL(in.n, in.wp, float4(float3(0.02), 1.0), 0.0, u).rgb : float3(0.0);   // 手前の面の照り返しだけ（ガラスの玉のように）
         float sp = max(spec.r, max(spec.g, spec.b));
         return float4(glow + spec, clamp(a + sp * 0.5, 0.0, 0.95));
     }
-    float3 dark = float3(0.05, 0.055, 0.07);
+    float3 dark = s.g.z > 0.5 ? float3(0.012, 0.018, 0.055) : float3(0.05, 0.055, 0.07);   // 宇宙の姿：夜空の色
     float3 col = mix(dark + sc * tint, sc, band) + sc * edge * 0.45;   // tint：120 胞体の部屋の色
-    return lightHL(in.n, in.wp, float4(col, 1.0), 0.0, u);
+    float4 Lb = lightHL(in.n, in.wp, float4(col, 1.0), 0.0, u);
+    if (s.g.z > 0.5) { float rimS = pow(1.0 - abs(dot(normalize(in.n), normalize(u.eye.xyz - in.wp))), 3.0); Lb.rgb += float3(0.25, 0.42, 0.95) * rimS * 0.35; }   // 夜空の球のふちに うすい青い光
+    return Lb;
 }
 fragment float4 slf(O in [[stage_in]], constant U& u [[buffer(1)]], constant SL& s [[buffer(2)]], const device float4* lc [[buffer(3)]], const device float4* cz [[buffer(4)]]) {
     float R = s.a.x, c = s.a.y; int ax = clamp(int(s.a.z + 0.5), 0, 3);
