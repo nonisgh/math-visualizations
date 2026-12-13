@@ -675,6 +675,10 @@ struct PanelContent: View {
                 row("網目の色の鮮やかさ", \.lineViv, 0, 1.5)
                 Toggle("網目なし" + km.hint(.bare), isOn: model.b(\.shellBare))
                 if !r.set.shellBare {
+                    Toggle("網目の極を y（北・南）に", isOn: model.b(\.gridPoleY))
+                        .help("入：球層の網目の経線が y（北極・南極）に集まる。4D 球アナロジー（ダイブ）の殻と同じ張り方。切：ウェブ版と同じ z（天・地）に集まる")
+                }
+                if !r.set.shellBare {
                     row("網目の傾き", \.gridTilt, 0, 180, "%.0f°", step: 1)
                     row("網目の傾きの向き", \.gridAz, -180, 180, "%.0f°", step: 1)
                     WalkLine {

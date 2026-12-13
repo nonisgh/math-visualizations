@@ -472,7 +472,7 @@ final class MapRenderer: NSObject, MTKViewDelegate {
         let fams = shellFams, axis = world.set.shAxis, key = "\(n)|\(world.shellMinTheta)|\(axis)|\(fams)|\(kst)|\(world.gridKey)"
         if fine && shellCacheFine.0 == key { return shellCacheFine.1 }
         if !fine && shellCache.0 == key { return shellCache.1 }
-        let m0 = world.shellMinTheta, GM = world.gridM()
+        let m0 = world.shellMinTheta, GM = world.gridMView()
         var out: [(V4, V4, SIMD3<Float>, Double, Int)] = []
         for ax in fams {
             for i in 0..<(2 * n - 1) {

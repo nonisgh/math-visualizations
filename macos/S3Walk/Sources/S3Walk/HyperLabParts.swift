@@ -390,6 +390,8 @@ final class HLLive: ObservableObject { @Published var angles = ""; @Published va
     @Published var contMask = 0
     @Published var contV: [Double] = [20, 13, 8, 10, 11, 17]
     var angOpen = false
+    /// 設定の「4D の向き」のつまみが出ている数（出ている間は 毎コマ ang を合わせる）
+    var angPanel = 0
     @Published var mixShow = false
     @Published var mix = SIMD4<Double>(0, 0, 0, 1)
     /// 割合（合計 100 にそろえる：切り捨ててから、端数の大きい順に 1 ずつ足す）
@@ -556,6 +558,32 @@ struct PassCaption {
 }
 /// 左下の向きの札（4D の回転の角度）。項目を押すと、その上に線のつまみの帯が出る：線をドラッグ・数字を左右にドラッグ・数字をクリックして手入力・矢印キー。
 ///   面の字と数字は軸の色（W-X は全部 x の赤、W-Y は y の緑、W-Z は z の青。面内 X-Y だけ 字は X 赤・Y 緑で、数字は白）
+/// 設定の「4D の向き」の 1 本（k：0 W-X・1 W-Y・2 W-Z）。自動回転の間も 毎コマ今の角度を映す（左下の札と同じ live.ang から読む）
+///   つまみを動かした直後の少しの間は、手で置いた値を見せる（つまみが指の下から逃げないように）
+struct HLLiveAngleSlider: View {
+    let st: HyperLabState
+    @ObservedObject var live: HLLive
+    let k: Int
+    let name: String
+    @State private var held: (v: Double, t: TimeInterval)? = nil
+    private func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private func get() -> Double {
+        if let h = held, now() - h.t < 0.3 { return h.v }
+        let v: Double = live.ang.count == 6 ? live.ang[k] : (k == 0 ? st.wxDeg : k == 1 ? st.wyDeg : st.wzDeg)
+        return HLAnglesLabel.wrap(v)
+    }
+    private func set(_ v: Double) {
+        switch k { case 0: st.wxDeg = v; case 1: st.wyDeg = v; default: st.wzDeg = v }
+        st.bump()
+        held = (v, now())
+        if live.ang.count == 6 { live.ang[k] = v }
+    }
+    var body: some View {
+        HLSlider(name: name, value: Binding(get: { get() }, set: { set($0) }), lo: -180, hi: 180, fmt: "%+.0f°", tint: HLSlider.axisColor(k))
+            .onAppear { live.angPanel += 1 }
+            .onDisappear { live.angPanel = max(0, live.angPanel - 1) }
+    }
+}
 struct HLAnglesLabel: View {
     let st: HyperLabState
     @ObservedObject var live: HLLive
@@ -686,3 +714,727 @@ struct HLRow<C: View>: View {
         }
     }
 }
+
+// MARK: - S² のダイブ
+/// S² のダイブのカメラ（コマをまたいで覚える）：なめらかにした今いる所 q・進む向き h、手で回した分
+final class HLS2Cam {
+    var q = SIMD3<Double>(0, 1, 0), h = SIMD3<Double>(1, 0, 0), last = 0.0, ready = false
+    var dragYaw = 0.0, dragPitch = 0.0, dragT = 0.0, dragging = false
+    var mir = 1.0, mirOn = false                                       // ダイブ画面と左右をそろえる鏡（1 そのまま・−1 反転。めくる途中は間）
+    /// 星（向きだけ。決まった並び）
+    let stars: [(SIMD3<Double>, Double)] = {
+        var out: [(SIMD3<Double>, Double)] = []
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) }
+        for _ in 0..<260 {
+            let z = rnd() * 2 - 1, a = rnd() * 2 * .pi, r = (1 - z * z).squareRoot()
+            out.append((SIMD3(r * cos(a), z, r * sin(a)), 0.25 + 0.75 * rnd() * rnd()))
+        }
+        return out
+    }()
+}
+/// S² のダイブ：S³ の自分を、z を捨てた球面 S² の上へ写して、すぐ上から追いかける（アナロジー球のリングの上をすべる）。
+///   写し方：緯度は w のまま（アナ極からの角度。いる球殻がそのまま緯度の円）、経度は x・y の向き（atan2(y, x)）。
+///   z の極のそばでは x・y がどちらも 0 に近いので、経度が速く回る（z を捨てたことのゆがみ）
+struct HLS2Dive: View {
+    @ObservedObject var st: HyperLabState
+    @State private var cam = HLS2Cam()
+    @State private var lastDrag = CGSize.zero
+    /// S³ の点 → S² の点（上が w。x が右、y が奥）
+    static func s2(_ p: SIMD4<Double>) -> SIMD3<Double> {
+        let l = max(1e-9, simd_length(p)), w = max(-1, min(1, p.w / l)), rho = (1 - w * w).squareRoot()
+        let lam = atan2(p.y, p.x)
+        return SIMD3(rho * cos(lam), w, -rho * sin(lam))
+    }
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            TimelineView(.animation) { tl in
+                Canvas { gc, size in Self.paint(&gc, size, tl.date.timeIntervalSinceReferenceDate, st: st, cam: cam, walk: HyperLabState.walkSource?()) }
+            }
+            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                let d = CGSize(width: g.translation.width - lastDrag.width, height: g.translation.height - lastDrag.height); lastDrag = g.translation
+                cam.dragging = true
+                cam.dragYaw = max(-2.5, min(2.5, cam.dragYaw - Double(d.width) * 0.008))
+                cam.dragPitch = max(-0.6, min(1.2, cam.dragPitch - Double(d.height) * 0.006))
+            }.onEnded { _ in lastDrag = .zero; cam.dragging = false; cam.dragT = CACurrentMediaTime() })
+            HStack(spacing: 6) {
+                Toggle("住人の地図", isOn: $st.s2Flat).toggleStyle(.button).controlSize(.mini).font(.system(size: 10.5))
+                    .help("2 次元の住人の地図：自分を真ん中・見る向きを上にして、まわりを本当の距離と向きのまま平らに広げる（ふちは対せき点）。下の帯は住人の目に映るもの（まわり 360° の 1 本の線）")
+                if !st.s2Flat {
+                    Text("寄り").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Slider(value: $st.s2Near, in: 0...2).frame(width: 130).controlSize(.mini)
+                        .help("0：外から球ぜんぶ。1：球面すれすれを追いかける。1〜2：地面へ下りて、最後は 2 次元の住人の目（見えるのは地平線の 1 本の線だけ）")
+                    if st.s2Near > 1.02 { Text(st.s2Near > 1.55 ? "住人の目" : "地面へ").font(.system(size: 10.5)).foregroundStyle(.secondary) }
+                }
+                Toggle("カメラと連動", isOn: $st.s2Link).toggleStyle(.button).controlSize(.mini).font(.system(size: 10.5))
+                    .help("S² のカメラの左右の向きを、ダイブ画面のカメラの見る向きに合わせる（見る向きを S² へ写す。z の向きを見ている時は、進む向き）")
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6)).padding(8)
+            .help("0：外から球ぜんぶを見る。1：球面すれすれを追いかける（2 次元の球面の上をすべる）。ドラッグで回り込む（離すと戻る）")
+        }
+        .background(Color(red: 3 / 255, green: 6 / 255, blue: 14 / 255))
+        .clipped()
+    }
+    /// 緯度の円：アナロジー球のリングと同じ数・緯度・色（北はアナ極から赤→水色、南は紫→青）
+    static func ringList(_ st: HyperLabState) -> [(y: Double, rho: Double, col: SIMD3<Float>)] {
+        let n = max(2, st.layers), minT = HyperLabRenderer.MIN_THETA
+        var rings: [(y: Double, rho: Double, col: SIMD3<Float>)] = []
+        for south in [false, true] {
+            for i in 0..<n {
+                if south && i == n - 1 { continue }
+                let th = minT + Double(i) / Double(n - 1) * (Double.pi / 2 - minT)
+                rings.append(((south ? -1 : 1) * cos(th), sin(th), HyperLabRenderer.layerColor(i, n, south)))
+            }
+        }
+        return rings
+    }
+    /// 住人の地図：2 次元の住人が持つ地図。自分を真ん中・見る向きを上にして、まわりを本当の距離と向きのまま平らに広げる（正距方位図法）。
+    ///   ふち（180° 先）は、ぜんぶ自分の対せき点（そのそばのものは、ふちにそって大きく広がる＝ダイブの回り込みと同じ）。
+    ///   下の帯は、住人の目に映るもの：まわり 360° へ光をまっすぐ（大円にそって）飛ばして、最初に当たった緯度の円の色。
+    ///   円をかすめて見る所は、線の中を長く通るので明るい。遠いほど暗い
+    /// 住人の目：今いる所 q から向き dir（q に接する長さ 1）へ光を大円にそって飛ばして、最初に当たった緯度の円までの角度・色・明るさ。
+    ///   円をかすめて見る所は、線の中を長く通るので明るい。遠いほど暗い
+    static func rayHit(q: SIMD3<Double>, dir: SIMD3<Double>, rings: [(y: Double, rho: Double, col: SIMD3<Float>)]) -> (Double, SIMD3<Float>, Double)? {
+        let amp = (q.y * q.y + dir.y * dir.y).squareRoot()
+        guard amp > 1e-9 else { return nil }
+        let del = atan2(dir.y, q.y)
+        var best = 1e9, bc = SIMD3<Float>(0, 0, 0)
+        for rg in rings {
+            let cc = rg.y / amp; guard abs(cc) <= 1 else { continue }
+            let ac = acos(cc)
+            for s0 in [del + ac, del - ac] {
+                var sv = s0.truncatingRemainder(dividingBy: 2 * .pi); if sv < 0 { sv += 2 * .pi }
+                if sv < 1e-3 { sv += 2 * .pi }
+                if sv < best { best = sv; bc = rg.col }
+            }
+        }
+        guard best < 1e8 else { return nil }
+        let p: SIMD3<Double> = q * cos(best) + dir * sin(best)
+        let tv: SIMD3<Double> = dir * cos(best) - q * sin(best)
+        var east = simd_cross(SIMD3<Double>(0, 1, 0), p); let el = simd_length(east)
+        var sinI = 1.0
+        if el > 1e-6 { east /= el; let ci = abs(simd_dot(tv, east)); sinI = max(0, 1 - ci * ci).squareRoot() }
+        let graze = min(3, 1 / max(sinI, 0.33))
+        let fog = exp(-best * 0.45)
+        return (best, bc, min(1, (0.3 + 0.25 * graze) * (0.3 + 0.7 * fog)))
+    }
+    /// 住人の目（ガラスの円）：円を半透明として、光の通り道（1 周まで）に重なる円の色を手前から重ねる。奥の円も透けて見える。
+    ///   円 1 本の濃さは、かすめるほど濃く、遠いほど暗い。返すのは重ねた色（黒の上に足す）
+    static func rayGlass(q: SIMD3<Double>, dir: SIMD3<Double>, rings: [(y: Double, rho: Double, col: SIMD3<Float>)]) -> SIMD3<Double> {
+        let amp = (q.y * q.y + dir.y * dir.y).squareRoot()
+        guard amp > 1e-9 else { return SIMD3<Double>(0, 0, 0) }
+        let del = atan2(dir.y, q.y)
+        var hits: [(Double, SIMD3<Float>)] = []
+        for rg in rings {
+            let cc = rg.y / amp; guard abs(cc) <= 1 else { continue }
+            let ac = acos(cc)
+            for s0 in [del + ac, del - ac] {
+                var sv = s0.truncatingRemainder(dividingBy: 2 * .pi); if sv < 0 { sv += 2 * .pi }
+                if sv < 1e-3 { sv += 2 * .pi }
+                hits.append((sv, rg.col))
+            }
+        }
+        hits.sort { $0.0 < $1.0 }
+        var col = SIMD3<Double>(0, 0, 0), tr = 1.0
+        for (sv, c) in hits {
+            let p: SIMD3<Double> = q * cos(sv) + dir * sin(sv)
+            let tv: SIMD3<Double> = dir * cos(sv) - q * sin(sv)
+            var east = simd_cross(SIMD3<Double>(0, 1, 0), p); let el = simd_length(east)
+            var sinI = 1.0
+            if el > 1e-6 { east /= el; let ci = abs(simd_dot(tv, east)); sinI = max(0, 1 - ci * ci).squareRoot() }
+            let graze = min(3, 1 / max(sinI, 0.33))
+            let op = min(0.85, 0.42 * graze)
+            let c3 = SIMD3<Double>(Double(c.x), Double(c.y), Double(c.z))
+            col += c3 * (tr * op * (0.35 + 0.65 * exp(-sv * 0.4)) * 1.5)
+            tr *= 1 - op
+            if tr < 0.03 { break }
+        }
+        return col
+    }
+    static func paintFlat(_ gc: inout GraphicsContext, W: Double, H: Double, st: HyperLabState, q: SIMD3<Double>, hd: SIMD3<Double>, wk: HyperLabState.Walk, mir: Double = 1) {
+        let rgt = simd_normalize(simd_cross(hd, q)) * mir                  // mir −1：ダイブ画面と左右をそろえる鏡
+        let en = st.poleEN
+        let stripH = 18.0, stripY = H - 74.0
+        let cx = W / 2, cy = (stripY - 24) / 2 + 6
+        let R = max(20, min(W / 2 - 18, cy - 16))
+        let sc = R / Double.pi
+        func mapPt(_ p: SIMD3<Double>) -> CGPoint? {
+            let c = max(-1, min(1, simd_dot(p, q))), d = acos(c)
+            var t: SIMD3<Double> = p - q * c; let l = simd_length(t)
+            if l < 1e-9 { return d < 1 ? CGPoint(x: cx, y: cy) : nil }   // 対せき点そのものは向きが決まらない
+            t /= l
+            return CGPoint(x: cx + d * simd_dot(t, rgt) * sc, y: cy - d * simd_dot(t, hd) * sc)
+        }
+        func dirAngle(_ p: SIMD3<Double>) -> (Double, Double)? {
+            let c = max(-1, min(1, simd_dot(p, q))), d = acos(c)
+            let t: SIMD3<Double> = p - q * c
+            guard simd_length(t) > 1e-6 else { return nil }
+            return (atan2(simd_dot(t, rgt), simd_dot(t, hd)), d)
+        }
+        // 円盤（地面）・90° の円・ふち
+        let disc = Path(ellipseIn: CGRect(x: cx - R, y: cy - R, width: R * 2, height: R * 2))
+        gc.fill(disc, with: .radialGradient(Gradient(colors: [Color(red: 0.07, green: 0.11, blue: 0.22), Color(red: 0.03, green: 0.05, blue: 0.11)]), center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: CGFloat(R)))
+        gc.stroke(Path(ellipseIn: CGRect(x: cx - R / 2, y: cy - R / 2, width: R, height: R)), with: .color(Color.white.opacity(0.10)), style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+        gc.stroke(disc, with: .color(Color(red: 1, green: 0.75, blue: 0.45).opacity(0.55)), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+        gc.draw(Text(en ? "rim = antipode (180°)" : "ふち＝対せき点（180° 先）").font(.system(size: 10)).foregroundColor(Color(red: 1, green: 0.78, blue: 0.5).opacity(0.8)), at: CGPoint(x: cx, y: cy - R - 8))
+        gc.draw(Text("90°").font(.system(size: 9)).foregroundColor(Color.white.opacity(0.3)), at: CGPoint(x: cx + R / 2 * 0.71 + 10, y: cy - R / 2 * 0.71))
+        // 緯度の円（ふちをまたぐ所＝対せき点のそばは切る）
+        let rings = Self.ringList(st)
+        let jump = R * 0.35
+        for rg in rings {
+            let col = Color(red: Double(rg.col.x), green: Double(rg.col.y), blue: Double(rg.col.z))
+            var path = Path(); var prev: CGPoint? = nil
+            for j in 0...480 {
+                let a = Double(j) / 480 * 2 * .pi
+                guard let pt = mapPt(SIMD3(rg.rho * cos(a), rg.y, -rg.rho * sin(a))) else { prev = nil; continue }
+                if let pv = prev, hypot(pt.x - pv.x, pt.y - pv.y) < jump { path.addLine(to: pt) } else { path.move(to: pt) }
+                prev = pt
+            }
+            gc.stroke(path, with: .color(col.opacity(0.22)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            gc.stroke(path, with: .color(col.opacity(0.95)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
+        // 歩いた跡
+        var tr = wk.trail
+        if tr.count > 1600 { tr = Array(tr.suffix(1600)) }
+        tr.append(wk.pos)
+        let tq = tr.map { Self.s2($0) }
+        var tp = Path(); var tprev: CGPoint? = nil
+        for i in 0..<tq.count {
+            guard let pt = mapPt(tq[i]) else { tprev = nil; continue }
+            if i > 0, let pv = tprev, simd_distance(tq[i - 1], tq[i]) < 0.25, hypot(pt.x - pv.x, pt.y - pv.y) < jump { tp.addLine(to: pt) } else { tp.move(to: pt) }
+            tprev = pt
+        }
+        gc.stroke(tp, with: .color(Color(red: 0.4, green: 0.85, blue: 1).opacity(0.25)), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+        gc.stroke(tp, with: .color(Color(red: 0.85, green: 0.97, blue: 1).opacity(0.9)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+        // 極
+        let poleList: [(Int, SIMD3<Double>)] = [(0, SIMD3(0, 1, 0)), (1, SIMD3(0, -1, 0)), (2, SIMD3(1, 0, 0)), (3, SIMD3(-1, 0, 0)), (4, SIMD3(0, 0, -1)), (5, SIMD3(0, 0, 1))]
+        func poleCol(_ kk: Int) -> Color { let cc = MapRenderer.poleDotCol(kk); return Color(red: Double(cc.x), green: Double(cc.y), blue: Double(cc.z)) }
+        func poleNm(_ kk: Int) -> String { let nm0 = MapRenderer.poleName(FIXED[kk]); return en ? MapRenderer.poleNameToEN(nm0) : nm0 }
+        for (kk, p3) in poleList {
+            guard let pt = mapPt(p3) else { continue }
+            let col = poleCol(kk)
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - 9, y: pt.y - 9, width: 18, height: 18)), with: .color(col.opacity(0.18)))
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - 4.5, y: pt.y - 4.5, width: 9, height: 9)), with: .color(col.opacity(0.95)))
+            gc.draw(Text(poleNm(kk)).font(.system(size: 11, weight: .semibold)).foregroundColor(col.opacity(0.9)), at: CGPoint(x: pt.x, y: pt.y - 14))
+        }
+        // 自分（真ん中）と見る向き（上）
+        var ar = Path(); ar.move(to: CGPoint(x: cx, y: cy - 8)); ar.addLine(to: CGPoint(x: cx, y: cy - 26))
+        gc.stroke(ar, with: .color(Color.white.opacity(0.85)), lineWidth: 1.5)
+        var ah = Path(); ah.move(to: CGPoint(x: cx - 5, y: cy - 21)); ah.addLine(to: CGPoint(x: cx, y: cy - 29)); ah.addLine(to: CGPoint(x: cx + 5, y: cy - 21))
+        gc.stroke(ah, with: .color(Color.white.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        gc.fill(Path(ellipseIn: CGRect(x: cx - 15, y: cy - 15, width: 30, height: 30)), with: .radialGradient(Gradient(colors: [Color.white.opacity(0.5), Color(red: 0.4, green: 0.85, blue: 1).opacity(0)]), center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: 15))
+        gc.fill(Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9)), with: .color(.white))
+        // 目に映るもの：まわり 360° の 1 本の線（まん中が前、両はしが後ろ）
+        let x0 = 24.0, sw = W - 48
+        gc.fill(Path(CGRect(x: x0, y: stripY, width: sw, height: stripH)), with: .color(Color(red: 0.02, green: 0.03, blue: 0.06)))
+        let N = max(90, min(900, Int(sw)))
+        for i in 0..<N {
+            let phi = -Double.pi + (Double(i) + 0.5) / Double(N) * 2 * .pi
+            let dir: SIMD3<Double> = hd * cos(phi) + rgt * sin(phi)
+            guard let hit = Self.rayHit(q: q, dir: dir, rings: rings) else { continue }
+            let bc = hit.1, a = hit.2
+            let xx = x0 + Double(i) / Double(N) * sw
+            gc.fill(Path(CGRect(x: xx, y: stripY, width: sw / Double(N) + 0.6, height: stripH)), with: .color(Color(red: Double(bc.x), green: Double(bc.y), blue: Double(bc.z)).opacity(a)))
+        }
+        gc.stroke(Path(CGRect(x: x0, y: stripY, width: sw, height: stripH)), with: .color(Color.white.opacity(0.25)), lineWidth: 0.8)
+        // 極の向き（帯の上に小さな三角）と、前・後ろの印
+        // 同じ向きの極は名前を上へ積む（重ならないように）。はしの名前は帯の内側へ寄せる
+        var ticks: [(Double, Int)] = []
+        for (kk, p3) in poleList {
+            guard let pa = dirAngle(p3), pa.1 > 0.03, pa.1 < Double.pi - 0.03 else { continue }
+            ticks.append((x0 + (pa.0 + Double.pi) / (2 * Double.pi) * sw, kk))
+        }
+        ticks.sort { $0.0 < $1.0 }
+        var placed: [Double] = []
+        for (xx, kk) in ticks {
+            let col = poleCol(kk)
+            var tri = Path(); tri.move(to: CGPoint(x: xx - 4, y: stripY - 9)); tri.addLine(to: CGPoint(x: xx + 4, y: stripY - 9)); tri.addLine(to: CGPoint(x: xx, y: stripY - 2)); tri.closeSubpath()
+            gc.fill(tri, with: .color(col.opacity(0.9)))
+            let lx = max(x0 + 16, min(x0 + sw - 16, xx))
+            let lvl = placed.filter { abs($0 - lx) < 30 }.count
+            placed.append(lx)
+            gc.draw(Text(poleNm(kk)).font(.system(size: 9.5, weight: .semibold)).foregroundColor(col.opacity(0.85)), at: CGPoint(x: lx, y: stripY - 17 - Double(lvl) * 11))
+        }
+        let mk = Color.white.opacity(0.55)
+        gc.draw(Text(en ? "front" : "前").font(.system(size: 9.5)).foregroundColor(mk), at: CGPoint(x: x0 + sw / 2, y: stripY + stripH + 8))
+        gc.draw(Text(en ? "back" : "後ろ").font(.system(size: 9.5)).foregroundColor(mk), at: CGPoint(x: x0 + 10, y: stripY + stripH + 8))
+        gc.draw(Text(en ? "back" : "後ろ").font(.system(size: 9.5)).foregroundColor(mk), at: CGPoint(x: x0 + sw - 10, y: stripY + stripH + 8))
+        gc.draw(Text(en ? "what the resident sees: one line (360°)" : "住人の目に映るもの：1 本の線（まわり 360°）").font(.system(size: 10)).foregroundColor(Color.white.opacity(0.6)), at: CGPoint(x: x0 + sw * 0.75, y: stripY + stripH + 8))
+        // z の極のそば
+        let xy = (wk.pos.x * wk.pos.x + wk.pos.y * wk.pos.y).squareRoot(), zz = abs(wk.pos.z)
+        if zz > 0.85 && xy < 0.5 {
+            gc.draw(Text(en ? "near the z pole: longitude spins fast" : "z の極のそば：経度が速く回る（z を捨てたゆがみ）").font(.system(size: 10.5)).foregroundColor(Color(red: 1, green: 0.8, blue: 0.5).opacity(0.85)), at: CGPoint(x: W / 2, y: 14))
+        }
+    }
+    static func paint(_ gc: inout GraphicsContext, _ size: CGSize, _ now: Double, st: HyperLabState, cam: HLS2Cam, walk: HyperLabState.Walk?) {
+        let W = Double(size.width), H = Double(size.height)
+        guard W > 4, H > 4 else { return }
+        guard let wk = walk else {
+            gc.draw(Text("さんぽが動いていません").font(.system(size: 12)).foregroundColor(.secondary), at: CGPoint(x: W / 2, y: H / 2)); return
+        }
+        let c = cam
+        let dt = c.ready ? max(0, min(0.1, now - c.last)) : 1; c.last = now
+        // 今いる所と進む向き（S² の上）
+        let q = Self.s2(wk.pos)
+        var hRaw = SIMD3<Double>(0, 0, 0)
+        func headOf(_ v: SIMD4<Double>) -> SIMD3<Double> { let qa = Self.s2(wk.pos + v * 0.02), d = qa - q; return d - q * simd_dot(d, q) }
+        if simd_length(wk.fwd) > 1e-9 { hRaw = headOf(wk.fwd) }
+        // ダイブ画面のカメラと連動（左右の向きだけ）：カメラの見る向きを S² へ写した向き。z の向き（捨てた軸）を見ている時は向きが決まらないので、進む向きのまま
+        if st.s2Link, let lk = HyperLabState.diveLook4 { let hl = headOf(lk); if simd_length(hl) > 0.004 { hRaw = hl } }
+        if !c.ready { c.q = q; if simd_length(hRaw) > 1e-9 { c.h = simd_normalize(hRaw) }; c.ready = true }
+        c.q = simd_normalize(c.q + (q - c.q) * (1 - exp(-dt * 9)))
+        if simd_length(hRaw) > 1e-9 { c.h += (simd_normalize(hRaw) - c.h) * (1 - exp(-dt * 2.2)) }
+        var hh = c.h - c.q * simd_dot(c.h, c.q)
+        if simd_length(hh) < 1e-6 { hh = simd_cross(c.q, abs(c.q.y) < 0.9 ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(1, 0, 0)) }
+        c.h = simd_normalize(hh)
+        // 手で回した分：離して 1 秒たったら、ゆっくり戻す
+        if !c.dragging && CACurrentMediaTime() - c.dragT > 1 {
+            let k = 1 - exp(-dt * 1.4); c.dragYaw -= c.dragYaw * k; c.dragPitch -= c.dragPitch * k
+        }
+        let up0 = c.q, side0 = simd_cross(c.h, up0)
+        let hd: SIMD3<Double> = c.h * cos(c.dragYaw) + side0 * sin(c.dragYaw)
+        // ダイブ画面と左右をそろえる：ダイブの右を S² へ写した向きが S² の画面の右と逆なら、S² の右を反転（カードのようにめくる。のりしろつき）。
+        //   z を捨てた写し方では、S³ の右が S² の右になるか左になるかが場所で変わるので
+        func updMirror(_ refR: SIMD3<Double>) {
+            var on = c.mirOn
+            if let fr = HyperLabState.diveFrame4 {
+                let rr = headOf(fr.r), l = simd_length(rr)
+                let rt: SIMD3<Double> = refR - up0 * simd_dot(refR, up0), lt = simd_length(rt)
+                if l > 0.004 && lt > 1e-6 { let s = simd_dot(rr / l, rt / lt); if s < -0.25 { on = true } else if s > 0.25 { on = false } }
+            } else { on = false }
+            c.mirOn = on
+            let to: Double = on ? -1 : 1
+            c.mir += (to - c.mir) * (1 - exp(-dt * 9)); if abs(to - c.mir) < 1e-3 { c.mir = to }
+        }
+        if st.s2Flat {
+            let hn = simd_normalize(hd); updMirror(simd_cross(hn, up0))
+            Self.paintFlat(&gc, W: W, H: H, st: st, q: up0, hd: hn, wk: wk, mir: c.mir < 0 ? -1 : 1); return
+        }
+        // カメラ：寄り 0 は外の高い所から球ぜんぶ、1 は球面すれすれの斜め後ろ（進む向きの先を見る）
+        func sstep(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+        let kAll = st.s2Near, k = min(1, kAll), e = k * k * (3 - 2 * k)
+        // 寄りの 1〜2：地面へ下りて（前半）、最後は住人の目（上と下が暗くなって、地平線の 1 本の帯だけ）
+        let k2 = max(0, min(1, kAll - 1)), dsc = sstep(0, 0.6, k2), slit = sstep(0.5, 1, k2)
+        let lift = 1 + c.dragPitch * 0.8 * (1 - dsc)
+        // 外から：自分の真上の少し後ろ（球の真ん中を見る。自分が画面の真ん中あたり）。近く：球面すれすれの後ろ
+        let farEye: SIMD3<Double> = simd_normalize(up0 - hd * (0.25 + 0.3 * c.dragPitch)) * 3.6
+        let nearEye: SIMD3<Double> = up0 * (1.0 + 0.06 * lift) - hd * 0.36
+        let farT = SIMD3<Double>(0, 0, 0), nearT: SIMD3<Double> = up0 * 0.985 + hd * 0.6
+        var eye: SIMD3<Double> = farEye + (nearEye - farEye) * e
+        var tgt: SIMD3<Double> = farT + (nearT - farT) * e
+        if dsc > 0 {                                                    // 住人の目へ：地面すれすれ（高さ 0.0006）に下りて、まっすぐ前（地平線）を見る
+            let lowEye: SIMD3<Double> = up0 * 1.0006
+            let lowT: SIMD3<Double> = lowEye + hd
+            eye += (lowEye - eye) * dsc; tgt += (lowT - tgt) * dsc
+        }
+        let f = simd_normalize(tgt - eye)
+        // 上の向き：外からはアナ極が上（球の向きが落ち着く）、近くは足もとの球面の上（地面が水平）
+        let upW: SIMD3<Double> = SIMD3<Double>(0, 1, 0) * (1 - e) + up0 * e
+        var r = simd_cross(f, upW); if simd_length(r) < 1e-6 { r = simd_cross(f, hd) }
+        r = simd_normalize(r); let u = simd_cross(r, f)
+        updMirror(r); r = r * c.mir                                     // ダイブ画面と左右をそろえる鏡（上はそのまま）
+        let focal = 0.5 * H / tan(32 * Double.pi / 180)
+        func proj(_ p: SIMD3<Double>, clampZ: Bool = false) -> (CGPoint, Double)? {
+            let d = p - eye; var z = simd_dot(d, f)
+            if z < 0.012 { if clampZ { z = 0.012 } else { return nil } }
+            return (CGPoint(x: W / 2 + simd_dot(d, r) / z * focal, y: H / 2 - simd_dot(d, u) / z * focal), z)
+        }
+        func front(_ p: SIMD3<Double>) -> Bool { simd_dot(p, eye - p) > 0 }
+        // 星
+        for (dir, b) in c.stars {
+            let dd = simd_dot(dir, f); guard dd > 0.05 else { continue }
+            let x = W / 2 + simd_dot(dir, r) / dd * focal, y = H / 2 - simd_dot(dir, u) / dd * focal
+            guard x > -2, x < W + 2, y > -2, y < H + 2 else { continue }
+            let s = 0.6 + 1.1 * b
+            gc.fill(Path(ellipseIn: CGRect(x: x - s / 2, y: y - s / 2, width: s, height: s)), with: .color(Color.white.opacity(0.25 + 0.5 * b)))
+        }
+        // 球面（地面）：地平線の円の内側をうっすら塗る
+        let D = simd_length(eye)
+        if D > 1.0005 {
+            let n = eye / D, cen = n / D, rh = (1 - 1 / (D * D)).squareRoot()
+            var a1 = simd_cross(n, SIMD3<Double>(0, 1, 0)); if simd_length(a1) < 1e-6 { a1 = simd_cross(n, SIMD3<Double>(1, 0, 0)) }
+            a1 = simd_normalize(a1); let a2 = simd_cross(n, a1)
+            var path = Path(); var started = false
+            for i in 0...160 {
+                let t = Double(i) / 160 * 2 * .pi
+                let p3: SIMD3<Double> = cen + (a1 * cos(t) + a2 * sin(t)) * rh
+                guard let pr = proj(p3, clampZ: true) else { continue }; let pt = pr.0
+                if started { path.addLine(to: pt) } else { path.move(to: pt); started = true }
+            }
+            path.closeSubpath()
+            let cp = proj(-n * 0.3, clampZ: true)?.0 ?? CGPoint(x: W / 2, y: H)
+            gc.fill(path, with: .radialGradient(Gradient(colors: [Color(red: 0.07, green: 0.11, blue: 0.22), Color(red: 0.03, green: 0.05, blue: 0.11)]), center: cp, startRadius: 0, endRadius: CGFloat(max(W, H))))
+        }
+        // 太さを遠近で：線の世界の太さ ww を、深さ z の所の画面の太さへ（いくつかの太さの束にまとめて描く）
+        func widthBin(_ z: Double, _ ww: Double) -> Int { max(0, min(7, Int((ww * focal / z) / 0.9))) }
+        func binW(_ b: Int) -> Double { 0.9 * (Double(b) + 0.6) }
+        // 緯度の円：アナロジー球のリングと同じ数・緯度・色（北はアナ極から赤→水色、南は紫→青）
+        let rings = Self.ringList(st)
+        let seg = 220
+        for rg in rings {
+            let col = Color(red: Double(rg.col.x), green: Double(rg.col.y), blue: Double(rg.col.z))
+            var fr = [Path](repeating: Path(), count: 8), bk = Path()
+            var prev: (CGPoint, Double, SIMD3<Double>)? = nil
+            for j in 0...seg {
+                let a = Double(j) / Double(seg) * 2 * .pi
+                let p3 = SIMD3<Double>(rg.rho * cos(a), rg.y, -rg.rho * sin(a))
+                guard let pr = proj(p3) else { prev = nil; continue }; let pt = pr.0, z = pr.1
+                if let pv = prev { let pp = pv.0, pz = pv.1, pq = pv.2
+                    let mid = (pq + p3) * 0.5
+                    if front(simd_normalize(mid)) { let b = widthBin((pz + z) / 2, 0.011); fr[b].move(to: pp); fr[b].addLine(to: pt) }
+                    else { bk.move(to: pp); bk.addLine(to: pt) }
+                }
+                prev = (pt, z, p3)
+            }
+            gc.stroke(bk, with: .color(col.opacity(0.13)), lineWidth: 1)
+            for b in 0..<8 where !fr[b].isEmpty {
+                let w = binW(b)
+                gc.stroke(fr[b], with: .color(col.opacity(0.22)), style: StrokeStyle(lineWidth: w * 3.2 + 2, lineCap: .round))   // 光のにじみ
+                gc.stroke(fr[b], with: .color(col.opacity(0.95)), style: StrokeStyle(lineWidth: w, lineCap: .round))
+            }
+        }
+        // 極：アナ（上）・カタ（下）と、赤道の上の x・y の極（z の極は、z を捨てたので場所がない）
+        let en = st.poleEN
+        let poleList: [(Int, SIMD3<Double>)] = [(0, SIMD3(0, 1, 0)), (1, SIMD3(0, -1, 0)), (2, SIMD3(1, 0, 0)), (3, SIMD3(-1, 0, 0)), (4, SIMD3(0, 0, -1)), (5, SIMD3(0, 0, 1))]
+        for (kk, p3) in poleList {
+            guard let pr = proj(p3) else { continue }; let pt = pr.0, z = pr.1
+            let vis = front(p3), cc = MapRenderer.poleDotCol(kk), col = Color(red: Double(cc.x), green: Double(cc.y), blue: Double(cc.z))
+            let rad = max(2.5, min(26, 0.035 * focal / z))
+            let a = vis ? 1.0 : 0.25
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - rad * 2.2, y: pt.y - rad * 2.2, width: rad * 4.4, height: rad * 4.4)), with: .color(col.opacity(0.18 * a)))
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - rad, y: pt.y - rad, width: rad * 2, height: rad * 2)), with: .color(col.opacity(0.95 * a)))
+            let nm0 = MapRenderer.poleName(FIXED[kk]), nm = en ? MapRenderer.poleNameToEN(nm0) : nm0
+            gc.draw(Text(nm).font(.system(size: max(9, min(15, 9 + rad * 0.3)), weight: .semibold)).foregroundColor(col.opacity(0.9 * a)), at: CGPoint(x: pt.x, y: pt.y - rad - 9))
+        }
+        // 歩いた跡（S² の上へ写す。z の極のそばで経度がとんだ所は切る）
+        var tr = wk.trail
+        if tr.count > 1600 { tr = Array(tr.suffix(1600)) }
+        tr.append(wk.pos)
+        let tq = tr.map { Self.s2($0) }
+        var tf = [Path](repeating: Path(), count: 8), tb = Path()
+        var tprev: (CGPoint, Double)? = nil
+        for i in 0..<tq.count {
+            let p3 = tq[i]
+            guard let pr = proj(p3) else { tprev = nil; continue }; let pt = pr.0, z = pr.1
+            if i > 0, let tv = tprev, simd_distance(tq[i - 1], p3) < 0.25 { let pp = tv.0, pz = tv.1
+                if front(simd_normalize((tq[i - 1] + p3) * 0.5)) { let b = widthBin((pz + z) / 2, 0.0035); tf[b].move(to: pp); tf[b].addLine(to: pt) }
+                else { tb.move(to: pp); tb.addLine(to: pt) }
+            }
+            tprev = (pt, z)
+        }
+        let trailCol = Color(red: 0.85, green: 0.97, blue: 1)
+        gc.stroke(tb, with: .color(trailCol.opacity(0.12)), lineWidth: 1)
+        for b in 0..<8 where !tf[b].isEmpty {
+            let w = binW(b)
+            gc.stroke(tf[b], with: .color(Color(red: 0.4, green: 0.85, blue: 1).opacity(0.25)), style: StrokeStyle(lineWidth: w * 3 + 2, lineCap: .round))
+            gc.stroke(tf[b], with: .color(trailCol.opacity(0.9)), style: StrokeStyle(lineWidth: w, lineCap: .round))
+        }
+        // 自分（彗星の頭）
+        if let pr = proj(q) { let pt = pr.0, z = pr.1
+            let rad = max(2.5, min(11, 0.008 * focal / z)), a = front(q) ? 1.0 : 0.3
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - rad * 3, y: pt.y - rad * 3, width: rad * 6, height: rad * 6)), with: .radialGradient(Gradient(colors: [Color.white.opacity(0.55 * a), Color(red: 0.4, green: 0.85, blue: 1).opacity(0)]), center: pt, startRadius: 0, endRadius: CGFloat(rad * 3)))
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - rad, y: pt.y - rad, width: rad * 2, height: rad * 2)), with: .color(Color.white.opacity(a)))
+        }
+        // z の極のそば：経度が速く回る（ゆがみの印）
+        let xy = (wk.pos.x * wk.pos.x + wk.pos.y * wk.pos.y).squareRoot(), zz = abs(wk.pos.z)
+        if zz > 0.85 && xy < 0.5 {
+            gc.draw(Text(en ? "near the z pole: longitude spins fast" : "z の極のそば：経度が速く回る（z を捨てたゆがみ）").font(.system(size: 10.5)).foregroundColor(Color(red: 1, green: 0.8, blue: 0.5).opacity(0.85)), at: CGPoint(x: W / 2, y: H - 14))
+        }
+        if slit > 0.001 { Self.paintSlit(&gc, W: W, H: H, slit: slit, eye: eye, f: f, r: r, q: up0, focal: focal, rings: rings, poleList: poleList, en: en) }
+    }
+    /// 住人の目（寄りの 1〜2 の後半）：上と下を暗くして、地平線の 1 本の帯だけ残す。
+    ///   帯の色は、画面のその列の向きへ光を大円にそって飛ばして、最初に当たった緯度の円（住人に見えるもの）。極の向きは帯の上に小さな三角
+    static func paintSlit(_ gc: inout GraphicsContext, W: Double, H: Double, slit: Double, eye: SIMD3<Double>, f: SIMD3<Double>, r: SIMD3<Double>, q: SIMD3<Double>, focal: Double, rings: [(y: Double, rho: Double, col: SIMD3<Float>)], poleList: [(Int, SIMD3<Double>)], en: Bool) {
+        func sstep(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+        // 地平線の高さ（見る向きの先の、地面に接する所）
+        let D = max(1.00001, simd_length(eye)), n = eye / D, rh = (1 - 1 / (D * D)).squareRoot()
+        var hp: SIMD3<Double> = f - n * simd_dot(f, n); if simd_length(hp) < 1e-6 { hp = simd_cross(r, n) }
+        hp = simd_normalize(hp)
+        let hpt: SIMD3<Double> = n / D + hp * rh, dh = hpt - eye
+        let zz = simd_dot(dh, f), uu = simd_normalize(simd_cross(simd_normalize(r), f))
+        let hy = zz > 1e-6 ? H / 2 - simd_dot(dh, uu) / zz * focal : H / 2
+        let bandH = 26.0, half = bandH / 2 + (max(hy, H - hy) - bandH / 2) * (1 - slit)
+        let dark = Color.black.opacity(min(1, slit * 1.15))
+        gc.fill(Path(CGRect(x: 0, y: 0, width: W, height: max(0, hy - half))), with: .color(dark))
+        gc.fill(Path(CGRect(x: 0, y: hy + half, width: W, height: max(0, H - hy - half))), with: .color(dark))
+        let la = sstep(0.45, 1, slit)
+        guard la > 0 else { return }
+        let fT0: SIMD3<Double> = f - q * simd_dot(f, q), rT0: SIMD3<Double> = r - q * simd_dot(r, q)
+        guard simd_length(fT0) > 1e-6, simd_length(rT0) > 0.05 else { return }   // 鏡をめくる途中は描かない
+        let fT = simd_normalize(fT0), rT = simd_normalize(rT0)
+        let bh = min(bandH, half * 2), by = hy - bh / 2
+        gc.fill(Path(CGRect(x: 0, y: by, width: W, height: bh)), with: .color(Color(red: 0.02, green: 0.03, blue: 0.06).opacity(la)))
+        let N = max(90, min(700, Int(W)))
+        for i in 0..<N {
+            let xs = (Double(i) + 0.5) / Double(N) * W
+            let dir: SIMD3<Double> = simd_normalize(fT * focal + rT * (xs - W / 2))
+            let cc = Self.rayGlass(q: q, dir: dir, rings: rings)
+            gc.fill(Path(CGRect(x: Double(i) / Double(N) * W, y: by, width: W / Double(N) + 0.6, height: bh)), with: .color(Color(red: min(1, cc.x), green: min(1, cc.y), blue: min(1, cc.z)).opacity(la)))
+        }
+        gc.stroke(Path(CGRect(x: -1, y: by, width: W + 2, height: bh)), with: .color(Color.white.opacity(0.25 * la)), lineWidth: 0.8)
+        // 極の向き（帯の上の小さな三角と名前）
+        var ticks: [(Double, Int)] = []
+        for (kk, p3) in poleList {
+            let t: SIMD3<Double> = p3 - q * simd_dot(p3, q), a = simd_dot(t, fT)
+            guard simd_length(t) > 1e-6, a > 1e-6 else { continue }
+            let xp = W / 2 + simd_dot(t, rT) / a * focal
+            if xp > 8 && xp < W - 8 { ticks.append((xp, kk)) }
+        }
+        ticks.sort { $0.0 < $1.0 }
+        var lastX = -1e9, lvl = 0
+        for (xp, kk) in ticks {
+            lvl = xp - lastX < 34 ? lvl + 1 : 0; lastX = xp
+            let cc = MapRenderer.poleDotCol(kk), col = Color(red: Double(cc.x), green: Double(cc.y), blue: Double(cc.z))
+            var tri = Path(); tri.move(to: CGPoint(x: xp - 4, y: by - 7)); tri.addLine(to: CGPoint(x: xp + 4, y: by - 7)); tri.addLine(to: CGPoint(x: xp, y: by - 1)); tri.closeSubpath()
+            gc.fill(tri, with: .color(col.opacity(0.9 * la)))
+            let nm0 = MapRenderer.poleName(FIXED[kk]), nm = en ? MapRenderer.poleNameToEN(nm0) : nm0
+            gc.draw(Text(nm).font(.system(size: 10, weight: .semibold)).foregroundColor(col.opacity(0.85 * la)), at: CGPoint(x: xp, y: by - 15 - Double(lvl) * 12))
+        }
+        let halfDeg = atan(W / 2 / focal) * 180 / .pi
+        gc.draw(Text(en ? "the 2D resident's eye: all it sees is one line (light runs along the ground; the circles are glass)" : "2 次元の住人の目：見えるのは 1 本の線だけ（光は地面にそって進む。円はガラスで、奥の円も透ける）").font(.system(size: 11, weight: .semibold)).foregroundColor(Color.white.opacity(0.75 * la)), at: CGPoint(x: W / 2, y: by + bh + 18))
+        gc.draw(Text(String(format: en ? "center = ahead · edges = %.0f° left / right" : "まん中が前・はしは左右 %.0f°", halfDeg)).font(.system(size: 10)).foregroundColor(Color.white.opacity(0.5 * la)), at: CGPoint(x: W / 2, y: by + bh + 34))
+    }
+}
+
+#if os(macOS)
+extension HLS2Dive {
+    /// 確かめの絵（--s2png <dir>）：アナ極から x の向きへの大円の途中・z の極のそばを、寄り 0.85 と 0 で PNG へ
+    @MainActor static func png(_ dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let st = HyperLabState()
+        func walkAt(_ path: (Double) -> SIMD4<Double>, _ t1: Double) -> HyperLabState.Walk {
+            let tr = stride(from: max(0, t1 - 2.4), to: t1, by: 0.01).map { path($0) }
+            var wk = HyperLabState.Walk(trail: tr, pos: path(t1)); wk.fwd = simd_normalize(path(t1 + 1e-3) - path(t1)); return wk
+        }
+        let anaX: (Double) -> SIMD4<Double> = { t in SIMD4(sin(t), 0, 0, cos(t)) }
+        let tilt: (Double) -> SIMD4<Double> = { t in simd_normalize(SIMD4(sin(t) * 0.8, sin(t) * 0.45, sin(t) * 0.4, cos(t))) }
+        let zPole: (Double) -> SIMD4<Double> = { t in SIMD4(0.15 * cos(t * 0.5), 0.1, sin(t), 0.3 * cos(t)) }
+        let flatCases: [(String, (Double) -> SIMD4<Double>, Double, Double, Bool)] = [("s2_住人_アナのそば", anaX, 0.3, 0, true), ("s2_住人_アナからx", anaX, 1.0, 0, true), ("s2_住人_赤道", anaX, 1.57, 0, true), ("s2_住人_ななめ", tilt, 2.2, 0, true)]
+        let cases: [(String, (Double) -> SIMD4<Double>, Double, Double, Bool)] = [("s2_近い_アナからx", anaX, 1.0, 0.85, false), ("s2_外から_アナからx", anaX, 1.0, 0.0, false), ("s2_近い_ななめ", tilt, 2.2, 0.85, false), ("s2_中くらい_ななめ", tilt, 2.2, 0.45, false), ("s2_近い_zの極", zPole, 1.5, 0.85, false), ("s2_住人の目_下りる", anaX, 1.0, 1.4, false), ("s2_住人の目_線", anaX, 1.0, 2.0, false), ("s2_住人の目_ななめ", tilt, 2.2, 2.0, false)] + flatCases
+        for (name, path, t1, near, flat) in cases {
+            st.s2Near = near; st.s2Flat = flat
+            let cam = HLS2Cam(), wk = walkAt(path, t1)
+            let v = Canvas { gc, size in
+                for k in 0..<40 { var g2 = gc; g2.opacity = 0; HLS2Dive.paint(&g2, size, Double(k) / 30, st: st, cam: cam, walk: wk) }   // カメラをなじませる
+                HLS2Dive.paint(&gc, size, 41.0 / 30, st: st, cam: cam, walk: wk)
+            }.frame(width: 900, height: 560).background(Color(red: 3 / 255, green: 6 / 255, blue: 14 / 255))
+            let r = ImageRenderer(content: v); r.scale = 1
+            if let img = r.nsImage, let tf = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tf), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir + "/" + name + ".png")); print("書いた", name)
+            } else { print("✗ 描けない", name) }
+        }
+    }
+}
+#endif
+
+// ---- S³ の住人の地図：S² の住人の地図（正距方位図法）の 3D 版 ----
+final class HLS3Cam {
+    var yaw = 0.35, pitch = 0.42, dragging = false
+    var f = SIMD4<Double>(0, 0, 1, 0), r = SIMD4<Double>(1, 0, 0, 0), u = SIMD4<Double>(0, 1, 0, 0), last = 0.0, ready = false
+}
+/// S³ の住人の地図：自分をまん中に置いて、まわりの S³ を本当の距離と向きのまま 3D の玉へ広げる（半径 π＝180°）。
+///   玉の表面はぜんぶ自分の対せき点。球殻（w ＝ 一定の 2 次元の球面）は玉の中の曲がった面になる：
+///   アナ極のそばでは自分をかこむ入れ子の球、赤道の殻の上では自分を通る平らな板、対せき点のそばの殻は表面にそって大きく広がる（回り込み）。
+///   向き：右・上・前はダイブ画面のカメラと同じ（ダイブしていない時は、さんぽの景色の向き）。外から眺めて、ドラッグで回す。
+///   輪切り：自分を通る水平の面（右・前の 2 本が張る大きな S²）で切った切り口。S² の住人の地図と同じ絵になる
+struct HLS3Map: View {
+    @ObservedObject var st: HyperLabState
+    @State private var cam = HLS3Cam()
+    @State private var lastDrag = CGSize.zero
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            TimelineView(.animation) { tl in
+                Canvas { gc, size in Self.paint(&gc, size, tl.date.timeIntervalSinceReferenceDate, st: st, cam: cam, walk: HyperLabState.walkSource?()) }
+            }
+            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                let d = CGSize(width: g.translation.width - lastDrag.width, height: g.translation.height - lastDrag.height); lastDrag = g.translation
+                cam.dragging = true
+                cam.yaw -= Double(d.width) * 0.008
+                cam.pitch = max(-1.45, min(1.45, cam.pitch + Double(d.height) * 0.008))
+            }.onEnded { _ in lastDrag = .zero; cam.dragging = false })
+            HStack(spacing: 6) {
+                Picker("", selection: $st.s3Cuts) {
+                    Text(st.poleEN ? "1 cut" : "輪切り 1 枚").tag(1)
+                    Text(st.poleEN ? "3 cuts" : "3 枚").tag(3)
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.mini).frame(width: 130)
+                    .help("自分を通る輪切り。1 枚：水平の面を明るく（S² の住人の地図と同じ絵）、たての 2 枚はうすく。3 枚：直交する 3 枚を同じ明るさで")
+                Button(st.poleEN ? "reset view" : "正面へ") { cam.yaw = 0.35; cam.pitch = 0.42 }.controlSize(.mini).font(.system(size: 10.5))
+                    .help("玉を眺める向きを、はじめ（自分の斜め後ろの上から）に戻す。ドラッグで回す")
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6)).padding(8)
+        }
+        .background(Color(red: 3 / 255, green: 6 / 255, blue: 14 / 255))
+        .clipped()
+    }
+    /// 今いる所に接する、直交する 3 本（前・右・上）。v を p と前の向きに直交させて長さ 1 に
+    static func frame(_ p: SIMD4<Double>, _ f0: SIMD4<Double>, _ r0: SIMD4<Double>, _ u0: SIMD4<Double>) -> (SIMD4<Double>, SIMD4<Double>, SIMD4<Double>) {
+        func orth(_ v: SIMD4<Double>, _ bs: [SIMD4<Double>]) -> SIMD4<Double>? { var t = v; for b in bs { t -= b * simd_dot(t, b) }; let l = simd_length(t); return l > 1e-6 ? t / l : nil }
+        let axes: [SIMD4<Double>] = [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)]
+        var f = orth(f0, [p]); if f == nil { for a in axes { if let v = orth(a, [p]) { f = v; break } } }
+        let ff = f!
+        var r = orth(r0, [p, ff]); if r == nil { for a in axes { if let v = orth(a, [p, ff]) { r = v; break } } }
+        let rr = r!
+        var u = orth(u0, [p, ff, rr]); if u == nil { for a in axes { if let v = orth(a, [p, ff, rr]) { u = v; break } } }
+        return (ff, rr, u!)
+    }
+    static func paint(_ gc: inout GraphicsContext, _ size: CGSize, _ now: Double, st: HyperLabState, cam: HLS3Cam, walk: HyperLabState.Walk?) {
+        let W = Double(size.width), H = Double(size.height)
+        guard W > 4, H > 4 else { return }
+        guard let wk = walk else {
+            gc.draw(Text("さんぽが動いていません").font(.system(size: 12)).foregroundColor(.secondary), at: CGPoint(x: W / 2, y: H / 2)); return
+        }
+        let en = st.poleEN
+        let c = cam
+        let dt = c.ready ? max(0, min(0.1, now - c.last)) : 1; c.last = now
+        let p = simd_normalize(wk.pos)
+        // 向き：ダイブ画面のカメラ → さんぽの景色の向き → 進む向き
+        var f0 = wk.vL, r0 = wk.vR, u0 = wk.vU
+        if let fr = HyperLabState.diveFrame4 { f0 = fr.f; r0 = fr.r; u0 = fr.u }
+        else if simd_length(f0) < 1e-6 { f0 = wk.fwd }
+        let tgt = Self.frame(p, f0, r0, u0)
+        if !c.ready { (c.f, c.r, c.u) = tgt; c.ready = true }
+        let k = 1 - exp(-dt * 6)
+        let sm = Self.frame(p, c.f + (tgt.0 - c.f) * k, c.r + (tgt.1 - c.r) * k, c.u + (tgt.2 - c.u) * k)
+        (c.f, c.r, c.u) = sm
+        let F = sm.0, R = sm.1, U = sm.2
+        // 4D の点 → 地図（3D。x 右・y 上・z 前。長さ ＝ 自分からの距離）
+        func m3(_ x: SIMD4<Double>) -> SIMD3<Double> {
+            let a0 = max(-1, min(1, simd_dot(x, p))), a = SIMD3<Double>(simd_dot(x, R), simd_dot(x, U), simd_dot(x, F))
+            let l = simd_length(a); return l > 1e-9 ? a / l * acos(a0) : SIMD3(0, 0, 0)
+        }
+        // 基底の成分（p・R・U・F）→ 地図
+        func mB(_ v: SIMD4<Double>) -> SIMD3<Double> {
+            let a = SIMD3<Double>(v.y, v.z, v.w), l = simd_length(a)
+            return l > 1e-9 ? a / l * acos(max(-1, min(1, v.x))) : SIMD3(0, 0, 0)
+        }
+        // 眺めるカメラ：玉の外、斜め後ろの上から まん中を見る
+        let cy = cos(c.pitch), vf = SIMD3<Double>(sin(c.yaw) * cy, -sin(c.pitch), cos(c.yaw) * cy)
+        let D = 3.4 * Double.pi, eye = -vf * D
+        let wu = SIMD3<Double>(0, 1, 0)
+        var vr = simd_cross(wu, vf); if simd_length(vr) < 1e-6 { vr = SIMD3(1, 0, 0) }
+        vr = simd_normalize(vr); let vu = simd_cross(vf, vr)
+        let cx = W / 2, cyS = H / 2 + 6
+        let rs0 = 0.42 * min(W, H - 40)
+        let focal = rs0 * (D * D - Double.pi * Double.pi).squareRoot() / Double.pi
+        func proj(_ m: SIMD3<Double>) -> (CGPoint, Double) {
+            let d = m - eye, z = max(0.1, simd_dot(d, vf))
+            return (CGPoint(x: cx + simd_dot(d, vr) / z * focal, y: cyS - simd_dot(d, vu) / z * focal), z)
+        }
+        func depthA(_ z: Double) -> Double { max(0.22, min(1, 0.6 + (D - z) / (2 * Double.pi) * 0.8)) }
+        // 玉（表面 ＝ 対せき点）
+        let ballR = rs0
+        let ball = Path(ellipseIn: CGRect(x: cx - ballR, y: cyS - ballR, width: ballR * 2, height: ballR * 2))
+        gc.fill(ball, with: .radialGradient(Gradient(colors: [Color(red: 0.06, green: 0.09, blue: 0.19), Color(red: 0.025, green: 0.04, blue: 0.09)]), center: CGPoint(x: cx, y: cyS), startRadius: 0, endRadius: CGFloat(ballR)))
+        gc.stroke(ball, with: .color(Color(red: 1, green: 0.75, blue: 0.45).opacity(0.55)), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+        gc.draw(Text(en ? "ball surface = antipode (180°)" : "玉の表面＝対せき点（180° 先）").font(.system(size: 10)).foregroundColor(Color(red: 1, green: 0.78, blue: 0.5).opacity(0.8)), at: CGPoint(x: cx, y: cyS - ballR - 9))
+        let rings = HLS2Dive.ringList(st)
+        let jump = 0.7
+        // 線を、奥ほど淡く（いくつかの濃さの束にまとめて描く）
+        func strokeBins(_ pts: [(SIMD3<Double>)], col: Color, base: Double, width: Double, glow: Bool) {
+            var bins = [Path](repeating: Path(), count: 4)
+            var prev: (CGPoint, SIMD3<Double>)? = nil
+            for m in pts {
+                let (pt, z) = proj(m)
+                if let pv = prev, simd_distance(pv.1, m) < jump {
+                    let b = max(0, min(3, Int(depthA(z) * 4 - 0.001))); bins[b].move(to: pv.0); bins[b].addLine(to: pt)
+                }
+                prev = (pt, m)
+            }
+            for b in 0..<4 where !bins[b].isEmpty {
+                let a = base * (Double(b) + 1) / 4
+                if glow { gc.stroke(bins[b], with: .color(col.opacity(0.22 * a)), style: StrokeStyle(lineWidth: width * 3 + 2, lineCap: .round)) }
+                gc.stroke(bins[b], with: .color(col.opacity(a)), style: StrokeStyle(lineWidth: width, lineCap: .round))
+            }
+        }
+        // 輪切り：自分を通る 3 枚の直交する面（水平 ＝ 右・前、たて ＝ 上・前、横 ＝ 右・上）。それぞれ大きな S²（自分を通る）で、
+        //   球殻（w ＝ h）との切り口は円になる。基底（p・R・U・F）の成分で、捨てる 1 本を 0 にした 3 次元の中：中心 n3̂·h／|n3|
+        let n4 = simd_normalize(SIMD4<Double>(p.w, R.w, U.w, F.w))
+        let three = st.s3Cuts == 3
+        for (drop, bright) in [(2, true), (1, three), (3, three)] {          // drop：0 にする成分（1 R・2 U・3 F）
+            func put(_ v: SIMD3<Double>) -> SIMD4<Double> { drop == 1 ? SIMD4(v.x, 0, v.y, v.z) : drop == 2 ? SIMD4(v.x, v.y, 0, v.z) : SIMD4(v.x, v.y, v.z, 0) }
+            let keep: [Int] = [0, 1, 2, 3].filter { $0 != drop }
+            // 面のふち（半径 π の円）
+            var dp = Path()
+            for j in 0...96 { let a = Double(j) / 96 * 2 * .pi
+                let v4 = put(SIMD3(0, cos(a), sin(a)))
+                let pt = proj(SIMD3(v4.y, v4.z, v4.w) * Double.pi).0
+                if j == 0 { dp.move(to: pt) } else { dp.addLine(to: pt) } }
+            dp.closeSubpath()
+            if bright { gc.fill(dp, with: .color(Color(red: 0.5, green: 0.7, blue: 1).opacity(three ? 0.035 : 0.06))) }
+            gc.stroke(dp, with: .color(Color(red: 1, green: 0.75, blue: 0.45).opacity(bright ? 0.4 : 0.15)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            let n3 = SIMD3<Double>(n4[keep[0]], n4[keep[1]], n4[keep[2]]), L = simd_length(n3)
+            guard L > 1e-6 else { continue }
+            let nh = n3 / L
+            var f1 = simd_cross(nh, abs(nh.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)); f1 = simd_normalize(f1)
+            let f2 = simd_cross(nh, f1)
+            for rg in rings {
+                let hh = rg.y / L; guard abs(hh) < 1 else { continue }
+                let rr = (1 - hh * hh).squareRoot(), c3 = nh * hh
+                var pts: [SIMD3<Double>] = []
+                for j in 0...240 { let a = Double(j) / 240 * 2 * .pi
+                    pts.append(mB(put(c3 + (f1 * cos(a) + f2 * sin(a)) * rr))) }
+                strokeBins(pts, col: Color(red: Double(rg.col.x), green: Double(rg.col.y), blue: Double(rg.col.z)), base: bright ? (three ? 0.85 : 1) : 0.2, width: bright ? (three ? 1.3 : 1.7) : 0.9, glow: bright)
+            }
+        }
+        // 歩いた跡
+        var tr = wk.trail
+        if tr.count > 1600 { tr = Array(tr.suffix(1600)) }
+        tr.append(wk.pos)
+        strokeBins(tr.map { m3(simd_normalize($0)) }, col: Color(red: 0.85, green: 0.97, blue: 1), base: 0.9, width: 1.3, glow: true)
+        // 8 つの極
+        for kk in 0..<8 {
+            let m = m3(FIXED[kk].c), (pt, z) = proj(m), a = depthA(z)
+            guard simd_length(m) < Double.pi - 0.02 else { continue }
+            let cc = MapRenderer.poleDotCol(kk), col = Color(red: Double(cc.x), green: Double(cc.y), blue: Double(cc.z))
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - 8, y: pt.y - 8, width: 16, height: 16)), with: .color(col.opacity(0.18 * a)))
+            gc.fill(Path(ellipseIn: CGRect(x: pt.x - 4, y: pt.y - 4, width: 8, height: 8)), with: .color(col.opacity(0.95 * a)))
+            let nm0 = MapRenderer.poleName(FIXED[kk]), nm = en ? MapRenderer.poleNameToEN(nm0) : nm0
+            gc.draw(Text(nm).font(.system(size: 10.5, weight: .semibold)).foregroundColor(col.opacity(0.9 * a)), at: CGPoint(x: pt.x, y: pt.y - 13))
+        }
+        // 自分（まん中）と、前・上の向き
+        let o = proj(SIMD3(0, 0, 0)).0
+        for (v, colr) in [(SIMD3<Double>(0, 0, 0.55), Color.white), (SIMD3<Double>(0, 0.35, 0), Color.white.opacity(0.45))] {
+            let e = proj(v).0
+            var ar = Path(); ar.move(to: o); ar.addLine(to: e)
+            gc.stroke(ar, with: .color(colr.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            let dx = e.x - o.x, dy = e.y - o.y, l = max(1e-6, hypot(dx, dy)), ux = dx / l, uy = dy / l
+            var ah = Path(); ah.move(to: CGPoint(x: e.x - ux * 7 - uy * 4, y: e.y - uy * 7 + ux * 4)); ah.addLine(to: e); ah.addLine(to: CGPoint(x: e.x - ux * 7 + uy * 4, y: e.y - uy * 7 - ux * 4))
+            gc.stroke(ah, with: .color(colr.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
+        gc.fill(Path(ellipseIn: CGRect(x: o.x - 14, y: o.y - 14, width: 28, height: 28)), with: .radialGradient(Gradient(colors: [Color.white.opacity(0.5), Color(red: 0.4, green: 0.85, blue: 1).opacity(0)]), center: o, startRadius: 0, endRadius: 14))
+        gc.fill(Path(ellipseIn: CGRect(x: o.x - 4.5, y: o.y - 4.5, width: 9, height: 9)), with: .color(.white))
+        let fp = proj(SIMD3<Double>(0, 0, 0.55)).0
+        gc.draw(Text(en ? "front" : "前").font(.system(size: 9.5)).foregroundColor(Color.white.opacity(0.7)), at: CGPoint(x: fp.x + (fp.x - o.x) * 0.25, y: fp.y + (fp.y - o.y) * 0.25 - 8))
+    }
+}
+
+#if os(macOS)
+extension HLS3Map {
+    /// 確かめの絵（--s3png <dir>）：アナ極のそば・アナ極から x へ進む途中・赤道の上・ななめ、輪切りありとなし
+    @MainActor static func png(_ dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let st = HyperLabState()
+        func walkAt(_ path: (Double) -> SIMD4<Double>, _ t1: Double) -> HyperLabState.Walk {
+            let tr = stride(from: max(0, t1 - 2.4), to: t1, by: 0.01).map { path($0) }
+            var wk = HyperLabState.Walk(trail: tr, pos: path(t1)); wk.fwd = simd_normalize(path(t1 + 1e-3) - path(t1)); return wk
+        }
+        let anaX: (Double) -> SIMD4<Double> = { t in SIMD4(sin(t), 0, 0, cos(t)) }
+        let tilt: (Double) -> SIMD4<Double> = { t in simd_normalize(SIMD4(sin(t) * 0.8, sin(t) * 0.45, sin(t) * 0.4, cos(t))) }
+        let cases: [(String, (Double) -> SIMD4<Double>, Double, Int)] = [("s3_住人_アナのそば", anaX, 0.3, 1), ("s3_住人_アナからx", anaX, 1.0, 1), ("s3_住人_赤道", anaX, 1.57, 1), ("s3_住人_ななめ", tilt, 2.2, 1), ("s3_住人_アナからx_3枚", anaX, 1.0, 3), ("s3_住人_ななめ_3枚", tilt, 2.2, 3)]
+        for (name, path, t1, cuts) in cases {
+            st.s3Cuts = cuts
+            let cam = HLS3Cam(), wk = walkAt(path, t1)
+            let v = Canvas { gc, size in
+                for k in 0..<20 { var g2 = gc; g2.opacity = 0; HLS3Map.paint(&g2, size, Double(k) / 30, st: st, cam: cam, walk: wk) }
+                HLS3Map.paint(&gc, size, 21.0 / 30, st: st, cam: cam, walk: wk)
+            }.frame(width: 700, height: 620).background(Color(red: 3 / 255, green: 6 / 255, blue: 14 / 255))
+            let r = ImageRenderer(content: v); r.scale = 1
+            if let img = r.nsImage, let tf = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tf), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir + "/" + name + ".png")); print("書いた", name)
+            } else { print("✗ 描けない", name) }
+        }
+    }
+}
+#endif

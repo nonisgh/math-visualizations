@@ -60,7 +60,7 @@ extension HyperLabState {
         auto = s.auto; spin3D = s.spin3D; rot2XY = s.rot2XY; rot2ZW = s.rot2ZW; rot2Swing = s.rot2Swing; rot2Amp = s.rot2Amp; rot2Pair = s.rot2Pair; extraR = s.extraR; rot2L = s.rot2L; rot2On = s.rot2On
         contVX = s.contVX; contVY = s.contVY; contVZ = s.contVZ; contVXY = s.contVXY; contVXZ = s.contVXZ; contVYZ = s.contVYZ; contOn = s.contOn
         shotEvery = s.shotEvery; shotEase = s.shotEase; shotCam = s.shotCam; shotCurve = s.shotCurve; shotCurveEvery = s.shotCurveEvery; shotOn = s.shotOn
-        viewYaw = s.viewYaw; viewPitch = s.viewPitch; followOn = s.followOn; followXYZ = s.followXYZ; followSlack = s.followSlack; followSpeed = s.followSpeed; followHeading = s.followHeading; followDrift = s.followDrift; followCalm = s.followCalm; followCalmMax = s.followCalmMax
+        viewYaw = s.viewYaw; viewPitch = s.viewPitch; followOn = s.followOn; followXYZ = s.followXYZ; followSlack = s.followSlack; followSpeed = s.followSpeed; followHeading = s.followHeading; followDrift = s.followDrift; followCalm = s.followCalm; followOrbit = s.followOrbit; followOrbitDeg = s.followOrbitDeg; followCalmMax = s.followCalmMax
         cutOn = s.cutOn; cutSweep = s.cutSweep; cutKind = s.cutKind
     }
     // 超球デモ（約 1 分強）：W 消失の真正面で、中に閉じ込められた赤玉を見せ、4D の回転で表へ出す。超球の見る向きをときどき変えて、左の 3D の球と同じ動きに見えないようにする

@@ -42,9 +42,12 @@ final class HyperLabState: ObservableObject {
     /// 今の切り口の見た目：なめらか（境目なし）は帯がないので、ぬった球（0）か、宇宙では光るガスの膜（1）だけ
     var sliceGapNow: Int { coordModel == 6 ? (spaceNow ? 1 : 0) : Self.gapFor(sliceGap, spaceNow) }
     /// 断面の形の、通常と宇宙の作り分け：ステンド（4）と宇宙ステンド（5）は 同じ形の 2 つの姿。宇宙モードで自動に入れかわる
-    static func gapFor(_ g: Int, _ space: Bool) -> Int { g == 4 || g == 5 ? (space ? 5 : 4) : g == 10 ? 9 : g == 11 ? 7 : g }
-    /// 細長いビーズ（10）：形と光り方はビーズ（9）と同じで、粒を 輪の向きに少し細長く（点線のように）
-    var beadLongNow: Bool { sliceGap == 10 && coordModel != 6 }   // 帯だけ（2）と線（3）は どちらのモードでも別々に選べる（線は ふだん：光らない細い色の線）
+    static func gapFor(_ g: Int, _ space: Bool) -> Int { g == 4 || g == 5 ? (space ? 5 : 4) : g == 10 || g == 12 ? 9 : g == 11 ? 7 : g }
+    /// 細長いビーズ（10）：形と光り方はビーズ（9）と同じで、粒を 輪の向きに少し細長く（点線のように）。
+    ///   2D ビーズ（12）：粒を 切り口の面にそって寝かせた 厚みのない平たい まるい粒に（横から見ると うすい線）
+    var beadLongNow: Bool { sliceGap == 10 && coordModel != 6 }
+    var beadFlatNow: Bool { sliceGap == 12 && coordModel != 6 }
+    static func isBead(_ g: Int) -> Bool { g == 9 || g == 10 || g == 12 }   // 帯だけ（2）と線（3）は どちらのモードでも別々に選べる（線は ふだん：光らない細い色の線）
     @Published var c120Ring = true                                   // 正 120 胞体を 10 部屋の輪ごとの色で塗る（切ると高さ w の虹色）
     @Published var roomTint = 1.0                                     // 正 120 胞体のダイブ中の部屋の色の濃さ（自分のまわりの壁）                               // 緯度だけの時は、今までの殻の作り方
     @Published var mode = 0                                          // 0 ハイブリッド・1 ワイヤー・2 半透明
@@ -235,9 +238,12 @@ final class HyperLabState: ObservableObject {
     /// くさびの切り口だけ（物体に固定・ポリゴンカット）：殻を出さず、2 枚の切り口（超球面を切った半球のドーム。芯の面の大円をふちに共有）だけを描く。
     ///   ふだんの向きでは w の向きを真横から見ているので平らな板 2 枚（開いた本）。4D で回すと 半球にふくらむ。開き 180° で 1 つの球（ばっさりの切り口）
     @Published var wedgeOnly = false
-    var wedgeOnlyNow: Bool { cutOn && cutKind == 0 && cutRef >= 1 && wedgeOnly }
+    var wedgeOnlyNow: Bool { cutOn && cutKind == 0 && wedgeOnly }   // 画面に固定（cutRef 0）でも
     /// くさびの切り口だけの見た目（4D の切り口の sliceGap と同じ番号）：0 黒・1 ガラス・2 帯だけ・3 宇宙（面なし。殻の切れ目の光る線）・7 リボン（切れ目のまわりの殻のうすい帯）・9 ビーズ
     @Published var wedgeLook = 1
+    @Published var wedgeFaceNone = false                              // くさび（切り口だけでない時）：切り口の面を描かない（殻が切れ目で終わるだけ。前の見え方）
+    @Published var cutFaceNone = false                                // 輪切り（4D の半分を残す）：切り口の面を描かない
+    var wedgeFaceNow: Bool { cutOn && cutKind == 0 && !wedgeOnly && !wedgeFaceNone && coordModel != 6 }   // くさびの本体に、切り口の面（2 枚の半球）を重ねる
     var wedgeLookNow: Int { coordModel == 6 ? 1 : wedgeLook }          // なめらかは 線なしの色まぜのまま
     static let spineNames = ["W-X", "W-Y", "W-Z", "X-Y", "X-Z", "Y-Z"]
     /// 芯 s の角度をはかる面の 2 本（P, Q）：角度 φ の向きは −cosφ·P ＋ sinφ·Q（芯 W-Y で SphereGeometry の経度 x ＝ −cosφ・z ＝ sinφ と同じ）。シェーダーの cutPQ と同じ表
@@ -252,7 +258,9 @@ final class HyperLabState: ObservableObject {
     @Published var knifeMove = false                                 // ナイフのドラッグ：true 開き具合の切り欠きがナイフに付いてくる・false 引いて広げる
     var knifePtr: CGPoint? = nil, knifeStart = CGPoint.zero, knifeDown = false, knifeHover: CGPoint? = nil, knifeLon: Double? = nil   // 画面の上のナイフ（点）・押した所・押している間・押さずに指している所・指している経度（刃の線）
     // 切り方：0 くさび・1 平面で切る（その平面より手前を消す）。どちらも画面に固定・物体に固定・ポリゴンカット（cutRef）から選ぶ。2 4D で切る（超平面 w′ ＝ 一定の切り口だけ見る。ウェブ版の切断面）
-    @Published var cutKind = 0
+    @Published var cutKind = 0 {                                     // 0 くさび・2 輪切り（4D の刃、画面に固定）。1（前の「平面」）は輪切りへ読みかえる
+        didSet { if cutKind == 1 { let ax = cutRef == 1 ? planeAx : [2, 0, 1][max(0, min(2, planeDir))]; cutKind = 2; cut4Axis = max(0, min(2, ax)); cut4Keep = 1 } }   // 手前 → z′・右 → x′・上 → y′
+    }
     @Published var planeDir = 0                                       // 平面の向き（画面に固定）：0 手前・1 右・2 上
     @Published var planeAx = 0                                        // 平面の向き（物体に固定）：0 x・1 y・2 z（その軸のプラス側を消す）
     var planeN = SIMD3<Double>(0, 0, 1)                               // 平面の向き（ポリゴンカット）：押した時に手前を向いていた向き（右の超球の座標）
@@ -608,7 +616,19 @@ final class HyperLabState: ObservableObject {
         if abs(naviDragYaw) < 1e-4 && abs(naviDragPitch) < 1e-4 { naviDragYaw = 0; naviDragPitch = 0 }
     }
     var splitK = 0.0, splitP = 0.0                                    // 交差で仕切りを下げる量（0〜1）とその進み
-    func splitAt(_ k: Double) -> Double { max(splitYNow, min(0.8, splitYNow + 0.13 * k)) }
+    /// 左の列の上の窓の高さ（割合）。navi：自分地図のいる所
+    ///   0 左上：仕切りは上からの割合。交差で下がる
+    ///   1 左下：上下さかさま（仕切りは下からの割合。左上にいる時と同じ大きさで見える）。交差で上がる
+    ///   2 右など：仕切りは上からの割合のまま、動かさない
+    func splitAt(_ k: Double, navi: Int = 0) -> Double {
+        switch navi {
+        case 1: return 1 - max(splitYNow, min(0.8, splitYNow + 0.13 * k))
+        case 2: return splitYNow
+        default: return max(splitYNow, min(0.8, splitYNow + 0.13 * k))
+        }
+    }
+    /// 自分地図のいる所（描く時に決める）：0 左上・1 左下・2 右（窓を回すボタンを、右のパネルに隠れない所へずらす）
+    var naviPos = 0
     @Published var splitY = 0.5                                       // 画面の仕切り：左の列の上の画面の高さ（ダイブしていない間）
     @Published var splitYDive = 0.5                                   // 同じ仕切りの、ダイブしている間の高さ（別々に覚える）
     var splitYNow: Double { paneDive ? splitYDive : splitY }
@@ -717,7 +737,16 @@ final class HyperLabState: ObservableObject {
     @Published var overlapGlow = false                                // 地図で赤玉と紫玉が重なる時の光の円（ふだんは切って、殻をそのまま見せる）
     @Published var ovShuffle = false                                  // 下の地図の軸をランダムに切りかえる
     @Published var ovView = 0                                         // 下の地図：消失させる軸（0 y・1 x・2 z・3 w）
+    /// 下の地図の場所に S² のダイブ（z を捨てた球面 S² の上を、アナロジー球のリングの上をすべるように追う）
+    @Published var s2Map = false
+    @Published var s3Flat = false                                     // 自分地図の窓を「S³ の住人の地図」（自分が真ん中の、半径 180° の中身のつまった玉）に切りかえる
+    @Published var s3Cuts = 1                                         // S³ の住人の地図の輪切り：1 ＝ 水平の 1 枚を明るく（S² の住人の地図と同じ絵）、3 ＝ 直交する 3 枚を同じ明るさで
+    @Published var s2Flat = false                                     // S² の「住人の地図」（自分が真ん中の平らな円盤＋目に映る 1 本の線）
+    @Published var s2Link = true                                      // S² のカメラの左右の向きを、ダイブ画面のカメラの見る向きに合わせる
+    @Published var s2Near = 0.8                                       // 寄り（0 外から球ぜんぶ・1 地面すれすれ）
     var ovCaption: String {
+        if s2Map && s2Flat { return poleEN ? "S² resident's map\nme at center\nrim = antipode" : "S² の住人の地図\n自分が真ん中\nふち＝対せき点" }
+        if s2Map { return poleEN ? "S² dive\nz dropped\nAna on top" : "S² のダイブ\nz を捨てた球面\n緯度＝いる球殻" }
         let n = ["Y 消失地図\n球層を横から\n", "X 消失地図\n球層が縦に並ぶ\n", "Z 消失地図\n", "W 消失地図\n赤と紫が真ん中\n"][max(0, min(3, ovView))]
         return n + [ovFlip ? "カタ極が上" : "アナ極が上", ovFlip ? "カタ極が右" : "アナ極が右", ovFlip ? "カタ極が正面\n頭が奥" : "アナ極が正面\n頭が手前", ovFlip ? "カタ極が手前" : "アナ極が手前"][max(0, min(3, ovView))]
     }
@@ -811,7 +840,7 @@ final class HyperLabState: ObservableObject {
             paneCover = max(0, paneCover - dt / Self.paneIn)
             if paneSee { paneSee = false; objectWillChange.send() }
             paneSeeA = max(0, paneSeeA - dt / Self.seeOut)
-            if paneCover == 0 && paneSeeA == 0 { paneStep = 0; paneSeeB = 0 }
+            if paneCover == 0 && paneSeeA == 0 { paneStep = 0; paneSeeB = 0; objectWillChange.send() }   // 終わったら並びを決め直す（orderNow）
         }
     }
     /// 確かめ用：切りかえの間だけ、毎コマの間隔を覚えて、終わったら S3_CAM_LOG の横のファイルへ足す
@@ -868,6 +897,10 @@ final class HyperLabState: ObservableObject {
     // 全体像（ゆったり）：自分を追う（xyz のみ）で、カメラの動き出しをやわらかく、回る速さに上限を付ける（自分が画面の中を動いていくのを ながめる）。
     //   自分が超球の裏へ回りかけた時だけ、上限を 4 倍までゆるめて追う
     @Published var followCalm = false
+    /// 往復はぐるっと（自分を追う xyz のみ）：右の画面で自分が同じ直線の上を行ったり来たりしている時（アナ・カタを通る大円は、w がつぶれて真ん中を通る直線になる）は、
+    ///   カメラが左右に振られるのをやめて、その直線のまわりをゆっくり一方向に回る（ターンテーブル）。直線を真正面から見る向きの近くでは、少し上から見る
+    @Published var followOrbit = true
+    @Published var followOrbitDeg = 6.0                               // 回る速さ（度／秒）
     var followCalmMax = 8.0                                            // 回る速さの上限（度／秒）
     /// 見せる角度（度）は w が主役：＋で w（アナ）が軸の＋の方へ倒れる（W-X・W-Y・W-Z）。中の roll・pitch・zw はそのまま
     ///   （W-X は roll と同じ向き、W-Y・W-Z は pitch・zw の逆向き。パネル・下の表示・書き出しの文字はこれを使う）
@@ -1014,6 +1047,7 @@ final class HyperLabState: ObservableObject {
     private func tickFollowXYZ(_ dt: Double, _ w: Walk) {
         let keepOut = zwOut; zwOut = zwRightAdd(); defer { zwOut = keepOut }   // 右の超球と同じ写し方で（アナロジーを捨てるモードも）
         let v = rot4(w.pos), l = simd_length(SIMD3(v.x, v.y, v.z))
+        let orb = tickFollowOrbit(dt, w, v)                               // 往復はぐるっと（0〜1）：その分だけ、ふつうの追い方を弱める
         guard l > 0.02 else { return }                                    // 超球の真ん中：向きが決まらない
         let d = SIMD3(v.x, v.y, v.z) / l
         let eye = SIMD3(sin(viewYaw) * cos(viewPitch), sin(viewPitch), cos(viewYaw) * cos(viewPitch))
@@ -1041,7 +1075,7 @@ final class HyperLabState: ObservableObject {
         let out = th > 1e-6 ? max(0, th - followSlack * .pi / 180) / th : 0
         let t = max(0, min(1, (l - 0.05) / 0.25)), sure = t * t * (3 - 2 * t)   // 真ん中のそばは向きが急に変わるので、効きを弱める
         let hs = max(0, min(1, (headOn - 0.55) / 0.25)), side = hs * hs * (3 - 2 * hs)   // 進む線の正面に近いほど、ななめ横へ回す力を強く
-        let k = (out * (1 - exp(-dt * 1.5 * followSpeed)) + (1 - exp(-dt * 0.15 * followDrift)) + side * (1 - exp(-dt * 1.2 * followSpeed))) * sure
+        let k = (out * (1 - exp(-dt * 1.5 * followSpeed)) + (1 - exp(-dt * 0.15 * followDrift)) + side * (1 - exp(-dt * 1.2 * followSpeed))) * sure * (1 - orb)
         // ゆらーっと：決まった分をすぐ動かさず、回る速さになめらかに乗せる（動き出しと止まりがやわらかく、少し遅れて追う）
         let now = CACurrentMediaTime(); if now - folT > 0.25 { folVY = 0; folVP = 0 }; folT = now
         guard dt > 1e-6 else { return }
@@ -1055,6 +1089,34 @@ final class HyperLabState: ObservableObject {
         viewYaw = Self.norm(viewYaw + folVY * dt); viewPitch = abs(viewPitch) <= 1.5 ? max(-1.2, min(1.2, viewPitch + folVP * dt)) : viewPitch + folVP * dt; version &+= 1
     }
     private var folVY = 0.0, folVP = 0.0, folT = -9.0
+    // 往復の見つけ方：右の画面での進む線（向きの符号はそろえる）・最後に向きが反対になった時刻・直線の上を往復している度合い（0〜1）・回る向き
+    private var folAxis = SIMD3<Double>(0, 0, 0), folSign = 1.0, folFlip = -99.0, folClock = 0.0, folOrbDir = 1.0
+    private(set) var folLine = 0.0
+    /// 往復はぐるっと：直線の上の往復を見つけて、カメラをその直線のまわりにゆっくり回す。返すのは効き（0〜1）
+    private func tickFollowOrbit(_ dt: Double, _ w: Walk, _ v: SIMD4<Double>) -> Double {
+        folClock += dt
+        var onLine = false
+        if followOrbit, let m = moveDir3(w) {
+            let cw = camW, p3 = SIMD3(v.x, v.y, v.z) * (cw / max(0.6, cw - v.w))
+            let perp = simd_length(p3 - m * simd_dot(p3, m))             // 進む線が真ん中からどれだけ離れているか
+            if simd_length(folAxis) < 0.5 || perp > 0.2 { folAxis = m; folSign = 1; folFlip = -99 }   // 直線から外れたら、見つけ直し
+            let sd = simd_dot(m, folAxis), sg: Double = sd >= 0 ? 1 : -1
+            if abs(sd) > 0.9 && sg != folSign { folSign = sg; folFlip = folClock }   // 向きが反対になった＝折り返した
+            folAxis = simd_normalize(folAxis + (m * sg - folAxis) * (1 - exp(-dt * 0.5)))
+            onLine = perp < 0.12 && abs(sd) > 0.97 && folClock - folFlip < 25        // 同じ直線の上で、25 秒以内に折り返している
+        }
+        let was = folLine
+        folLine = max(0, min(1, folLine + (onLine ? dt / 4 : -dt / 2.5)))  // 4 秒かけて回り始め、2.5 秒かけてふつうに戻る
+        if was == 0 && folLine > 0 { folOrbDir = folVY >= 0 ? 1 : -1 }     // 回る向きは、今カメラが動いている向きのまま
+        let s = folLine * folLine * (3 - 2 * folLine)
+        guard s > 0 else { return 0 }
+        viewYaw = Self.norm(viewYaw + folOrbDir * followOrbitDeg * .pi / 180 * s * dt)
+        // 直線を真正面から見る向き（ターンテーブルの半周ごと）では、少し上から見て、直線がつぶれないように
+        let hz = sin(viewYaw) * folAxis.x + cos(viewYaw) * folAxis.z
+        let pitTo = (viewPitch < -0.05 ? -1.0 : 1.0) * (0.25 + 0.5 * hz * hz)
+        viewPitch += (pitTo - viewPitch) * s * (1 - exp(-dt * 0.8)); version &+= 1
+        return s
+    }
     /// 右の 3D の画面での進む向き（4D の遠近も入れて、今いる所から少し進んだ所との差）。進んでいない・向きがない時は nil
     func moveDir3(_ w: Walk) -> SIMD3<Double>? {
         guard simd_length(w.fwd) > 1e-6 else { return nil }
@@ -1064,6 +1126,21 @@ final class HyperLabState: ObservableObject {
         return simd_length(d) > 1e-7 ? simd_normalize(d) : nil
     }
     @Published var order = [0, 1, 2]
+    /// ダイブの中の窓の並び（回した回数 0〜2）。ダイブしていない時の並び（order）とは別に覚える
+    @Published var diveRot = 0
+    /// 4D の超球が大きな右の窓にいるか（描く時に決める）。小さい窓に回した時は、数字の札と再生の帯を隠す
+    var sphereBig = true
+    /// 今の並び：
+    ///   ダイブしていない間 → order（パネルの「⟳ 並び」）
+    ///   ダイブの中 → 元の並びを diveRot 回まわす（自分地図の端のボタン）
+    ///   入る・出るの間 → いつも元の並び（ズームは大きな右の窓で、左の列の黒は地図をおおう）
+    var orderNow: [Int] {
+        if diveOn && paneDive && diveT >= 1 && !paneBusy {
+            var o = [0, 1, 2]; for _ in 0..<(diveRot % 3) { o = [o[2], o[0], o[1]] }; return o
+        }
+        if !diveOn && !paneDive && diveT <= 0 && !paneBusy { return order }
+        return [0, 1, 2]
+    }
     static var walkRendererGet: (() -> Renderer?)?
     /// ダイブ中・自分を追う間は、さんぽの窓も画面のいちばん速いコマ数で（さんぽの「60 fps 前後」をゆるめる。景色がなめらかに流れるよう）
     static var boostWalk = false
@@ -1117,6 +1194,8 @@ final class HyperLabState: ObservableObject {
         var vR = SIMD4<Double>(0, 0, 0, 0), vU = SIMD4<Double>(0, 0, 0, 0), vL = SIMD4<Double>(0, 0, 0, 0), fov = 70.0
         var plan: [SIMD4<Double>] = []; var dist = 0.0; var rail: [SIMD4<Double>] = []; var railGen = 0 }   // plan：決まった道・自分の道の、これから先の道（予定の道を出す時だけ）。dist：歩いた道のり   // fwd：進む向き。vR・vU・vL：景色を写す向き（右・上・見ている向き）、fov：景色の縦の視野（度）   // poles：通った極（FIXED の番号）
     static var walkSource: (() -> Walk)?
+    static var diveFrame4: (f: SIMD4<Double>, r: SIMD4<Double>, u: SIMD4<Double>)?   // ダイブ画面のカメラの前・右・上（S³ の上の向き）。S³ の住人の地図の向き用
+    static var diveLook4: SIMD4<Double>?                            // ダイブ画面のカメラが見ている向き（S³ の上の向き）。S² のダイブの連動用
     static var mainBar: ((HyperLabState) -> AnyView)?                 // 窓の上の段（さんぽの窓のツールバーと同じ操作。Mac だけ）
     static var arrowLight = false                                      // 予定の道の矢印のまわりの殻を明るくするか（切ってある）
     static var railWanted = false                                      // 先に道を描くか（さんぽの側は、この時だけ 1 周ぶんの道を作る）
@@ -1165,19 +1244,19 @@ final class HyperLabState: ObservableObject {
         .d("pitch", \.pitch), .d("roll", \.roll), .d("yaw", \.yaw), .d("zw", \.zw), .d("viewYaw", \.viewYaw), .d("viewPitch", \.viewPitch), .d("viewDist", \.viewDist), .d("p3Yaw", \.p3Yaw), .d("p3Pitch", \.p3Pitch), .d("lViewYaw", \.lViewYaw), .d("lViewPitch", \.lViewPitch),
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
         .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .b("wedgeOnly", \.wedgeOnly), .i("wedgeLook", \.wedgeLook), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
-        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
+        .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .b("cutFaceNone", \.cutFaceNone), .b("wedgeFaceNone", \.wedgeFaceNone), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
-        .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
+        .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .b("followOrbit", \.followOrbit), .d("followOrbitDeg", \.followOrbitDeg), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
         .d("followDrift", \.followDrift), .b("diveBlend", \.diveBlend), .b("soundPhones", \.soundPhones), .d("soundRush", \.soundRush), .b("seeThrough", \.seeThrough),
         .d("soundRail", \.soundRail), .d("soundSong2", \.soundSong), .d("soundWind2", \.soundWind), .b("soundFar", \.soundFar), .d("soundFarK", \.soundFarK),
         .d("feelK", \.feelK), .b("airOn", \.airOn), .b("coaster", \.coaster), .b("dopplerOn", \.dopplerOn), .d("dopK", \.dopK), .d("meriK", \.meriK), .d("topK", \.topK),
         .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
         .d("soundPlace", \.soundPlace), .b("passOn", \.passOn), .b("noteOn", \.noteOn), .b("soundLayer", \.soundLayer), .d("soundBass", \.soundBass),
-        .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
+        .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .i("diveRot", \.diveRot), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),
-        .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("glareAuto2", \.glareAuto),
+        .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("s2Map", \.s2Map), .d("s2Near", \.s2Near), .b("s2Link", \.s2Link), .b("s2Flat", \.s2Flat), .b("s3Flat", \.s3Flat), .i("s3Cuts", \.s3Cuts), .b("glareAuto2", \.glareAuto),
         .b("shutWalk", \.shutWalk), .b("hideWalkWin", \.hideWalkWin), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
         .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),

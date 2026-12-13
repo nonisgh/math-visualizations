@@ -17,14 +17,14 @@ struct HyperLabView: View {
         VStack(spacing: 0) {
             if st.mainBarOn && !st.panelHidden, let bar = HyperLabState.mainBar { bar(st) }   // パネルを隠す時は、上のメインメニューも隠す
             // 並び：3 つの時は［左上・左下・右］、さんぽの景色を出さない時は［左・右］（order の順。⟳ で回す）
-            let items = st.order.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
+            let items = st.orderNow.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
             // 仕切りはドラッグで動かせる（位置は保存。ダブルクリックで半分に）。景色の画面を小さくすると、描く画素もそのぶん減って軽くなる
             HStack(spacing: 0) {
             HLSplitK(a: st.splitA) { sk in GeometryReader { g in
                 let W = max(1, g.size.width), H = max(1, g.size.height), bar: CGFloat = 5
-                let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk))))
+                let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), naviPos = items.count == 3 ? (items[0] == 0 ? 0 : items[1] == 0 ? 1 : 2) : (items.first == 0 && items.count > 1 ? 0 : 2), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk, navi: naviPos))))
                 // 右のパネルを透かして重ねている時：右の端の画面が 4D の超球なら、かくれる横の割合を渡す（超球を左へ寄せて、入らなければ小さく）
-                let _ = { let rw = items.count == 1 ? W : W - lw - bar; st.rightCover = !st.superMap3D && items.last == 2 && rw > 1 ? Double(min(rw * 0.6, seeTrail) / rw) : 0 }()
+                let _ = { st.naviPos = naviPos; st.sphereBig = st.superMap3D || items.count == 1 || items.last == 2; let rw = items.count == 1 ? W : W - lw - bar; st.rightCover = !st.superMap3D && items.last == 2 && rw > 1 ? Double(min(rw * 0.6, seeTrail) / rw) : 0 }()
                 HStack(spacing: 0) {
                     if st.superMap3D {                                     // スーパーマップ 3D：左の列に 3D の断面マップと 3D の S³ の地図、右に 4D の超球
                         VStack(spacing: 0) {
@@ -39,7 +39,7 @@ struct HyperLabView: View {
                     else if items.count == 3 {
                         VStack(spacing: 0) {
                             fadeSlot(items[0]).frame(height: th)
-                            HLSplitBar(vertical: false, onDrag: { y in st.setSplitY(min(0.9, max(0.1, Double(y / H)))) }, onReset: { st.setSplitY(0.5) })
+                            HLSplitBar(vertical: false, onDrag: { y in let v = min(0.9, max(0.1, Double(y / H))); st.setSplitY(naviPos == 1 ? 1 - v : v) }, onReset: { st.setSplitY(0.5) })   // 自分地図が左下の時は、下からの割合で覚える
                             fadeSlot(items[1])
                         }.overlay(paneShade).frame(width: lw)
                     } else { fadeSlot(items[0]).overlay(paneShade).frame(width: lw) }
@@ -157,7 +157,15 @@ struct HyperLabView: View {
         case 0:
             if st.paneBoth { if st.lowSwap { scenePane } else { bothDivePane } }
             else if st.diveOverview && st.paneDive {
-                pane(.right, "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
+                pane(.right, st.s3Flat ? (st.poleEN ? "S³ resident's map\nme at center\nball surface = antipode" : "S³ の住人の地図\n自分が真ん中\n玉の表面＝対せき点") : "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
+                    .overlay(alignment: .bottomTrailing) {                // 自分地図 ⇄ S³ の住人の地図
+                        Toggle(st.poleEN ? "resident's map" : "住人の地図", isOn: $st.s3Flat).toggleStyle(.button).controlSize(.mini).font(.system(size: 10.5))
+                            .help("自分地図と、S³ の住人の地図（自分を真ん中に、まわりを本当の距離と向きのまま置いた半径 180° の玉。正距方位図法の 3D 版）を切りかえる")
+                            .padding(8)
+                    }
+                    .overlay(alignment: st.naviPos == 2 ? .topLeading : .topTrailing) {   // 右の窓にいる時は、右のパネル・メニューに隠れないよう、左上の札の下へ
+                        paneRotateButton.padding(st.naviPos == 2 ? 8 : 6).padding(.top, st.naviPos == 2 ? 62 : 0)
+                    }   // ダイブの 3 つの窓を回す（自分地図の右上の端）
             } else {
                 pane(.left, "【操作側】3D の球（リングを積む）　ドラッグで傾ける・⇧＋横ドラッグで W-Z").id(0)
             }
@@ -168,9 +176,17 @@ struct HyperLabView: View {
             else { scenePane }
         default: pane(.right, "【観察側】4D の超球（球殻を積む）　ドラッグで見る向き").id(2)
             .overlay(alignment: .bottom) {                              // 4D で切る間：切り口をさぐる再生の帯（下の真ん中）
-                if st.cutOn && st.cutKind == 2 && !st.walkMode { HLCutPlayer(st: st).padding(.bottom, 3).transition(.opacity) }
+                if st.cutOn && st.cutKind == 2 && !st.walkMode && st.sphereBig { HLCutPlayer(st: st).padding(.bottom, 3).transition(.opacity) }
             }
         }
+    }
+    /// ダイブの 3 つの窓（自分地図・下の地図・ダイブ画面）の置き場所を回す（左上 → 左下 → 右 → 左上）。パネルの「⟳ 並び」と同じ
+    var paneRotateButton: some View {
+        Button { withAnimation(.easeInOut(duration: 0.35)) { st.diveRot = (st.diveRot + 1) % 3 }; st.bump() } label: {
+            HLRotateIcon(step: st.diveRot).frame(width: 26, height: 20)
+                .frame(width: 32, height: 26).background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.25), lineWidth: 1))
+        }.buttonStyle(.plain).help("窓を回す（ダイブの間だけ）：自分地図・下の地図・ダイブ画面の置き場所を順に入れかえる（左上 → 左下 → 右）。大きな右の窓で見たい地図を回してくる。3 回で元に。ダイブを出る時は元の並びに戻ってから出る")
     }
     /// 景色の場所：さんぽの景色か、一人称のダイブ画面
     @ViewBuilder var scenePane: some View {
@@ -387,6 +403,8 @@ struct HyperLabView: View {
                     if side == .left { st.leftDist = d } else { st.viewDist = d }
                     st.bump()
                 }.onEnded { _ in pinch0 = nil })
+            if motion && st.s2Map { HLS2Dive(st: st) }
+            if overview && !motion && st.s3Flat { HLS3Map(st: st) }     // S³ の住人の地図：自分地図の上に重ねる（自分地図は描くのを休む）                  // S² のダイブ：下の地図の上に重ねる（下の地図は描くのを休む）
             Text(tag).font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
@@ -396,14 +414,19 @@ struct HyperLabView: View {
             if motion {                                                   // 下の地図の切りかえ：消失させる軸を選ぶ
                 HStack(spacing: 3) {
                     ForEach([(1, "X", 0), (0, "Y", 1), (2, "Z", 2), (3, "W", 3)], id: \.0) { v, n, k in
-                        let c = HyperLabRenderer.axisCol[k], on = st.ovView == v
-                        Button { if st.ovView == v { st.ovFlip.toggle() } else { st.ovView = v; st.ovFlip = false } } label: {
+                        let c = HyperLabRenderer.axisCol[k], on = st.ovView == v && !st.s2Map
+                        Button { if st.s2Map { st.s2Map = false; st.ovView = v } else if st.ovView == v { st.ovFlip.toggle() } else { st.ovView = v; st.ovFlip = false } } label: {
                             Text(n).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
                                 .frame(width: 24, height: 20).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(on ? 0.55 : 0.12), lineWidth: 1))
                         }.buttonStyle(.plain)
                     }
-                    if st.ovView == 3 {
+                    Button { st.s2Map.toggle() } label: {                   // S² のダイブ（z を捨てた球面の上をすべる）
+                        Text("S²").font(.system(size: 12, weight: .bold)).foregroundStyle(st.s2Map ? Color(red: 0.55, green: 1, blue: 0.75) : Color.white.opacity(0.75))
+                            .frame(width: 28, height: 20).background(st.s2Map ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(st.s2Map ? 0.55 : 0.12), lineWidth: 1))
+                    }.buttonStyle(.plain).help("S² のダイブ：今の動きを、z を捨てた球面 S² の上に写して、すぐ上から追いかける（アナロジー球のリングの上をすべる）。緯度＝いる球殻（アナ極からの角度）、経度＝x・y の向き")
+                    if st.ovView == 3 && !st.s2Map {
                         Menu {
                             Picker("切り方", selection: $st.ovFx) {
                                 Text("おまかせ").tag(0); Text("半分に切る").tag(1); Text("くさびで開く").tag(2); Text("玉ねぎむき").tag(3); Text("ポリゴン崩し").tag(4); Text("回る断面").tag(5)
@@ -425,7 +448,7 @@ struct HyperLabView: View {
                 .help("下の地図で消失させる軸を選ぶ。選んでいるボタンをもう一度押すと、w の向きが反転する。Y：w が上で球層は水平。X：w が右で球層は縦。Z：w が手前でアナ極が正面。W：赤と紫が真ん中で重なり、走りに合わせて切ったり透かしたりして中を見せる")
                     .frame(maxWidth: .infinity, alignment: .topTrailing).padding(8)
             }
-            if side == .right && !overview && !wipe {
+            if side == .right && !overview && !wipe && st.sphereBig {   // 小さい窓に回した時は隠す
                 HLDiveOverlay(live: st.live)                                  // ダイブの最後：さんぽの景色へ溶け込む
                 HLAnglesLabel(st: st, live: st.live)                          // 左下の向きの札（押すと つまみの帯）
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).padding(.bottom, seeBottom)
@@ -509,5 +532,49 @@ struct HLCutPlayer: View {
         .padding(.horizontal, 10).padding(.vertical, 3)                     // 低く小さく（球にかからないように）
         .background(Color(red: 0.05, green: 0.08, blue: 0.15).opacity(0.72), in: Capsule())
         .overlay(Capsule().stroke(Color(red: 0.2, green: 0.26, blue: 0.36)))
+    }
+}
+
+/// 「窓を回す」のアイコン：3 つの窓の並び（左上・左下・右）を、ぐるっと回る 2 本の矢印でかこむ。
+/// step（0〜2）：今どの窓が大きな右の場所にいるかを、右の窓の色で見せる
+struct HLRotateIcon: View {
+    var step = 0
+    var body: some View {
+        Canvas { cx, sz in
+            let w = sz.width, h = sz.height, s = min(w / 26, h / 20)
+            func R(_ x: Double, _ y: Double, _ ww: Double, _ hh: Double) -> CGRect { CGRect(x: w / 2 + (x - 13) * s, y: h / 2 + (y - 10) * s, width: ww * s, height: hh * s) }
+            func P(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: w / 2 + (x - 13) * s, y: h / 2 + (y - 10) * s) }
+            // 3 つの窓：左上・左下（小さい）と右（大きい）。右の窓は回した回数で色を変える（ダイブ画面 紫 → 下の地図 だいだい → 自分地図 水色）
+            let big: [Color] = [Color(red: 0.75, green: 0.6, blue: 1), Color(red: 1, green: 0.75, blue: 0.45), Color(red: 0.55, green: 0.85, blue: 1)]
+            let line = Color.white.opacity(0.85)
+            for r in [R(7, 6, 5, 3.6), R(7, 10.4, 5, 3.6)] { cx.stroke(Path(roundedRect: r, cornerRadius: 0.8 * s), with: .color(line), lineWidth: 1.1 * s) }
+            let rr = R(13, 6, 6, 8)
+            cx.fill(Path(roundedRect: rr, cornerRadius: 0.9 * s), with: .color(big[max(0, min(2, step))].opacity(0.55)))
+            cx.stroke(Path(roundedRect: rr, cornerRadius: 0.9 * s), with: .color(line), lineWidth: 1.1 * s)
+            // まわりの 2 本の矢印（上は左から右へ、下は右から左へ。時計回り）
+            let arrow = Color(red: 0.55, green: 1, blue: 0.75)
+            func arc(_ a0: Double, _ a1: Double) {
+                var p = Path(); let n = 24
+                for i in 0...n {
+                    let a = (a0 + (a1 - a0) * Double(i) / Double(n)) * .pi / 180
+                    let q = P(13 + 11.5 * cos(a), 10 + 8.6 * sin(a))
+                    if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
+                }
+                cx.stroke(p, with: .color(arrow), style: StrokeStyle(lineWidth: 1.3 * s, lineCap: .round))
+                // 矢じり：終わりの向き（接線）に合わせた小さな三角
+                let a = a1 * .pi / 180, d = a1 > a0 ? 1.0 : -1.0
+                let tip = P(13 + 11.5 * cos(a), 10 + 8.6 * sin(a))
+                let tx = -11.5 * sin(a) * d, ty = 8.6 * cos(a) * d, tl = max(0.001, (tx * tx + ty * ty).squareRoot())
+                let ux = tx / tl, uy = ty / tl, k = 2.6 * s
+                var hd = Path()
+                hd.move(to: CGPoint(x: tip.x + ux * k, y: tip.y + uy * k))
+                hd.addLine(to: CGPoint(x: tip.x - uy * k * 0.75, y: tip.y + ux * k * 0.75))
+                hd.addLine(to: CGPoint(x: tip.x + uy * k * 0.75, y: tip.y - ux * k * 0.75))
+                hd.closeSubpath()
+                cx.fill(hd, with: .color(arrow))
+            }
+            arc(200, 318)
+            arc(20, 138)
+        }
     }
 }

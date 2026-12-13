@@ -156,6 +156,7 @@ struct Settings {
     var mapExpand = 0.1         // 宇宙の大きさ 10 倍ごとに、地図をこれだけ広げる（×1000 で 1.3 倍。0 で広げない）
     var gridTilt = 0.0, gridAz = 0.0          // 球層の網目の極（ふだんは z）を、向き gridAz の方へ gridTilt° 倒す（ウェブ版と同じ）
     var gridSpin = false, gridSpinRate = 4.0  // 網目の自転（網目の極のまわりに、1 分に gridSpinRate 回）
+    var gridPoleY = true                      // 球層の網目の極を y（北・南）に：4D 球アナロジー（ダイブ）の殻と同じ張り方。切るとウェブ版と同じ z（天・地）
     var lineViv = 0.6           // 景色の殻の網目の線の鮮やかさ（地図の色味に近づける。0 でウェブ版と同じ）
     var idleReuse = true        // 動いていない時は前のコマを使い回す（止まったら 1 回だけ細かく描く）
     var turboHold = false       // ターボの押し方：false 押すたびに切りかえ・true 押している間だけ（Z か十字の右を押し続ける）
@@ -476,7 +477,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let l0: V4 = F.R * -0.45 + F.U * 0.75 - F.L * 0.5; u.L0 = SIMD4<Float>(nrm(l0))
         let B = cam.lookFrame(); u.BR = SIMD4<Float>(B.R); u.BU = SIMD4<Float>(B.U); u.BF = SIMD4<Float>(B.L)
         if let d = demo { u.DR = SIMD4<Float>(d.R); u.DU = SIMD4<Float>(d.U); u.DF = SIMD4<Float>(d.F) }
-        let GM = gridM()                                           // 網目の枠 → 世界。シェーダーへは逆（転置）＝世界 → 網目の枠を行ごとに
+        let GM = gridMView()                                       // 網目の枠 → 世界。シェーダーへは逆（転置）＝世界 → 網目の枠を行ごとに
         u.G0 = SIMD4<Float>(Float(GM[0][0]), Float(GM[1][0]), Float(GM[2][0]), 0); u.G1 = SIMD4<Float>(Float(GM[0][1]), Float(GM[1][1]), Float(GM[2][1]), 0); u.G2 = SIMD4<Float>(Float(GM[0][2]), Float(GM[1][2]), Float(GM[2][2]), 0)
         u.res = SIMD2(Float(width), Float(height))
         u.tanF = Float(tan(min(150, set.fov) * d2r / 2)); u.maxD = Float(set.maxDEff); u.xpad2 = set.horizon ? Float(Double.pi / 2) : 0   // xpad2：地平球のふち（そこへ向けて薄く消す）
@@ -1154,7 +1155,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         func mul(_ A: [[Double]], _ B: [[Double]]) -> [[Double]] { A.map { r in (0..<3).map { j in r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j] } } }
         return mul(mul(Rz(cos(a), sin(a)), Ry), Rz(cos(sp), sin(sp)))
     }
-    var gridKey: String { String(format: "%g/%g/%.3f", set.gridTilt, set.gridAz, gridSpinAng) }
+    var gridKey: String { String(format: "%g/%g/%.3f/%d", set.gridTilt, set.gridAz, gridSpinAng, set.gridPoleY ? 1 : 0) }
+    /// 描く時の網目の枠 → 世界。極を y にする時は、網目の (x, y, z) を世界の (−x, z, y) へ（ダイブの殻と同じ：緯度 ＝ asin y、経度 ＝ atan2(z, −x)）
+    func gridMView() -> [[Double]] {
+        let M = gridM()
+        guard set.gridPoleY else { return M }
+        return [M[0].map { -$0 }, M[2], M[1]]
+    }
     /// ターボ：いきなり最高速（自走の最高速）。決まった道の間は道の速さ、歩き続けている時は自走の速さ。もう一度で元の速さに戻る。
     ///   止まっている時は、最高速で歩き続け始める
     private var turboPrev: Double? = nil, turboStart = false, turboKey: UInt16? = nil, turboPadHeld = false, turboHolding = false

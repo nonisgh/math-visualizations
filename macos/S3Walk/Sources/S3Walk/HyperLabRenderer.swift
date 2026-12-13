@@ -1286,6 +1286,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         defer { if !mainPane && bornT > st.paneSwapT { st.paneDrawn = true } }   // 入れかえたあとの新しい窓が、最初の絵を描いた
         if owner && !(VideoExport.shared.rendering && !VideoExport.shared.liveRun && mainPane) { Self.tickBy = ObjectIdentifier(self); Self.tickT = t0; Self.tickSpare = !ownerRole }
         if owner { HyperLabState.walkRendererGet?()?.driveIfIdle() }       // さんぽの画面が描かれていない時は、ここから歩く計算を進める
+        // S² のダイブ・S³ の住人の地図を重ねている間は、下の地図を描かない。
+        //   ただし受け持ちの窓（音・自動の回転・オートカメラを進める）なら、計算だけ進めてから描かずに戻る（でないとチャイムが鳴らない）
+        let skipDraw = (ovMotion && st.s2Map) || (overview && !ovMotion && st.s3Flat)
+        if skipDraw && !owner { lastT = t0; return }
         defer {
             if Self.logOn {
                 let c = (CACurrentMediaTime() - t0) * 1000; lgN += 1; lgCPU += c; lgMaxCPU = max(lgMaxCPU, c)
@@ -1294,6 +1298,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         if Self.logOn { let g = (t0 - lastT) * 1000; lgMaxGap = max(lgMaxGap, g); if g > 12 { lgLong += 1 } }
         let now = CACurrentMediaTime(), dt = min(0.05, now - lastT); lastT = now
+        if mainPane { updateDiveLook() }                                  // S² のダイブの連動：ダイブ画面のカメラの見る向き（S³ の上の向き）
         if VideoExport.shared.rendering && !VideoExport.shared.liveRun && side == .right && !overview { return }   // 動画を書き出している間は、右の画面を止めて（GPU を書き出しに回す）
         #if os(macOS)
         if owner && HyperLabState.walkModeNow {                          // 1 つの窓の「さんぽ」：さんぽの景色と地図はこの窓で描くので、止めない
@@ -1309,6 +1314,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if mapOnly && !paused { st.tick(dt); st.pullLayers(); st.tickCut(dt) }   // 地図の写し：自分の状態だけ
         if owner && !paused { st.tick(dt); st.tickWalkIdle(now); st.tickSway(dt); st.pullLayers(); st.tickCut(dt); if st.stillFor <= 0.4 { st.tickFollow(dt) }; updateLive(now); tickSound(dt); tickAutoCam(dt); tickCometSpeed(dt); tickAir(dt) }   // 自動の回転・さんぽの層数を読むのは受け持ちの画面（ふだん左。右は同じ状態を描く）
         pace(view, dt)
+        if skipDraw { return }
         let proxy = VideoExport.shared.proxyNow, frozen = (proxy || HyperLabState.paneFreezeNow) && (side == .left || overview || diveWipe)   // プロキシ・左が黒い間：小さい画面は止める（プロキシは大きな画面も粗く）
         if proxy { if Self.keepK == nil { Self.keepK = HyperLabState.renderK }; HyperLabState.renderK = Self.proxyK }
         else if let k = Self.keepK { HyperLabState.renderK = k; Self.keepK = nil }   // 走り終わったら、すぐ元の細かさへ
@@ -1418,7 +1424,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         // 左下の向きの札：つまみの帯が出ている間は毎コマ、ふだんは半秒ごと
         //   6 つ：W-X・W-Y・W-Z・X-Y と、3D のカメラの Y-Z（縦）・X-Z（横）
         let angNow: [Double] = [st.wxDeg, st.wyDeg, st.wzDeg, st.yaw * 180 / .pi, HyperLabState.norm(st.viewPitch) * 180 / .pi, HyperLabState.norm(st.viewYaw) * 180 / .pi]
-        if st.live.angOpen && angNow != st.live.ang { st.live.ang = angNow }
+        if (st.live.angOpen || st.live.angPanel > 0) && angNow != st.live.ang { st.live.ang = angNow }   // 左下のつまみの帯・設定の「4D の向き」が出ている間は毎コマ
         var contM = 0
         for k in 0..<6 where st.contOn[k] { contM |= 1 << k }
         if contM != st.live.contMask { st.live.contMask = contM }
@@ -1625,7 +1631,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             return SIMD4(SIMD3<Float>(simd_normalize(R * (sin(a) * cos(l)) + Up * sin(l) + B * (cos(a) * cos(l)))), 0)
         }
         u.eye = SIMD4(SIMD3<Float>(eye), 1); u.key = dir(-30, 33); u.rim = dir(168, 23)
-        u.camR = SIMD4(SIMD3<Float>(R), 0); u.camU = SIMD4(SIMD3<Float>(Up), 0)
+        u.camR = SIMD4(SIMD3<Float>(R), 0); u.camU = SIMD4(SIMD3<Float>(Up), Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 1000)))   // camU.w：時間（秒。宇宙の布リボンの照り返しの またたき）
         if side == .right && !overview && !diveWipe && dvT == 0 { knifeMVP = u.mvp; knifeStep(u.mvp, knifeSizeOverride ?? paneView?.bounds.size ?? .zero) }   // ナイフ：切り欠きを動かす（このあとの切り方に入る）
         u.g = SIMD4(Float(max(0, st.gloss)), st.glare && st.gloss > 0 ? 1 : 0, 1, 0)
         if side == .right && (st.glareAuto || (!overview && dvT == 0)) { let k = tickGlint(eye, R, Up, { let k = dir(-30, 33); return SIMD3<Double>(Double(k.x), Double(k.y), Double(k.z)) }()); u.g.x *= k; u.g.y *= k; u.eye.w = k }   // 固定の光はそのまま k 倍（eye.w）
@@ -1771,6 +1777,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 var hs = hg; hs.r.z = Float(st.cutPos * Self.R); hs.r.w = Float(st.cut4Axis + (st.sliceFlip < 0 ? 4 : 0))
                 hs.r.y = (st.sliceGapNow == 3 || st.sliceGapNow == 5) && st.cut4Solid ? Float(st.sliceThick * Self.R) : 0   // 宇宙のまま：切り口の厚さのぶんの星
                 drawStars(e, u, hs, slice: true)
+                do {                                                     // 彗星・跡・予定の道が 刃のそばにいれば、切り口の球の上に
+                    let ax = max(0, min(3, st.cut4Axis)), fl = st.sliceFlip, sq = st.sliceQ, wq3 = st.sliceWarp, ballOn = st.cut4Solid
+                    drawSliceWalk(e, u, m) { p in
+                        let v: SIMD4<Double> = m * p; var q = SIMD3<Double>(v.x, v.y, v.z); if ax < 3 { q[ax] = v.w * fl }
+                        return (ballOn ? sq.act(wq3 * q) : q) * Self.SCALE
+                    }
+                }
                 drawSliceAxes(e, u, m)                                   // もとの軸の向き（＋ だけ、細い線）
                 if side == .right && !overview { HyperLabState.rightAxisHit = [:] }   // 切り口だけ：ふつうの軸の札は描かないので、押せる場所も空に（前の画面の札の場所が残って、押すと w と入れかわっていた）
                 return
@@ -1800,9 +1813,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let rigidNow = st.coordModel == 6 && !overview && st.fillOn && rigidK > 0.001 && (!st.cutOn || dvT > 0 || fogCutOK) && st.faceMorph == 0 && !groundNow && st.worldR > 0.9995
                 && simd_length(effTr) < 1e-9 && effCamW - Self.R > effClamp + 1e-6 && !Self.benchSkip.contains("faces") && !Self.fogOff
             let rigidFull = rigidNow && dvT == 0
-            if rigidFull && bassari { drawCutFace4(e, u, m, .zero, dry: true) }     // 面をつかむ仕組みのために描いておく（このあと剛体が上からおおう）
+            if bassari && st.cutFaceNone && side == .right && !overview { HyperLabState.faceHit = nil }   // 輪切りの切り口の面なし：つかむ面もない
+            if rigidFull && bassari && !st.cutFaceNone { drawCutFace4(e, u, m, .zero, dry: true) }     // 面をつかむ仕組みのために描いておく（このあと剛体が上からおおう）
             // ぬった切り口の面（ばっさり・宇宙でない時）：面 → もや → 軸 の順に（面は向こうを隠す。もやは 面の手前の分だけ重ねる）
-            let fogLate = fogNow && fogBass && st.cutOn && st.sliceGapNow == 0
+            let fogLate = fogNow && fogBass && st.cutOn && st.sliceGapNow == 0 && !st.cutFaceNone
             if fogLate { drawCutFace4(e, u, m, .zero) }
             if fogNow {
                 let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
@@ -1833,7 +1847,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
-            if bassari && st.sliceGapNow == 0 && !fogLate && !rigidFull {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
+            if bassari && st.sliceGapNow == 0 && !fogLate && !rigidFull && !st.cutFaceNone {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
             }
             // 地図のカーソルのまわり：殻と網目だけを薄くして、カーソルを目立たせる（星は消さない）。上の地図は、ポリゴンごと抜く穴（holeIn）
@@ -1970,7 +1984,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if multiFam { for r in order { drawFaces(r) }; for r in order { drawWires(r) } } else { for r in order { drawFaces(r); drawWires(r) } }
                 ug = sg; ul = sl
             }
-            if bassari && (1...9).contains(st.sliceGapNow) && !rigidFull {               // ばっさりの切り口の面（ガラス・帯だけ・宇宙のまま・ステンドグラス・宇宙ステンド・ネオン）：殻のあとに重ねる
+            if st.wedgeFaceNow && dvT == 0 && side == .right && !overview && !rigidFull { drawWedgeFaces(e, u) }   // くさびの本体にも、切り口の 2 枚の面（切り口だけと同じ見た目）
+            if bassari && (1...9).contains(st.sliceGapNow) && !rigidFull && !st.cutFaceNone {               // ばっさりの切り口の面（ガラス・帯だけ・宇宙のまま・ステンドグラス・宇宙ステンド・ネオン）：殻のあとに重ねる
                 // 超球を詰めた時：中の超球面の切り口の面も（引きはがす時もいっしょに）
                 drawCutFace4(e, u, m, .zero); if let t = shift { drawCutFace4(e, u, m, t) }
                 for sh in fillCutShells(st.cutPos * Self.R) { drawCutFace4(e, u, m, .zero, inner: sh); if let t = shift { drawCutFace4(e, u, m, t, inner: sh) } }   // 外の面で引きはがす動きを決めてから   // 宇宙のまま・ネオンは面を塗らず、殻の切れ目の輪（ふち）と網目の線が貫く粒だけ。引きはがしても輪がいっしょに動く
@@ -2086,6 +2101,34 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let d = hid * (1 - 2 * st.zwSwapK())
         return 1 + (st.camW / max(0.6, st.camW - d) - 1) * k
     }
+    /// ダイブ画面のカメラが見ている向きを、S³ の上の向き（今いる所に接する 4D の向き）に直して覚える（S² のダイブの連動用）。
+    ///   今いる所のまわりの写し方（wPlace）を 3 本の接する向きで調べて（ヤコビ行列）、カメラの前の向きをそれで割り戻す
+    func updateDiveLook() {
+        guard dvT > 0.5, st.s2Map || st.s3Flat, let w = (wsrc)?() else { HyperLabState.diveLook4 = nil; HyperLabState.diveFrame4 = nil; return }
+        let p = w.pos
+        func tang(_ v: SIMD4<Double>) -> SIMD4<Double>? { let t = v - p * simd_dot(v, p), l = simd_length(t); return l > 1e-9 ? t / l : nil }
+        guard let e1 = tang(w.fwd), let e2r = tang(w.vR) else { HyperLabState.diveLook4 = nil; return }
+        var e2 = e2r - e1 * simd_dot(e2r, e1); e2 = simd_normalize(e2)
+        var e3 = w.vU - p * simd_dot(w.vU, p) - e1 * simd_dot(w.vU, e1) - e2 * simd_dot(w.vU, e2)
+        guard simd_length(e3) > 1e-9 else { HyperLabState.diveLook4 = nil; return }
+        e3 = simd_normalize(e3)
+        let eps = 1e-3, p0 = wPlace(p).0
+        func col(_ e: SIMD4<Double>) -> SIMD3<Double> { (wPlace(simd_normalize(p + e * eps)).0 - p0) / eps }
+        let J = simd_double3x3(columns: (col(e1), col(e2), col(e3)))
+        guard abs(J.determinant) > 1e-12 else { HyperLabState.diveLook4 = nil; return }
+        let (_, rv, uv, b) = camBasis(), Ji = J.inverse
+        func lift(_ v3: SIMD3<Double>) -> SIMD4<Double> { let a = Ji * v3; return e1 * a.x + e2 * a.y + e3 * a.z }
+        let t = lift(-b)
+        HyperLabState.diveLook4 = simd_length(t) > 1e-9 ? simd_normalize(t) : nil
+        // 前・右・上を、今いる所に接する直交する 3 本へ（前を先に、右・上の順に整える）
+        if let f4 = HyperLabState.diveLook4 {
+            var r4 = lift(rv * mirrorX); r4 -= f4 * simd_dot(r4, f4)   // ダイブの画面は左右の鏡：画面の右（3D では −右）を S³ の右に
+            var u4 = lift(uv); u4 -= f4 * simd_dot(u4, f4)
+            if simd_length(r4) > 1e-9 { r4 = simd_normalize(r4); u4 -= r4 * simd_dot(u4, r4)
+                HyperLabState.diveFrame4 = simd_length(u4) > 1e-9 ? (f4, r4, simd_normalize(u4)) : nil
+            } else { HyperLabState.diveFrame4 = nil }
+        } else { HyperLabState.diveFrame4 = nil }
+    }
     func p3Place(_ p: SIMD4<Double>) -> SIMD3<Double> {
         let (_, _, hh) = f3(), c = st.rot4(SIMD4<Double>(0, 0, 0, p.w))
         var v = st.rot4(p)
@@ -2136,6 +2179,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static var glintLo = 5.5, glintHi = 7.5
     static var glintLog = false
     var camLogT = -9.0, railI = 0, railN = 0, railTrailN = 0, railG = -1
+    /// 輪切りの切り口の球の上の彗星（drawSliceWalk）：前のコマの 刃からの距離と場所・彗星が刃を通りぬけた所の光の輪（場所と時刻）
+    var sliceWalkS: Double? = nil, sliceWalkPos: SIMD4<Double>? = nil, slicePings: [(p: SIMD4<Double>, t: Double)] = []
     /// 周の区切りの線：railEnd ＝ 先の線の終わり（−1 は道の終わりまで）、railTail ＝ まだ道の終わりの側を走っている（その先に、道のはじめから railEnd までが続く）、
     ///   railT0 ＝ 区切りの時刻（新しい線が伸びていく・前の周の線が消えていく）、railGhost ＝ 前の周の線
     var railEnd = -1, railTail = false, railT0 = -99.0, railGhost: [SIMD4<Double>] = [], railPrev: [SIMD4<Double>] = []

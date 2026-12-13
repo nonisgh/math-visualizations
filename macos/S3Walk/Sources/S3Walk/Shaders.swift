@@ -599,13 +599,14 @@ void shadeLayer(int kind, int idx, float t, float4 p0, float4 v, thread const La
             la *= nearK * edgeK; em *= nearK * edgeK;
         }
     } else if (kind == 2) {
-        float lat = asin(clamp(q.z, -1.0, 1.0)), lon = atan2(q.y, q.x);
+        float3 qg = float3(dot(u.G0.xyz, q.xyz), dot(u.G1.xyz, q.xyz), dot(u.G2.xyz, q.xyz));   // 網目の枠へ（極の向き・傾き・自転）
+        float lat = asin(clamp(qg.z, -1.0, 1.0)), lon = atan2(qg.y, qg.x);
         float vtw = -sin(t) * p0.w + cos(t) * v.w;                      // 光の向きの w 成分＝赤道の膜（w ＝ 0）に当たる角の cos
         float g = lineProfile(abs(fract(lat / (PI / 6.0) + 0.5) - 0.5) * (PI / 6.0), abs(fract(lon / (PI / 6.0) + 0.5) - 0.5) * (PI / 6.0) * cos(lat), 0.06, pixFoot(t, vtw, 1.0, u), u).x;
         lc = mix(float3(0.3, 0.45, 0.9), float3(0.8, 0.9, 1.0), g); la = (0.08 + 0.4 * g) * (u.pic >= 1 ? u.picLine : 1.0);   // 絵・色の点の時は薄く
     } else {
         float thk = (L.k0 + float(idx / 2)) * L.dlt, wc = cos(thk), st = min(PI / 6.0, L.dlt / max(sin(thk), 1e-3));   // 殻が小さいほど角度で広く（距離で同じに）
-        float3 sp = normalize(q.xyz);
+        float3 sp1 = normalize(q.xyz), sp = float3(dot(u.G0.xyz, sp1), dot(u.G1.xyz, sp1), dot(u.G2.xyz, sp1));   // 網目の枠へ
         float vtw = -sin(t) * p0.w + cos(t) * v.w;
         float2 gg = gridLineS(asin(clamp(sp.z, -1.0, 1.0)), atan2(sp.y, sp.x), length(sp.xy), st, depthW(t, u), pixFoot(t, vtw / max(sin(thk), 1e-3), sin(thk), u), u);
         float g = gg.x;
@@ -846,7 +847,7 @@ inline float4 sceneMain(VOut in, constant Uni& u, constant Mk* mk, constant floa
             for (int k = 0; k < 2; k++) {
                 float t = gmod(k == 0 ? phiW - dt : phiW + dt, 2.0 * PI);
                 if (t > 0.002 && t < u.maxD) {
-                    float4 q = cs * E1 + (k == 0 ? -sd : sd) * E2; float3 sp = normalize(q.xyz);
+                    float4 q = cs * E1 + (k == 0 ? -sd : sd) * E2; float3 sp1 = normalize(q.xyz), sp = float3(dot(u.G0.xyz, sp1), dot(u.G1.xyz, sp1), dot(u.G2.xyz, sp1));
                     float sk = sin(thk);
                     float2 g = gridLineS(asin(clamp(sp.z, -1.0, 1.0)), atan2(sp.y, sp.x), length(sp.xy), st, depthW(t, u), pixFoot(t, sd * amp / max(sk, 1e-3), sk, u), u);
                     if (g.x > 0.01 || (u.glow > 0.0 && g.y > 0.02)) L.lt[s * 2 + k] = t;   // 線（か、そのまわりの光）にかかる時だけ

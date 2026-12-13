@@ -228,7 +228,7 @@ struct HLCutButton<C: View>: View {
             .onTapGesture { st.cutOn.toggle(); st.armPoly(); st.bump() }
             .onLongPressGesture(minimumDuration: 0.45) { open = true }
             .hlOnRightClick { open = true }
-            .help("押す：断面カットの入・切。右クリック・長押し：切るの設定（くさび・平面・4D、切る角度など。右のパネルの「切る」と同じ）")
+            .help("押す：断面カットの入・切。右クリック・長押し：切るの設定（くし切り・輪切り、切る角度など。右のパネルの「切る」と同じ）")
             .popover(isPresented: $open, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 9) { content() }
                     .environment(\.hlVertical, true)

@@ -1105,6 +1105,15 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
         float da = abs(fract(ga + 0.5) - 0.5) / max(fwidth(ga), 1e-4);
         float db = abs(fract(gb + 0.5) - 0.5) / max(fwidth(gb), 1e-4) + far;
         float dc = abs(fract(gc + 0.5) - 0.5) / max(fwidth(gc), 1e-4) + far;
+        // 切り口の面が 網目の面（経線の面 φ ＝ 一定 など）とぴったり重なる時（物体に固定のくし切りで 位置 0°・開き 90° など）：
+        //   その網目の線は 面を貫かず 面の中に寝ている（殻の切れ目の輪と同じ線）。点にならないので 数えない
+        //   （数えると 線までの距離がどこでも 0 になって、粒と はしごの段が 帯ぜんたいに広がり、白く太く光る）。
+        //   見分け方：面の上で網目の番号が 1 画素にどれだけ変わるか ÷ ふつうに貫く時の変わり方（＝ 面と網目の面の角度の sin）
+        float apx = max(length(fwidth(pu)), 1e-7), sch = max(length(pu.xyz), 0.02);
+        float refA = M0 / M_PI_F * apx / sch, refB = M0 / (2.0 * M_PI_F) * apx / max(sch * sin(thu), 0.02);
+        da += (1.0 - smoothstep(0.03, 0.10, fwidth(ga) / refA)) * 99.0;
+        db += (1.0 - smoothstep(0.03, 0.10, fwidth(gb) / refB)) * 99.0;
+        dc += (1.0 - smoothstep(0.03, 0.10, fwidth(gc) / length(float2(refA, refB)))) * 99.0;
         // 経度・円錐の面の網目：アナからの角度 χ と、面のまわりの角度
         float ch = acos(clamp(pu.w, -1.0, 1.0)), ph0 = float(i) * M_PI_F / float(n);
         float ps = fam == 1 ? atan2(pu.z, pu.x * cos(ph0) + pu.y * sin(ph0)) : atan2(pu.y, pu.x);
@@ -1224,6 +1233,29 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
                 col = mix(col, mix(sc, float3(1.0), 0.3) * bk, max(rung * 0.45, ring * 0.55) * cut);
                 a = max(mix(roundA, max(fill, rimA), cut), max(rung * 0.45, ring * 0.55) * cut) * bk;
                 a *= 1.0 - clamp(s.g.y - 1.0, 0.0, 0.45);              // 宇宙の布のリボン：ばっさりの面の上で少しすける（g.y ＝ 1 ＋ すける割合）
+                if (s.g.z > 0.0) {                                         // 宇宙の布のリボン：星の光が映る照り返し（g.z ＝ 強さ）
+                    float3 nn2 = normalize(in.n), vv2 = normalize(u.eye.xyz - in.wp);
+                    if (dot(nn2, vv2) < 0.0) nn2 = -nn2;
+                    float3 rf = reflect(-vv2, nn2);
+                    // 1. 空の照り返し：映る向きが画面の上（空）ほど 青白いつや。その中に 白く光る照り返しの筋
+                    float up = dot(rf, normalize(u.camU.xyz - 0.35 * u.camR.xyz));
+                    float sheen = smoothstep(0.05, 0.85, up) * 0.32;
+                    float spec = pow(clamp(up, 0.0, 1.0), 28.0) * 0.9;
+                    // 2. 星の映り込み：帯の上を まばらな白い点が光って またたく（点は画面で 2〜3 画素。場所で決まるので 回すと流れる）
+                    float px2 = max(length(dfdx(in.wp)), length(dfdy(in.wp)));
+                    float cell = 1.0 / 45.0;
+                    float3 q = floor(in.wp / cell);
+                    float h = fract(sin(dot(q, float3(127.1, 311.7, 74.7))) * 43758.5453);
+                    float3 cc = (q + 0.5 + 0.3 * (float3(fract(h * 13.1), fract(h * 71.7), fract(h * 37.3)) - 0.5)) * cell;
+                    float rd = max(0.16 * cell, 1.4 * px2);
+                    float spk = step(0.88, h) * (1.0 - smoothstep(0.35 * rd, rd, length(in.wp - cc)));
+                    float tw = 0.45 + 0.55 * sin(u.camU.w * (1.6 + 1.4 * h) + h * 40.0);
+                    float onBand = clamp(a / max(bk, 1e-3), 0.0, 1.0);    // 帯の上だけ
+                    float3 sky = float3(0.6, 0.75, 1.0);
+                    col = mix(col, sky * bk, sheen * s.g.z * onBand) + float3(1.0) * spec * s.g.z * onBand * bk;
+                    col = mix(col, float3(1.0) * bk, clamp(spk * tw * s.g.z, 0.0, 1.0) * onBand);
+                    a = max(a, clamp(spk * tw * s.g.z, 0.0, 1.0) * onBand * bk);
+                }
             }
         }
         if (fam == 0 && fgl > 0.0) {                                   // 色の場の網目：殻の網目の線も うっすら（平行に近いと 切り口の球は 殻そのものの形）。宇宙・リボン・ネオンのどれも

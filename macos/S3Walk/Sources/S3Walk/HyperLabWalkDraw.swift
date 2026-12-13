@@ -850,3 +850,222 @@ extension HyperLabRenderer {
         return acos(max(-1, min(1, -simd_dot(ta, tb) / (la * lb))))
     }
 }
+
+// 輪切りの切り口の球の上の 彗星・跡・予定の道
+extension HyperLabRenderer {
+    /// 刃のそばと見なす厚さ（R に対する割合）：この中にいる彗星・跡・予定の道を、切り口の球へ落として描く
+    static let sliceWalkEps = 0.03
+    /// 輪切りの切り口の球の上の 彗星・跡・予定の道（薄赤の線・矢印）。
+    ///   切り口は厚さのない超平面なので、彗星の道（大きな円）は ふつう 2 点で刺さるだけ。そこで 刃のすぐそば（半径の sliceWalkEps 倍まで）を
+    ///   切り口の球へまっすぐ落として描く：刺さるだけの所は 光る点、道が刃の中に寝ている所（W-X の円を z′ ＝ 0 で切る など）は 球の上の長い線。
+    ///   彗星が刃を通りぬけた瞬間は、その場所に 広がる光の輪をしばらく残す（一瞬でも見のがさない）。
+    ///   place：切り口の上の点（物体の 4D）→ 画面の 3D。fade：全体の濃さ（引きはがす途中）
+    func drawSliceWalk(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, fade: Float = 1, place: (SIMD4<Double>) -> SIMD3<Double>) {
+        guard st.walk, fade > 0.01, let src = wsrc else { return }
+        let wk = src()
+        let R: Double = Self.R, rr: Double = R * walkK, c: Double = st.cutPos * R, eps: Double = Self.sliceWalkEps * R
+        let ax: Int = max(0, min(3, st.cut4Axis)), rho2: Double = rr * rr - c * c
+        guard rho2 > 1e-6 else { return }
+        let rho: Double = rho2.squareRoot(), mi = m.inverse, cb = camBasis()
+        let eye: SIMD3<Double> = cb.0, Rv: SIMD3<Double> = cb.1, Uv: SIMD3<Double> = cb.2
+        var e4 = SIMD4<Double>(0, 0, 0, 0); e4[ax] = 1
+        let nb: SIMD4<Double> = simd_normalize(mi * e4)                  // 刃の法線（物体の 4D）
+        let C3: SIMD3<Double> = place(mi * (e4 * c)), ball: Double = rho * Self.SCALE
+        let inside: Bool = simd_length(eye - C3) < ball                 // 中から見る：表も裏もない
+        func sOf(_ p: SIMD4<Double>) -> Double { let v: SIMD4<Double> = m * (p * rr); return v[ax] - c }
+        func snap(_ p: SIMD4<Double>) -> SIMD4<Double> {
+            var v: SIMD4<Double> = m * (p * rr); v[ax] = 0
+            let l: Double = simd_length(v); if l > 1e-9 { v *= rho / l }
+            v[ax] = c; return mi * v
+        }
+        // 画面の点と、表（こちら側）か裏か（裏は少し暗く）。球の面から ほんの少し目の方へ浮かせる
+        func scr(_ p: SIMD4<Double>) -> (SIMD3<Double>, Float) {
+            let P0: SIMD3<Double> = place(snap(p)), te: SIMD3<Double> = eye - P0, l: Double = simd_length(te)
+            let P: SIMD3<Double> = l > 1e-9 ? P0 + te * (0.012 / l) : P0
+            if inside { return (P, 1) }
+            let d: SIMD3<Double> = P0 - C3, ld: Double = simd_length(d), ec: SIMD3<Double> = eye - C3, le: Double = simd_length(ec)
+            let f: Double = ld > 1e-9 && le > 1e-9 ? simd_dot(d, ec) / (ld * le) : 1
+            return (P, Float(0.4 + 0.6 * smoothstep(-0.15, 0.1, f)))
+        }
+        func vis(_ s: Double) -> Float { Float(1 - smoothstep(0.45 * eps, eps, abs(s))) }
+        func nearK(_ P: SIMD3<Double>) -> Double { max(0.05, min(1, simd_length(eye - P) / 7.5)) }
+        struct Pt { var P: SIMD3<Double>; var a: Float; var t: Float; var p: SIMD4<Double> }
+        var dots: [(pt: Pt, k: Float)] = []                             // 刺さるだけの所（点）
+        // 点の列のうち 刃のそばにいる所だけを、切り口の球の上の線に（a：刃からの近さ・t：列の中の進み 0〜1）
+        func runs(_ pts: [SIMD4<Double>], hits: Bool) -> [[Pt]] {
+            var out: [[Pt]] = [], cur: [Pt] = []
+            guard pts.count >= 2 else { return out }
+            let n1 = Float(max(1, pts.count - 1))
+            func mk(_ i: Int, _ f: Double, _ s: Double) -> Pt {
+                let q: SIMD4<Double> = simd_normalize(pts[i] + (pts[i + 1] - pts[i]) * f), sc = scr(q)
+                return Pt(P: sc.0, a: vis(s) * sc.1, t: (Float(i) + Float(f)) / n1, p: q)
+            }
+            func close() { if cur.count > 1 { out.append(cur) }; cur = [] }
+            var sa: Double = sOf(pts[0])
+            for i in 0..<(pts.count - 1) {
+                let s0: Double = sa, sb: Double = sOf(pts[i + 1]); sa = sb
+                let seg: Double = simd_length(pts[i + 1] - pts[i])
+                if seg > 0.3 { close(); continue }                        // 飛んだ所はつながない
+                var t0 = 0.0, t1 = 1.0
+                if abs(sb - s0) < 1e-12 { if abs(s0) >= eps { t1 = -1 } }
+                else { let ta: Double = (-eps - s0) / (sb - s0), tb: Double = (eps - s0) / (sb - s0); t0 = max(0, min(ta, tb)); t1 = min(1, max(ta, tb)) }
+                if t1 - t0 < 1e-9 { close(); continue }
+                if t0 > 0 || cur.isEmpty { close(); cur = [mk(i, t0, s0 + (sb - s0) * t0)] }
+                if s0 * sb < 0 {
+                    let tc: Double = -s0 / (sb - s0)
+                    if tc > t0 + 1e-6 && tc < t1 - 1e-6 {
+                        let pt = mk(i, tc, 0); cur.append(pt)
+                        // 刺さり方（刃に対する角度の sin）：寝ている線は点にしない（線で見える）
+                        if hits { let k = Float(smoothstep(0.03, 0.2, abs(sb - s0) / max(1e-12, seg * rr))); if k > 0.01 { dots.append((pt, k)) } }
+                    }
+                }
+                cur.append(mk(i, t1, s0 + (sb - s0) * t1))
+                if t1 < 1 { close() }
+            }
+            close()
+            return out
+        }
+        var solid: [HLVert] = [], glow: [HLVert] = []
+        func hv(_ x: SIMD3<Double>, _ col: SIMD4<Float>) -> HLVert { HLVert(p: SIMD4<Float>(SIMD3<Float>(x), 1), n: .zero, c: col) }
+        func strip(_ run: [Pt], _ w: Double, add: Bool, _ col: (Pt) -> SIMD4<Float>) {
+            var prev: (l: SIMD3<Double>, r: SIMD3<Double>, c: SIMD4<Float>)? = nil
+            for i in run.indices {
+                let a: SIMD3<Double> = run[max(0, i - 1)].P, b: SIMD3<Double> = run[min(run.count - 1, i + 1)].P, p: SIMD3<Double> = run[i].P
+                var sd: SIMD3<Double> = simd_cross(b - a, eye - p); let l: Double = simd_length(sd)
+                sd = l < 1e-12 ? .zero : sd * (w * nearK(p) / l)
+                var cc: SIMD4<Float> = col(run[i]); cc.w *= fade
+                let l0: SIMD3<Double> = p - sd, r0: SIMD3<Double> = p + sd
+                if let pv = prev {
+                    let q: [HLVert] = [hv(pv.l, pv.c), hv(pv.r, pv.c), hv(r0, cc), hv(pv.l, pv.c), hv(r0, cc), hv(l0, cc)]
+                    if add { glow += q } else { solid += q }
+                }
+                prev = (l0, r0, cc)
+            }
+        }
+        // 画面を向いた丸い光（まん中 col、ふちは透明）
+        func disc(_ P: SIMD3<Double>, _ r: Double, _ col: SIMD4<Float>, add: Bool) {
+            var cc = col; cc.w *= fade
+            let rim = SIMD4<Float>(col.x, col.y, col.z, 0), N = 20
+            for j in 0..<N {
+                let f0: Double = Double(j) / Double(N) * 2 * .pi, f1: Double = Double(j + 1) / Double(N) * 2 * .pi
+                let q: [HLVert] = [hv(P, cc), hv(P + (Rv * cos(f0) + Uv * sin(f0)) * r, rim), hv(P + (Rv * cos(f1) + Uv * sin(f1)) * r, rim)]
+                if add { glow += q } else { solid += q }
+            }
+        }
+        let tw: Double = st.trailW
+        // 1. 先に描く道（薄赤のレール）。無ければ 予定の道そのもの
+        var plan: [SIMD4<Double>] = wk.plan
+        if let f = plan.first, simd_length(f - wk.pos) > 1e-6 { plan.insert(wk.pos, at: 0) }
+        let railed: Bool = st.railOn && wk.rail.count >= 2
+        let redPts: [SIMD4<Double>] = railed ? wk.rail : (st.planOn ? plan : [])
+        for run in runs(redPts, hits: true) {
+            strip(run, 0.05 * tw, add: false) { SIMD4<Float>(1.0, 0.45, 0.5, 0.16 * $0.a) }
+            strip(run, 0.016 * tw, add: false) { SIMD4<Float>(1.0, 0.62, 0.66, 0.85 * $0.a) }
+        }
+        let redDots = dots; dots = []
+        // 2. 歩いた跡（色は「跡の色」。先に道を描く時は 彗星の色）
+        var pts: [SIMD4<Double>] = wk.trail
+        if pts.count > 3000 { let k: Double = Double(pts.count) / 3000, src0 = pts; pts = (0..<3000).map { src0[min(src0.count - 1, Int(Double($0) * k))] } }
+        pts.append(wk.pos)
+        let cometLine: Bool = railed || st.trailCol == 3
+        func trailCol(_ pt: Pt, _ bright: Float) -> SIMD3<Float> {
+            if cometLine { return bright > 1.1 ? SIMD3<Float>(0.42, 0.93, 0.90) : SIMD3<Float>(0.12, 0.85, 0.82) }
+            let t2 = SIMD3<Float>(repeating: pt.t * pt.t)
+            switch st.trailCol {
+            case 1: return simd_mix(SIMD3<Float>(0.62, 0.74, 0.95), SIMD3<Float>(1.0, 1.0, 1.0), t2) * (bright * 1.1)
+            case 2:
+                let q = pt.p, wq = SIMD4<Double>(pow(q.x, 4), pow(q.y, 4), pow(q.z, 4), pow(q.w, 4)), sw: Double = max(1e-9, wq.x + wq.y + wq.z + wq.w)
+                var a = SIMD3<Float>(0, 0, 0); for k in 0..<4 { a += Self.axisCol[k] * Float(wq[k] / sw) }
+                return simd_mix(a * 1.1, simd_mix(a, SIMD3<Float>(repeating: 1), SIMD3<Float>(repeating: 0.3)) * 1.25, t2) * bright
+            default: return simd_mix(SIMD3<Float>(1.0, 0.30, 0.62), SIMD3<Float>(1.0, 0.97, 0.80), t2) * bright
+            }
+        }
+        for run in runs(pts, hits: true) {
+            strip(run, 0.05 * tw, add: false) { SIMD4<Float>(trailCol($0, 1.0), 0.22 * $0.a * (cometLine ? 1 : 0.45 + 0.55 * $0.t)) }
+            strip(run, 0.016 * tw, add: false) { SIMD4<Float>(trailCol($0, 1.2), $0.a * (cometLine ? 1 : 0.45 + 0.55 * $0.t)) }
+            if cometLine { strip(run, 0.005 * tw, add: false) { SIMD4<Float>(0.88, 1.0, 0.98, 0.9 * $0.a) } }
+        }
+        // 刺さるだけの所：光る点（薄赤の道・跡）
+        for d in redDots {
+            disc(d.pt.P, 0.05 * nearK(d.pt.P), SIMD4<Float>(1.0, 0.5, 0.55, 0.5 * d.k * d.pt.a), add: true)
+            disc(d.pt.P, 0.016 * nearK(d.pt.P), SIMD4<Float>(1.0, 0.8, 0.82, d.k * d.pt.a), add: false)
+        }
+        for d in dots {
+            let c3 = trailCol(d.pt, 1.2)
+            disc(d.pt.P, 0.06 * nearK(d.pt.P), SIMD4<Float>(c3, 0.6 * d.k * d.pt.a), add: true)
+            disc(d.pt.P, 0.02 * nearK(d.pt.P), SIMD4<Float>(simd_mix(c3, SIMD3<Float>(repeating: 1), SIMD3<Float>(repeating: 0.5)), d.k * d.pt.a), add: false)
+        }
+        // 3. 予定の道の矢印：道が切り口の球に乗っている所だけ（球の面に寝かせた「く」の字。道の上に止まっていて、彗星が通りぬけていく）
+        if st.planOn && plan.count >= 2 {
+            var cum: [Double] = [0]; cum.reserveCapacity(plan.count)
+            for i in 1..<plan.count { cum.append(cum[i - 1] + simd_length(plan[i] - plan[i - 1])) }
+            let total: Double = cum[cum.count - 1], gap = 0.078, h = 0.026
+            var u: Double = (wk.dist / gap).rounded(.up), count = 0
+            let acol = Self.beadPalette[3]
+            while count < 400 {
+                let d: Double = u * gap - wk.dist; u += 1; count += 1
+                if d >= total { break }
+                var lo = 1, hi = cum.count - 1
+                while lo < hi { let mid = (lo + hi) / 2; if cum[mid] < d { lo = mid + 1 } else { hi = mid } }
+                let j = lo, ca: Double = cum[j - 1], cbn: Double = cum[j], f: Double = cbn > ca ? max(0, min(1, (d - ca) / (cbn - ca))) : 0
+                let p: SIMD4<Double> = simd_normalize(plan[j - 1] + (plan[j] - plan[j - 1]) * f)
+                let near0 = vis(sOf(p)) * Float(smoothstep(0.03, 0.09, d)); if near0 < 0.02 { continue }
+                var t4: SIMD4<Double> = plan[j] - plan[j - 1]; t4 -= p * simd_dot(t4, p)
+                let lt: Double = simd_length(t4); if lt < 1e-12 { continue }; t4 /= lt
+                var tin: SIMD4<Double> = t4 - nb * simd_dot(t4, nb)               // 道の向きのうち 刃の中の分
+                let lin: Double = simd_length(tin); if lin < 0.3 { continue }; tin /= lin
+                let ride = Float(smoothstep(0.3, 0.8, lin))                       // 球に乗っている所ほど はっきり
+                var n4 = SIMD4<Double>(0, 0, 0, 0), bl = 0.0                      // 横の向き：球の面の中で 道と直角
+                for k in 0..<4 {
+                    var v = SIMD4<Double>(0, 0, 0, 0); v[k] = 1
+                    v -= p * simd_dot(v, p); v -= nb * simd_dot(v, nb); v -= tin * simd_dot(v, tin)
+                    let l: Double = simd_length(v); if l > bl { bl = l; n4 = v / l }
+                }
+                if bl < 1e-6 { continue }
+                let tip = scr(simd_normalize(p + tin * h)), wl = scr(simd_normalize(p - tin * (h * 0.5) + n4 * (h * 0.75))), wr = scr(simd_normalize(p - tin * (h * 0.5) - n4 * (h * 0.75)))
+                let al: Float = near0 * ride * tip.1
+                let run: [Pt] = [Pt(P: wl.0, a: al, t: 1, p: p), Pt(P: tip.0, a: al, t: 1, p: p), Pt(P: wr.0, a: al, t: 1, p: p)]
+                strip(run, 0.03 * tw, add: true) { SIMD4<Float>(acol.x, acol.y, acol.z, 0.3 * $0.a) }
+                strip(run, 0.011 * tw, add: false) { SIMD4<Float>(acol.x, acol.y, acol.z, 0.95 * $0.a) }
+            }
+        }
+        // 4. 彗星：刃のそばに来たら 切り口の球の上に（近いほど明るい）
+        let sNow: Double = sOf(wk.pos), hsc = scr(wk.pos), ha: Float = vis(sNow) * (0.7 + 0.3 * hsc.1), hk: Double = nearK(hsc.0)   // 彗星は 球の裏がわにいても あまり暗くしない（どこにいるか見失わない）
+        if ha > 0.01 {
+            disc(hsc.0, 0.42 * hk, SIMD4<Float>(0.35, 0.8, 1.0, 0.45 * ha), add: true)
+            disc(hsc.0, 0.17 * hk, SIMD4<Float>(0.7, 0.95, 1.0, 0.9 * ha), add: true)
+            disc(hsc.0, 0.06 * hk, SIMD4<Float>(1, 1, 1, ha), add: false)
+        }
+        // 5. 通りぬけた瞬間：その場所に 広がる光の輪を 1.6 秒（一瞬で通っても見える）
+        let now: Double = nowT
+        if let ps = sliceWalkS, let pp = sliceWalkPos {
+            let mv: Double = simd_length(pp - wk.pos)
+            if mv < 0.2 && ps * sNow < 0 && abs(sNow - ps) > max(1e-7, 0.15 * rr * mv) { slicePings.append((wk.pos, now)); if slicePings.count > 6 { slicePings.removeFirst() } }
+        }
+        sliceWalkS = sNow; sliceWalkPos = wk.pos
+        slicePings.removeAll { now - $0.t > 1.6 || now < $0.t }
+        for pg in slicePings {
+            let age: Double = (now - pg.t) / 1.6, sc = scr(pg.p), k: Double = nearK(sc.0)
+            let al = Float((1 - age) * (1 - age)) * sc.1, rad: Double = (0.06 + 0.5 * age.squareRoot()) * k
+            let ring: [Pt] = (0...48).map { (j: Int) -> Pt in
+                let f: Double = Double(j) / 48 * 2 * .pi
+                return Pt(P: sc.0 + (Rv * cos(f) + Uv * sin(f)) * rad, a: al, t: 1, p: pg.p)
+            }
+            strip(ring, 0.035, add: true) { SIMD4<Float>(0.45, 0.85, 1.0, 0.5 * $0.a) }
+            strip(ring, 0.01, add: false) { SIMD4<Float>(0.85, 1.0, 1.0, 0.9 * $0.a) }
+            disc(sc.0, 0.2 * k, SIMD4<Float>(0.6, 0.9, 1.0, 0.6 * al), add: true)
+        }
+        guard !solid.isEmpty || !glow.isEmpty else { return }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        func draw(_ tri: [HLVert], _ pipe: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
+            guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+            e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
+            e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+        // ふさがった球（黒）の裏がわにいる時も、うっすら透かして見せる
+        let dimS: [HLVert] = solid.map { var t = $0; t.c.w *= 0.25; return t }, dimG: [HLVert] = glow.map { var t = $0; t.c.w *= 0.25; return t }
+        draw(dimS, alphaPipe, depthAlways); draw(dimG, tunAddPipe, depthAlways)
+        draw(solid, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
+    }
+}

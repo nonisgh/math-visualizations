@@ -353,6 +353,25 @@ extension Renderer {
     }
     /// 停止：道も自走も止める。道の設定は残るので、「歩く」でその場から続けられる
     func stopWalking() { pathMode = .none; walking = false; roaming = false }
+    /// 道の ① に立って、② の方を向く（大円のプリセット：アナ極から歩いて行く分の余計な跡を作らず、輪の上だけを回る）。
+    ///   跡・周回はアナ極に戻した時と同じく まっさらに（目印は残す）。体の上は z（天）を残し、なければ y・w・x の順に
+    func resetOnRoute(_ route: CustomRoute) {
+        resetNorth()
+        let pts = route.pts.filter { $0.p.count == 4 }.map { nrm(V4($0.p[0], $0.p[1], $0.p[2], $0.p[3])) }
+        guard let A = pts.first else { return }
+        guard let B = pts.dropFirst().first(where: { dot4($0, A) < cos(0.002) }) else { return }
+        var f = B - A * dot4(B, A)
+        if simd_length(f) < 1e-6 {                                     // ② が ① のちょうど反対側：今の前（x）から
+            f = V4(1, 0, 0, 0) - A * A.x; if simd_length(f) < 1e-6 { f = V4(0, 1, 0, 0) - A * A.y }
+        }
+        f = nrm(f)
+        func cut(_ v: V4, _ o: [V4]) -> V4 { var t = v; for e in o { t -= e * dot4(t, e) }; return t }
+        let cands: [V4] = [V4(0, 0, 1, 0), V4(0, 1, 0, 0), V4(0, 0, 0, 1), V4(1, 0, 0, 0)]
+        let u = nrm(cands.map { cut($0, [A, f]) }.first { simd_length($0) > 0.3 } ?? cut(V4(0, 0, 1, 0), [A, f]))
+        var r = nrm(cands.map { cut($0, [A, f, u]) }.max { simd_length($0) < simd_length($1) }!)
+        if simd_double4x4(rows: [r, u, f, A]).determinant < 0 { r = -r }  // アナ極の体（右 y・上 z・前 x）と同じ向きの組
+        cam.w = Walker(p: A, r: r, u: u, f: f); orthoFrame(&cam.w); cam.az = 0; cam.el = 0
+    }
     func startCustom(_ route: CustomRoute, flow: Bool = false, checkpoints: Bool = true) {
         lastMode = .custom; lastRoute = route; lastFlow = flow; lastChk = checkpoints
         var pts: [V4] = [], names: [String] = [], src: [Int] = []
@@ -911,10 +930,10 @@ struct CustomRoutePanel: View {
             HStack(spacing: 6) { Text(String(format: "曲がり %.0f°", roamTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $roamTurn, in: 15...150, step: 5) }
                 .help("1 つの点で向きを変える角度の大きさ（その 3〜10 割で、でたらめに）。小さいとゆったり、大きいとくねくね")
             Text("飛び回る：歩きながら、少し先（30〜65°）の点をその場で選び、なめらかな曲線でつないで、終わりなく飛び回る。曲げる向きは上下左右どこへでも（S³ の中を 3 次元に）。予定の道で、行く先が見える").font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
-            Text("丸い大円（押すと作って歩く。同じ名前の地図でまん丸）").font(.caption)
+            Text("丸い大円（押すと作って、輪の上の ① から歩く。同じ名前の地図でまん丸）").font(.caption)
             WalkLine(spacing: 6) {
                 ForEach(RouteStore.circles.indices, id: \.self) { k in
-                    Button(RouteStore.circles[k].0) { let r = model.r, rt = store.addCircle(k); r.resetNorth(); r.startCustom(rt); model.changed() }
+                    Button(RouteStore.circles[k].0) { let r = model.r, rt = store.addCircle(k); r.resetOnRoute(rt); r.startCustom(rt); model.changed() }
                 }
                 Button("フルセット") { let r = model.r, rt = store.addFullSet(); r.resetNorth(); r.startCustom(rt); model.changed() }.help("6 本の大円を順に 1 周ずつ（27 点）")
             }.controlSize(.small).buttonStyle(.bordered)
