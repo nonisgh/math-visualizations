@@ -21,8 +21,11 @@ extension OrigamiState {
     static let ptAxisCol: [UInt32] = [0xff5d6c, 0x3ddc84, 0x56a8ff, 0xb07cff]      // x y z w
 
     /// 入力を座標に（1 より大きい数は小数に：443→0.443、12→0.12、2→0.2。数でなければ 0）
+    ///   0 で始まる点なしの数は「0.」のあと（2026-12-11）：01→0.1、012→0.12、−05→−0.5。1 はそのまま 1
     static func normPt(_ s: String) -> Double {
-        let t = s.replacingOccurrences(of: "−", with: "-").filter { "0123456789.eE+-".contains($0) }
+        var t = s.replacingOccurrences(of: "−", with: "-").filter { "0123456789.eE+-".contains($0) }
+        let sg = t.hasPrefix("-") ? "-" : "", body = t.drop(while: { $0 == "-" || $0 == "+" })
+        if body.count >= 2, body.first == "0", body.allSatisfy({ $0.isASCII && $0.isNumber }) { t = sg + "0." + body.dropFirst() }
         guard var v = Double(t), v.isFinite else { return 0 }
         let a = abs(v)
         if a > 1 { let digits = floor(log10(floor(a))) + 1; v /= pow(10, digits) }
@@ -161,13 +164,13 @@ struct PointAdder: View {
     var vals: [Double] { tx.map(OrigamiState.normPt) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("頂点が ±1 の座標です（中心が 0）。1 より大きい数は小数に直します：443→0.443、12→0.12、2→0.2").font(.caption2).foregroundStyle(UIC.sub)
+            Text("頂点が ±1 の座標です（中心が 0）。1 より大きい数は小数に直します：443→0.443、12→0.12、2→0.2。0 で始めると 0. のあと：01→0.1、012→0.12（1 は 1 のまま）").font(.caption2).foregroundStyle(UIC.sub)
             HStack(spacing: 6) {
                 ForEach(0..<4, id: \.self) { k in
                     HStack(spacing: 2) {
                         Text(["x", "y", "z", "w"][k]).font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundStyle(OrigamiState.rgbColor(OrigamiState.ptAxisCol[k]))
                         TextField("0", text: $tx[k]).textFieldStyle(.roundedBorder).font(.system(size: 11, design: .monospaced))
-                            .frame(minWidth: 40).focused($focus, equals: k).onSubmit(add)
+                            .frame(minWidth: 40).focused($focus, equals: k).onSubmit { tidy(k); add() }
                     }
                 }
             }
@@ -186,6 +189,17 @@ struct PointAdder: View {
             }
             if !st.ptStatus.isEmpty { Text(st.ptStatus).font(.caption2).foregroundStyle(.green.opacity(0.85)) }
         }
+        .onChange(of: focus) { old, new in if let old, old < 4, old != new { tidy(old) } }   // 離れた箱の数を直す
+    }
+    /// 箱の中の数も直す（2026-12-11）：1 より大きい数は、Tab・ほかを押してフォーカスが外れた時に、箱の中で小数に（2→0.2、443→0.443）
+    func tidy(_ k: Int) {
+        let t = tx[k].replacingOccurrences(of: "−", with: "-").trimmingCharacters(in: .whitespaces)
+        let lead0 = t.drop(while: { $0 == "-" || $0 == "+" }).count >= 2 && t.drop(while: { $0 == "-" || $0 == "+" }).first == "0" && !t.contains(".")
+        guard let v = Double(t), v.isFinite, abs(v) > 1 || lead0 else { return }
+        let n = OrigamiState.normPt(t)
+        var out = String(format: "%.6f", n); while out.hasSuffix("0") { out.removeLast() }; if out.hasSuffix(".") { out.removeLast() }
+        if out == "-0" { out = "0" }
+        tx[k] = out
     }
     func add() {
         st.addPt(vals, color, name.trimmingCharacters(in: .whitespaces))

@@ -68,6 +68,79 @@ final class OrigamiState: ObservableObject {
     @Published var spinXY = false
     @Published var spinXZ = false
     @Published var spinYZ = false
+    // 二重回転（2026-12-11）：たがいに直角な 2 つの面（X-Y と Z-W・X-Z と Y-W・Y-Z と X-W）を同時に回し続ける。
+    //   今の向きに、形の面の回転を少しずつかけていく（M・R・R → 6 つの角度に分け直す。軸をつまんで回すのと同じ）ので、どの向きからでも本当の二重回転。
+    //   速さの比が 1 : 1 ならクリフォード回転（等傾斜：どの点も同じ角度だけ大円を走り、止まる点がない）。組み上がっている時だけ回す
+    @Published var spinDbl = false
+    @Published var spinDblKind = 0 {                                // 回す 2 つの面（dblPlanes の番号）
+        didSet {                                                    // 面を変える時：それまで回った分は「前の分」に入れて、角度は 0 から数え直す
+            guard spinDblKind != oldValue, spinAny else { return }
+            spinBase = spinBase * dblD(oldValue); dblA = 0; dblB = 0; spinUpdate()
+        }
+    }
+    // 4D 仮想カメラ（2026-12-11、ユーザー「二重回転の時の怒涛のスライダーが気になる」）：形の軸で回す分（二重回転・ダイブで壁をこえる）を、
+    //   6 つのスライダーに書き直さずに、別に持つ（spinM）。向き ＝ 3D の回転・4D の回転（スライダー）・形の回り（spinM）。
+    //   スライダーは「どこから見るか」だけを表し、二重回転中は動かない。切ると、今の向きのままスライダーに書き直す（絵は動かない）。
+    //   向きを決める操作（どこから見る・プリセット・展開・往復・巡回）の時は、形の回りをスライダーに書き直してから動く（なめらかに、形の回りは 0 へ）
+    @Published var vcamOn = true { didSet { if !vcamOn && oldValue { spinFold() }; uiChanged() } }
+    var spinBase = matrix_identity_double4x4, spinM = matrix_identity_double4x4, spinAny = false   // 前の分・全部（前の分 × 今の面の角度）・回りがあるか
+    var dblA = 0.0, dblB = 0.0                                      // 今の面の組み合わせで回った角度（1 つめの面・2 つめの面）
+    func dblD(_ kind: Int) -> simd_double4x4 { let pl = Self.dblPlanes[max(0, min(2, kind))]; return Self.R(pl.i, pl.j, dblA) * Self.R(pl.k, pl.l, dblB) }
+    func spinUpdate() { spinM = spinBase * dblD(spinDblKind) }
+    /// 形の回りを 0 に（すぐ。絵は動く）
+    func spinZero() { guard spinAny else { return }; spinBase = matrix_identity_double4x4; spinM = matrix_identity_double4x4; dblA = 0; dblB = 0; spinAny = false; rotRev += 1; updateMats(); uiChanged() }
+    /// 形の回りを、スライダーに書き直す（絵は動かない。スライダーの数は変わる）
+    func spinFold() {
+        guard spinAny else { return }
+        updateMats(); let M = m4
+        spinBase = matrix_identity_double4x4; spinM = matrix_identity_double4x4; dblA = 0; dblB = 0; spinAny = false
+        axSetM(M); uiChanged()
+    }
+    /// ↺ もどす：形の回りを、なめらかに 0 へ（スライダーは今の数にもどる）
+    func spinReturn() {
+        guard spinAny else { return }
+        let cam = [ax, ay, zw, xy, xz, yz]
+        if pp != nil { spinZero(); return }
+        spinFold(); tween = ([ax, ay, zw, xy, xz, yz], cam, 0, 0.7, projBlend, projBlend)
+    }
+    /// 形の軸で回す（今の向き M に、右から Rb）：仮想カメラなら形の回りへ、切ならスライダーに書き直す
+    func bodyRotate(_ Rb: simd_double4x4) {
+        guard vcamOn else { updateMats(); axSetM(m4 * Rb); return }
+        spinBase = spinM * Rb * dblD(spinDblKind).transpose; spinAny = true; spinUpdate(); rotRev += 1; updateMats(); uiChanged()
+    }
+    /// 形の回りの札（今の面の 2 つの角度）
+    var spinLabel: String {
+        let pl = Self.dblPlanes[max(0, min(2, spinDblKind))].name.components(separatedBy: "・"), d = 180 / Double.pi
+        guard spinAny else { return "形の回り：なし" }
+        return String(format: "形の回り：%@ %+.0f°・%@ %+.0f°", pl[0], dblA * d, pl.count > 1 ? pl[1] : "", dblB * d)
+    }
+    @Published var spinDblRatio = 0                                 // 速さの比（dblRatios の番号）
+    @Published var spinDblSpeed = 1.0                               // 速さの倍率
+    static let dblPlanes: [(i: Int, j: Int, k: Int, l: Int, name: String)] = [(0, 1, 2, 3, "X-Y・Z-W"), (0, 2, 1, 3, "X-Z・Y-W"), (1, 2, 0, 3, "Y-Z・X-W")]
+    static let dblRatios: [(a: Double, b: Double, name: String, short: String)] = [
+        (1, 1, "1 : 1　クリフォード回転", "1:1"), (1, -1, "1 : −1　クリフォード回転（逆むき）", "1:−1"),
+        (1, 2, "1 : 2", "1:2"), (2, 1, "2 : 1", "2:1"), (1, 3, "1 : 3", "1:3"), (2, 3, "2 : 3", "2:3")]
+    var dblShort: String {
+        Self.dblPlanes[max(0, min(2, spinDblKind))].name + " " + Self.dblRatios[max(0, min(Self.dblRatios.count - 1, spinDblRatio))].short
+    }
+    /// 二重回転の入／切（入れる時は、ほかの回し続けるを止める）
+    func toggleDbl() {
+        if spinDbl { spinDbl = false; return }
+        spinX = false; spinY = false; spinZW = false; spinXY = false; spinXZ = false; spinYZ = false; spin4Saved = nil; spin4FadeOut = false; spin4K = 1
+        spinDbl = true
+    }
+    /// 二重回転を d ラジアンだけ進める（比の小さいほうの面が d＝× 1 の速さ。もう 1 つの面は比の分だけ速く。
+    ///   前は速いほうを d に合わせていたので、2 : 1 にすると全体が遅く見えた。ユーザー、2026-12-11）
+    func dblStep(_ d: Double) {
+        let pl = Self.dblPlanes[max(0, min(2, spinDblKind))], rt = Self.dblRatios[max(0, min(Self.dblRatios.count - 1, spinDblRatio))]
+        let m = min(abs(rt.a), abs(rt.b)), da = d * rt.a / m, db = d * rt.b / m
+        if vcamOn {                                                         // 仮想カメラ：角度だけ進める（スライダーはそのまま）
+            dblA = Self.wrapPi(dblA + da); dblB = Self.wrapPi(dblB + db); spinAny = true; spinUpdate(); rotRev += 1; updateMats(); uiChanged()
+            return
+        }
+        updateMats()
+        axSetM(m4 * Self.R(pl.i, pl.j, da) * Self.R(pl.k, pl.l, db))
+    }
     // ---- 再生（ウェブ版の「再生」の区切り）----
     @Published var loop = false               // 往復の自動再生（1 秒に 0.24）
     @Published var speed = 1.0                // 速さ（0.5・1・1.5・2・3・4 倍）
@@ -98,6 +171,9 @@ final class OrigamiState: ObservableObject {
     static let SPIN4_FADE = 0.5
     @Published var intExact = true                                  // 積分の超球の輪切りを、遠近でも正確な形に（切ると近道＝ぷよぷよのゴムボール）
     @Published var inSphereDent = true                              // 内接球が、写した奥の胞にめりこんで見える所を暗く
+    @Published var inSphereNest = false                             // 🪆 手前と奥：超球面を胞ごとに 8 つに分けたうちの、手前の胞と奥の胞のかけら（入れ子）
+    @Published var inSphereNestA = 0.8                              // そのかけらの膜の濃さ
+    @Published var inSphereStamp = false                            // 🎲 立方体の側：奥の胞の 6 つの壁のうち、超球のかげ（写した絵）に入っている所を丸いはんこのように（2026-12-11）
     @Published var inSphereDentSharp = true                         // めりこみの境目をくっきり（画素ごとに奥の胞の中か外かで分ける）。切るとふんわり
     // （前の 2 × 2 の表のマス：今は使わない。古い保存・プリセットを読むためだけに残す）
     @Published var unf4 = 1
@@ -181,6 +257,7 @@ final class OrigamiState: ObservableObject {
     @Published var inSphereColor = 0                                // 内接球の色：0 アプリの色（近い胞の色）・1 レインボー（超球面アプリの層の色）
     @Published var inSphereTouch = true                             // 内接球が胞（面）に接する点を、光の輪で
     @Published var inSphereTouchCol = 0                             // 接点の輪の色：0 軸の色（x 赤・y 緑・z 青・w 紫）・1 胞の色（パレットの胞の色。−w を黄色にしていれば手前と奥がわかる）
+    @Published var inSphereOrb = false                              // ガラス玉：正 120 胞体の模様をガラス玉の表面の模様として（輪郭の殻・表くっきり・裏うっすら。2026-12-11）
     @Published var inSphere120 = false                              // 内接球の正 120 胞体のワイヤー（点 600・辺 1200。接点が正十二面体の部屋の真ん中）
     @Published var inSphereLat = true                               // 内接球の緯度（w 一定で切った球殻）。緯度・経度・円錐はいくつでも同時に
     @Published var inSphereCone = true                              // 内接球の円錐の面（θ 一定、5 枚）
@@ -188,6 +265,15 @@ final class OrigamiState: ObservableObject {
     @Published var inSphereGlass = true                             // 内接球をガラスに（超立方体のようなシースルー・ふちの反射・つや）
     @Published var inSphereLayers = 10                              // 内接球の片側の層の数（北・南それぞれ。全部で 2×−1 枚）
     @Published var inSphere = false                                 // 内接する超球面（回転バーの「内接球」、OrigamiInSphere.swift）
+    @Published var c16Small = false                                  // 正 16 胞体 ①：胞の真ん中（軸の上の ±1）を頂点に。内接球にも内接（3D の窓は正八面体）
+    @Published var c16BigA = false                                   // 正 16 胞体 ②：角を 1 つおき（マイナスが偶数個の 8 つ）。体積は超立方体の 2/3（3D の窓は正四面体）
+    @Published var c16BigB = false                                   // 正 16 胞体 ③：残りの角（マイナスが奇数個の 8 つ）
+    @Published var c16Faces = true                                   // 正 16 胞体の三角の面をうっすら
+    @Published var c600A = false                                     // 正 600 胞体 ①：内接球にのせる（8 つの頂点が胞の真ん中にふれる。3D の窓は正二十面体）
+    @Published var c600B = false                                     // 正 600 胞体 ②：回して いちばん大きく（8 つの部屋が胞に乗る。内接球より体積が大きい）
+    var c16Any: Bool { c16Small || c16BigA || c16BigB }
+    var c600Any: Bool { c600A || c600B }
+    var cell16Sig: [Double] { [c16Small ? 1 : 0, c16BigA ? 1 : 0, c16BigB ? 1 : 0, c16Faces ? 1 : 0, c600A ? 1 : 0, c600B ? 1 : 0] }
     @Published var intOnce = false                                  // 積分：1 往復（入れて取り出したら止める）か、くり返すか
     @Published var intView = 1                                      // 積分をはじめる時の見る向き：0 そのまま（w から）・1 横（x）＝輪切りが左右に並ぶ・2 横（y）＝下から積み上がる
     @Published var intShape = 0                                     // なにの体積？：0 超立方体（立方体を積む）・1 球柱・2 デュオシリンダー・3 タイガー
@@ -211,6 +297,7 @@ final class OrigamiState: ObservableObject {
     @Published var bilGrav = false                                  // 重力（切ると、まっすぐ進んで はね返るビリヤード）
     @Published var bilColor = 0                                     // 玉の色：0 レインボーボール・1 カラーボール・2 球層レインボー（4D の進む向きのまわりに帯）
     @Published var bilMarkCol = 1                                   // はね返りの点の色：0 壁の軸の色・1 壁の胞の色（±で別の色＝手前の +W か奥の −W か分かる）・2 その玉の色
+    @Published var bilMarks = true                                  // はね返りの点を打つか（切ると、玉と道の線と光だけ。今までの点も隠す）
     // 壁打ち（2026-12-06、ユーザー「向かい合う胞をジグザグ壁打ち、入射角を決めて理想的な反射で、だんだんずれていく」）
     @Published var bilWall = false                                  // 壁打ち：向かい合う 2 つの胞のあいだを、入射角をつけて打つ（重力なし）
     @Published var bilWallAx = 3                                    // 向かい合う胞の軸（0 x・1 y・2 z・3 w）
@@ -500,6 +587,7 @@ final class OrigamiState: ObservableObject {
         ("頂点から", EA, EB, EC, true, "視線 (1,1,1,1)/2｜菱形十二面体（等角図）"),
     ]
     @Published var viewSel = -1               // 最後に選んだ見方
+    @Published var viewKeep3D = false         // どこから見る：3D の回転（X-Y・X-Z・Y-Z）は今の角度のまま（2026-12-11）
     // 見せる胞（ウェブ版の「見せる胞」）：0 全部・1 表だけ・2 裏だけ。
     //   表＝ひとつ上の次元の目から見て表を向いている胞。超立方体は w の向こうの目（4D→3D の写し方の目）から見て、多くて 4 個（胞からだと蓋の 1 個だけ）。
     //   立方体は、カメラから見て表を向いている面（多くて 3 面）。裏だけ＝その反対。胞ごと（面も辺も）描かない
@@ -708,6 +796,341 @@ final class OrigamiState: ObservableObject {
         dragging = true; if pp != nil && !view3D { stopPP() }; if cycling { cycling = false }; tween = nil
         inTick = true; applyStep(ch.rawValue, d); inTick = false
     }
+    // ---- 軸の先をつまんで回す（2026-12-11）：x の先をつまんで真ん中へ押しこむと X-W で回る、y の先の方へ引くと X-Y で回る、など。
+    //   相手の軸は決めておかない：動かし始めの 6 ポイントの向きに、軸の先がいちばんまっすぐ動く回転の面を選ぶ（その面の角度スライダー 1 つだけが動く）。
+    //   真ん中へ押しこむと、その時こっちを向いている軸（ふつうは w）が相手になる。全部の軸が出ている時も、いちばんこっちを向いている軸が自然に選ばれる。
+    //   軸の先の位置は、角度を少し動かしてみて写した所（ためし）で決めるので、遠近・展開図・3D の回し方に関係なく、指についてくる
+    static let axPlanes: [(Int, Int, ReferenceWritableKeyPath<OrigamiState, Double>)] = [(0, 1, \.xy), (0, 2, \.xz), (1, 2, \.yz), (0, 3, \.ax), (1, 3, \.ay), (2, 3, \.zw)]
+    var axGrab = -1, axGrabPlane = -1, axGrabAcc = SIMD2<Double>(0, 0), axGrabSign = 0.0
+    // 線をつまむ（2026-12-11）：軸の線のどこを押してもつまめる。押した所の長さ（4D の座標の長さ。矢印の先なら ∞）まで、
+    //   矢印の先が線の上を下がってくる（相方の軸も同じ長さまで。どちらも写した立体の外までで止める）。axFinger：指の今の位置（窓のポイント、左上 0）
+    var axGrabL = Double.infinity, axFinger = SIMD2<Double>(0, 0)
+    // 相手の決め方（ユーザー、2026-12-11）：x・y・z をつまんだら、いつも w と回す。w をつまんだら、引いた先の軸と回す。
+    //   軸の先を（引かずに）クリックすると選ばれて光り、2 本選ぶとペアに：ペアのどちらかをつまむと、その 2 本の面で回す。
+    //   何もない所をクリックすると選ぶのをやめる（⇧＋ドラッグは Z-W の回転のままにしたいので、選ぶのに ⇧ は使わない）。
+    //   軸を選んでから ⇧＋ドラッグ（空いている所）で、その軸の面のスライダーを回す（dragSel）
+    var axSel: [Int] = []
+    // ⇧ を押しながら軸をつまんで回す：90° ずつ（つまんだ時の角度から）。指の動きはためておき、45° をこえるごとに次の 90° へすっと回る（tickDrag）
+    var axSnapM: simd_double4x4? = nil, axSnapPl = -1, axSnapRaw = 0.0, axSnapTheta = 0.0, axSnapTarget: Double? = nil   // 起点の向き・面・ためた角・今の角・行き先の角
+    var axSelRev = 0                                                    // 選んだ軸が変わった回数（描き直しの合図）
+    // スライダー・数字で回している面の 2 本も光らせる（2026-12-11）：最後に動かしてから 0.9 秒（消すのは描く側の draw）
+    var axSlide: [Int] = [], axSlideT = 0.0
+    func axSlideHot(_ i: Int, _ j: Int) {
+        axSlideT = CACurrentMediaTime()
+        if axSlide != [i, j] { axSlide = [i, j]; axSelRev += 1 }
+    }
+    /// ⇧＋ドラッグ（2026-12-11、ユーザー）：選んだ軸の面のスライダーを、そのまま回す。
+    ///   x・y・z を 1 本選んでいる → その軸と w（X-W・Y-W・Z-W）、2 本 → その 2 本の面、選んでいない・w だけ → Z-W（今までどおり）。
+    ///   スライダーを直接動かすので、ほかの角度は動かない（軸をつまんで回す＝形の軸で回す、とは別の回し方。「辺から」で z を選んで 30° → 頂点から）
+    /// 選んだ軸の面（axPlanes の番号）：2 本 → その 2 本の面、x・y・z を 1 本 → その軸と w、w だけ → Z-W。選んでいなければ nil
+    var selPlane: Int? {
+        guard !dim5, !axSel.isEmpty else { return nil }
+        if axSel.count == 2 {
+            let a = min(axSel[0], axSel[1]), b = max(axSel[0], axSel[1])
+            return Self.axPlanes.firstIndex { $0.0 == a && $0.1 == b } ?? 5
+        }
+        if axSel[0] < 3 { return Self.axPlanes.firstIndex { $0.0 == axSel[0] && $0.1 == 3 } ?? 5 }
+        return 5
+    }
+    // 軸を選んでいる時の回し方（2026-12-12、ユーザー）：ふつうのドラッグ ＝ その面を回す（dragSel）、⇧＋ドラッグ ＝ 90° ずつ（dragSel90）、
+    //   方向キー ＝ その面の角度を少しずつ（selNudge。回転のパネルが出ていなくても動く）。選んでいない時は今までどおり（ドラッグ＝3D、⇧＝Z-W）
+    /// ⇧ の 90°：面・始めの角度・ためた角・今の角・行き先の角（すっと回るのは tickDrag）
+    var selSnap: (pl: Int, base: Double, raw: Double, theta: Double, target: Double)? = nil
+    private func selSet(_ pl: Int, _ v: Double) {
+        let p = Self.axPlanes[pl]
+        inTick = true; self[keyPath: p.2] = Self.wrapPi(v); rotRev += 1; updateMats(); inTick = false
+    }
+    /// ⇧＋ドラッグ：選んだ軸の面を 90° ずつ（引いた分をためて、90° の倍数に丸めた所へ。選んでいなければ今までどおり Z-W を自由に）
+    func dragSel90(_ d: Double) {
+        guard let pl = selPlane else { dragSel(d); return }
+        let p = Self.axPlanes[pl]; axSlideHot(p.0, p.1)
+        dragging = true; if pp != nil { stopPP() }; if cycling { cycling = false }; tween = nil
+        if let s = selSnap, s.pl != pl { selSet(s.pl, s.base + s.target); selSnap = nil }   // 前の面の 90° は回し切る
+        if selSnap == nil { selSnap = (pl, self[keyPath: p.2], 0, 0, 0) }
+        selSnap!.raw += d * 2                                                // 40 ポイントほど引くと、次の 90° へ
+        selSnap!.target = (selSnap!.raw / (.pi / 2)).rounded() * (.pi / 2)
+    }
+    /// 方向キー：選んだ軸の面の角度を、スライダーの目もりにそって動かす（選んでいなければ false ＝ キーはほかへ）。
+    ///   角度のスライダーを押して矢印キーを使う時と同じ動き（AngleSnap.nudge）：step 度きざみの次の目もりへ。
+    ///   stopAtKey の時は、間に大事な角度（35.26° など、数字が金色になる所）があれば先にそこで止まる（35 → 35.26 → 36）。
+    ///   はし（±180°）では反対のはしへ続く（同じ向き）
+    func selNudge(up: Bool, step: Double, stopAtKey: Bool) -> Bool {
+        guard let pl = selPlane, !diveOn else { return false }
+        let p = Self.axPlanes[pl]; axSlideHot(p.0, p.1)
+        if pp != nil { stopPP() }; if cycling { cycling = false }; tween = nil
+        if let s = selSnap { selSet(s.pl, s.base + s.target); selSnap = nil }
+        var d = self[keyPath: p.2] * 180 / .pi
+        if let k = AngleSnap.all.first(where: { abs($0 - d) < 1e-6 }) { d = k }   // 大事な角度の上にいる時は、ぴったりその数から
+        if up && d >= 180 - 1e-9 { d = -180 } else if !up && d <= -180 + 1e-9 { d = 180 }
+        selSet(pl, AngleSnap.nudge(d, up: up, step: step, stopAtKey: stopAtKey) * .pi / 180); uiChanged()
+        return true
+    }
+    func dragSel(_ d: Double) {
+        if dim5 { drag(.zw, d); return }
+        if selSnap != nil { selSnap = nil }                                 // ⇧ を離したら、今の向きからふつうに回す
+        let pl = selPlane ?? 5                                              // axPlanes の番号（5 ＝ Z-W）
+        let p = Self.axPlanes[pl]
+        axSlideHot(p.0, p.1)                                                // 回している面の 2 本を光らせる
+        if pl == 5 { drag(.zw, d); return }
+        dragging = true; if pp != nil { stopPP() }; if cycling { cycling = false }; tween = nil
+        inTick = true; self[keyPath: p.2] = Self.wrapPi(self[keyPath: p.2] + d); rotRev += 1; updateMats(); inTick = false
+    }
+    /// 今光らせる軸（回している面の 2 本。回していない時は選んだ軸）
+    var axHot: [Int] {
+        if axGrab >= 0 && axGrabPlane >= 0 { let pl = Self.axPlanes[axGrabPlane]; return [pl.0, pl.1] }
+        if !axSlide.isEmpty { return axSlide }
+        if axGrab >= 0 && axSel.isEmpty { return [axGrab] }                 // 何も選んでいない時だけ、押している軸を光らせる
+        return axSel
+    }
+    /// 軸の上を押している間：押した所まで軸が きゅっと縮む見た目だけ（回し方はふつうのドラッグのまま。2026-12-12）。
+    ///   選んでいる面の軸を押した時は、相方の軸も同じ長さまで縮む。縮める長さは描く側（axLenT）が axGrab・axGrabL を見て決める
+    func axHoldStart(_ i: Int, L: Double) {
+        axGrab = i; axGrabL = L; axGrabPlane = -1; axGrabAcc = .zero; axGrabSign = 0
+        if let pl = selPlane, Self.axPlanes[pl].0 == i || Self.axPlanes[pl].1 == i { axGrabPlane = pl }
+        axSelRev += 1
+    }
+    func axHoldEnd() {
+        guard axGrab >= 0 else { return }
+        axGrab = -1; axGrabPlane = -1; axGrabL = .infinity; axSelRev += 1
+    }
+    /// つまんだ時に、相手が決まっていれば面の番号（決まっていなければ −1 ＝ 引いた向きで選ぶ）
+    func axGrabStart(_ i: Int, L: Double = .infinity, at: SIMD2<Double> = .zero) {
+        axGrab = i; axGrabAcc = .zero; axGrabSign = 0; axGrabPlane = -1; axGrabL = L; axFinger = at
+        if axSnapTarget == nil { axSnapM = nil }                            // 前の 90° が回り終わっていれば、起点を作り直す
+        if axSel.count == 2 && axSel.contains(i) {
+            let a = min(axSel[0], axSel[1]), b = max(axSel[0], axSel[1])
+            axGrabPlane = Self.axPlanes.firstIndex { $0.0 == a && $0.1 == b } ?? -1
+        } else if i < 3 {
+            axGrabPlane = Self.axPlanes.firstIndex { $0.0 == i && $0.1 == 3 } ?? -1   // x・y・z は w と
+        }
+        axSelRev += 1
+    }
+    /// 軸の先をクリックした（引かなかった）：選ぶ・選ぶのをやめる。2 本まで（3 本目を選ぶと、いちばん前に選んだのと入れかわる）
+    func axClick(_ i: Int) {
+        if let k = axSel.firstIndex(of: i) { axSel.remove(at: k) } else { axSel.append(i); if axSel.count > 2 { axSel.removeFirst() } }
+        axSelRev += 1; uiChanged()                                           // 右上の札の光も
+    }
+    // ---- 部屋とドア（2026-12-11）：超立方体の表面の 8 つの胞を「部屋」に。今いる部屋の 6 つの面が、となりの 6 部屋へのドア
+    //   （反対側の部屋だけはとなりではない）。ドアを通る ＝ 形の 2 本の軸の面で 90° 回す：新しい部屋が、今までの部屋のいた所へ来る
+    //   （奥の胞＝内側の小さな立方体にいれば、通ったあとも奥の胞にいる）。回す動きは ⇧＋軸つまみの 90° と同じ（tickDrag）
+    @Published var roomOn = false { didSet { if roomOn && !oldValue { room = roomFar() }; roomRev += 1 } }   // 入れた時は、いちばん奥の部屋から
+    @Published var room = -1                                            // 今いる部屋（cells(4) の番号。−1 ＝ まだ）
+    var roomRev = 0                                                     // 描き直しの合図
+    /// 部屋 k の向き（軸・±）
+    static func roomAxis(_ k: Int) -> (Int, Double) { OrigamiRenderer.cellNormals[1][k] }
+    /// 軸 a・向き s の部屋の番号
+    static func roomIndex(_ a: Int, _ s: Double) -> Int { OrigamiRenderer.cellNormals[1].firstIndex { $0.0 == a && $0.1 == s } ?? 0 }
+    /// いま 4D の目からいちばん遠い部屋（奥の胞）
+    func roomFar() -> Int {
+        var best = 0, bw = 2.0
+        for (k, c) in OrigamiRenderer.cellNormals[1].enumerated() { let w = m4[c.0][3] * c.1; if w < bw { bw = w; best = k } }
+        return best
+    }
+    /// 部屋を選ぶ（回さない）
+    func roomPick(_ k: Int) { room = k; roomRev += 1; if diveOn { diveEnter() } }   // ダイブ中なら、その部屋に入りなおす
+    /// ドアを通って、となりの部屋 k へ（90° 回る）。となりでない（同じ・反対側）なら何もしない
+    func roomGo(_ k: Int) {
+        guard room >= 0 else { roomPick(k); return }
+        guard !diveOn else { return }                                   // ダイブ中は歩いて通る
+        let (a, sa) = Self.roomAxis(room), (b, tb) = Self.roomAxis(k)
+        guard a != b, let pl = Self.axPlanes.firstIndex(where: { $0.0 == min(a, b) && $0.1 == max(a, b) }) else { return }
+        if pp != nil { stopPP() }; if cycling { cycling = false }; tween = nil
+        if let B = axSnapM, axSnapPl >= 0, let tg = axSnapTarget { let q = Self.axPlanes[axSnapPl]; axSetM(B * Self.R(q.0, q.1, tg)) }   // 前の 90° は回し切る
+        // M' ＝ M・R で、新しい部屋の向き tb·e_b が、今の部屋の向き sa·e_a の所へ来るように：R(tb e_b) ＝ sa e_a
+        let th = (a < b ? -sa * tb : sa * tb) * Double.pi / 2
+        axSnapM = m4; axSnapPl = pl; axSnapRaw = 0; axSnapTheta = 0; axSnapTarget = th
+        room = k; roomRev += 1
+    }
+    // ---- ダイブ（2026-12-11）：今いる部屋の中に入って歩く（OrigamiSpace.swift の OGWalkFrame・OrigamiDive）。
+    //   WASD で歩く・QE で下・上・矢印とドラッグで見回す・⇧ で速く・Esc で出る。壁を抜けるたびに、外の超立方体も同じ 90° を回す
+    //   （出た時に、今いる部屋が入った時の部屋のいた所に来ている）
+    @Published var diveOn = false { didSet { if diveOn && !oldValue { diveEnter() }; if !diveOn { diveKeys = [] }; roomRev += 1 } }
+    @Published var diveCrossed = 0                                     // ダイブしてから通った壁の数
+    var dive = OGWalkFrame.zero
+    var diveKeys: Set<UInt16> = []
+    func diveEnter() {
+        if let B = axSnapM, axSnapPl >= 0, let tg = axSnapTarget { let q = Self.axPlanes[axSnapPl]; axSetM(B * Self.R(q.0, q.1, tg)); axSnapM = nil; axSnapTarget = nil }
+        if !roomOn { roomOn = true }
+        if room < 0 { room = roomFar() }
+        let (a, s) = Self.roomAxis(room), o = (0..<4).filter { $0 != a }
+        func e(_ i: Int, _ k: Double = 1) -> SIMD4<Double> { var v = SIMD4<Double>(0, 0, 0, 0); v[i] = k; return v }
+        // 部屋の角寄り（手前・左・上）から、真ん中（接点）の方を見下ろす。r は 3 次元の (o0, o1, o2) での f × u（もとの f＝o0・u＝o2・r＝−o1 と同じ向き）
+        let off = SIMD3<Double>(-0.8, 0.45, 0.4), f3 = simd_normalize(-off), u3 = simd_normalize(SIMD3<Double>(0, 0, 1) - f3 * f3.z), r3 = simd_cross(f3, u3)
+        func lift(_ v: SIMD3<Double>) -> SIMD4<Double> { var q = SIMD4<Double>(0, 0, 0, 0); q[o[0]] = v.x; q[o[1]] = v.y; q[o[2]] = v.z; return q }
+        dive = OGWalkFrame(p: e(a, s) + lift(off), r: lift(r3), u: lift(u3), f: lift(f3), a: a, s: s)
+        diveCrossed = 0
+    }
+    func diveLook(_ dx: Double, _ dy: Double) { dive.turn(-dx * 0.004, dy * 0.004) }
+    /// 🔭 4D の遠近（2026-12-11）：超立方体の正面図（4 次元の目からの遠近）の中に入って見る。今いる部屋を「奥の胞」（内側の本当の形の立方体）にして、
+    ///   まわりの 6 部屋は台形、向かい合う胞は全体を包む外の箱、そのあいだに内接球（4 次元の中身）。
+    @Published var dive4D = false
+    static let dive4DEye = 3.0                                           // 4 次元の目の w（遠近の強さ）
+    /// 4 次元の回し方：外の超立方体の回し方 m4 を、今いる部屋がちょうど −w（奥）に来るように最小の回転で直し、
+    ///   壁に近づくほど、その壁の面で少しずつ回す（壁の所で 45°、ぬけた所で 90° の回転と つながる：壁をまたいでも絵が飛ばない）
+    func dive4DView() -> simd_double4x4 {
+        let (a, s) = (dive.a, dive.s)
+        var e = SIMD4<Double>(0, 0, 0, 0); e[a] = s
+        let x = simd_normalize(m4 * e), y = SIMD4<Double>(0, 0, 0, -1), c = simd_dot(x, y)
+        var fix = matrix_identity_double4x4
+        if c < 0.999999 {
+            var w = y - c * x
+            if simd_length(w) < 1e-9 { w = SIMD4(1, 0, 0, 0) - x.x * x }   // 真反対の時は、ほかの向きと一緒の面で 180°
+            let uu = simd_normalize(w), sn = c < -0.999999 ? 0.0 : sqrt(max(0, 1 - c * c)), cn = max(-1, min(1, c))
+            func rot(_ z: SIMD4<Double>) -> SIMD4<Double> {
+                let zx = simd_dot(z, x), zu = simd_dot(z, uu)
+                return z + (cn - 1) * (zx * x + zu * uu) + sn * (zx * uu - zu * x)
+            }
+            fix = simd_double4x4(rot(SIMD4(1, 0, 0, 0)), rot(SIMD4(0, 1, 0, 0)), rot(SIMD4(0, 0, 1, 0)), rot(SIMD4(0, 0, 0, 1)))
+        }
+        var M = fix * m4
+        for b in 0..<4 where b != a {
+            let d = abs(dive.p[b]), sb: Double = dive.p[b] >= 0 ? 1 : -1, d0 = 0.3
+            let t = max(0, min(1, (d - d0) / (1 - d0)))
+            guard t > 0 else { continue }
+            let th = (a < b ? -s * sb : s * sb) * Double.pi / 2
+            M = M * Self.R(min(a, b), max(a, b), th * 0.5 * t * t)
+        }
+        return M
+    }
+    /// 4 次元の点を、遠近で 3 次元へ（奥の胞がちょうど本当の大きさ）
+    static func dive4DProj(_ M: simd_double4x4, _ p: SIMD4<Double>) -> SIMD3<Double> {
+        let q = M * p, D = dive4DEye
+        return SIMD3(q.x, q.y, q.z) * ((D + 1) / max(0.05, D - q.w))
+    }
+    func diveTick(_ dt: Double, fast: Bool) {
+        func on(_ k: UInt16) -> Double { diveKeys.contains(k) ? 1 : 0 }
+        let mv = SIMD3(on(2) - on(0), on(14) - on(12), on(13) - on(1))   // D−A（右）・E−Q（上）・W−S（前）
+        let yaw = (on(124) - on(123)) * 1.4, pitch = (on(126) - on(125)) * 1.1
+        if yaw != 0 || pitch != 0 { dive.turn(yaw * dt, pitch * dt) }
+        let d = dive.r * mv.x + dive.u * mv.y + dive.f * mv.z, l = simd_length(d)
+        guard l > 1e-6 else { return }
+        OGWalkFrame.move(&dive, d / l, min(l, 1.5) * 0.9 * (fast ? 3 : 1) * dt) { a, s, b, sb in
+            // 外の超立方体も同じ 90°（ドアを通った時と同じ回し方）：新しい部屋が、前の部屋のいた所へ
+            if let pl = Self.axPlanes.firstIndex(where: { $0.0 == min(a, b) && $0.1 == max(a, b) }) {
+                let th = (a < b ? -s * sb : s * sb) * Double.pi / 2
+                self.bodyRotate(Self.R(Self.axPlanes[pl].0, Self.axPlanes[pl].1, th))
+            }
+            self.room = Self.roomIndex(b, sb); self.diveCrossed += 1; self.roomRev += 1
+        }
+    }
+    // 回す面は「形そのものの」2 本の軸の面（2026-12-11）：角度スライダーは X-Y → X-Z → Y-Z、X-W → Y-W → Z-W の順に重ねているので、
+    //   いちばん内側（X-W）以外のスライダーを 1 つ動かしても、形の Y-Z などの面では回らない（ユーザー「y と z で Y-Z 回転になっていない」）。
+    //   そこで今の向き M に形の面の回転をかけ（M・R(i, j, θ)）、それを 6 つの角度に分け直す（今の角度にいちばん近い解）。x・y・z と w の時は、多くは X-W などがそのまま動く
+    /// 4D の向き M（＝ X-Y・X-Z・Y-Z の 3D の回転 × X-W・Y-W・Z-W、見る向き view3 は単位）を 6 つの角度 [xy, xz, yz, ax, ay, zw] に分ける
+    static func decompose4(_ M: simd_double4x4, _ prev: [Double]) -> [Double] {
+        // w の行（3D の回転は w にさわらないので、X-W・Y-W・Z-W だけで決まる）＝ (cos zw cos ay sin ax, cos zw sin ay, sin zw, cos zw cos ay cos ax)
+        let r = SIMD4(M[0][3], M[1][3], M[2][3], M[3][3])
+        var cands: [[Double]] = []
+        let z0 = asin(max(-1, min(1, r.z)))
+        for zw in [z0, .pi - z0] {
+            let c = cos(zw)
+            if abs(c) < 1e-7 { cands.append([prev[3], prev[4], zw]); continue }
+            let y = r.y / c, h = (r.x * r.x + r.w * r.w).squareRoot() / c
+            for ca in [h, -h] {
+                let ay = atan2(y, ca), cy = c * cos(ay)
+                if abs(cy) < 1e-7 { cands.append([prev[3], ay, zw]); continue }
+                cands.append([atan2(r.x / cy, r.w / cy), ay, zw])
+            }
+        }
+        var best: [Double]? = nil, bd = Double.infinity
+        for cd in cands {
+            let A = R(2, 3, cd[2]) * R(1, 3, cd[1]) * R(0, 3, cd[0])
+            let r3 = decompose(M * A.transpose, [prev[0], prev[1], prev[2]])
+            let M2 = R(1, 2, r3[2]) * R(0, 2, r3[1]) * R(0, 1, r3[0]) * A
+            var err = 0.0
+            for i in 0..<4 { for j in 0..<4 { err = max(err, abs(M2[i][j] - M[i][j])) } }
+            guard err < 1e-6 else { continue }
+            let full = r3 + cd.map(wrapPi)
+            let d = zip(full, prev).reduce(0) { $0 + abs(wrapPi($1.0 - $1.1)) }
+            if d < bd { bd = d; best = full }
+        }
+        return best ?? prev
+    }
+    /// 向き M にする（6 つの角度に分け直して入れる。右を手で回した X-Y は左の立方体に伝えない＝turn3D と同じ）
+    func axSetM(_ M: simd_double4x4) {
+        rotOrder = []                                                       // 向きから角度に直す時は、ふつうの順（X-W → Y-W → Z-W）で言う
+        // 形の回り（spinM）がある時は、それを除いた分をスライダーに（M ＝ 3D・4D（スライダー）・spinM）
+        let prev = [xy, xz, yz, ax, ay, zw], r = Self.decompose4(spinAny ? M * spinM.transpose : M, prev)
+        xy = r[0]; xz = r[1]; yz = r[2]; ax = r[3]; ay = r[4]; zw = r[5]
+        xyManualOff = Self.wrapPi(xyManualOff + Self.wrapPi(xy - prev[0]))
+        rotRev += 1; updateMats()
+    }
+    /// 向き M にした時の scr()（軸の先の画面の位置）。角度はすぐもとにもどす（パネルには知らせない）
+    func axProbeM(_ M: simd_double4x4, _ scr: () -> SIMD2<Double>?) -> SIMD2<Double>? {
+        let sv = [xy, xz, yz, ax, ay, zw, xyManualOff], so = rotOrder
+        inTick = true; axSetM(M)
+        let r = scr()
+        xy = sv[0]; xz = sv[1]; yz = sv[2]; ax = sv[3]; ay = sv[4]; zw = sv[5]; xyManualOff = sv[6]; rotOrder = so; updateMats(); inTick = false
+        return r
+    }
+    /// つまんだ軸のドラッグ（dx・dy：ポイント、右・下が＋）。scr：つまんだ軸の先の、今の角度での画面の位置
+    func axGrabDrag(_ dx: Double, _ dy: Double, snap: Bool = false, scr: () -> SIMD2<Double>?) {
+        guard axGrab >= 0 else { return }
+        if pp != nil { stopPP() }; if cycling { cycling = false }; tween = nil    // 見る向き（view3）を角度へもどしてから
+        axFinger += SIMD2(dx, dy)
+        guard let s0 = scr() else { return }
+        var dl = SIMD2(dx, dy)
+        if axGrabPlane < 0 {
+            // 動かし始め：6 ポイント動いたら、その向きに軸の先がいちばんまっすぐ動く面を選ぶ（＋−両方へ 0.3 ラジアン回してみる）
+            axGrabAcc += dl
+            let al = simd_length(axGrabAcc); guard al > 6 else { return }
+            let dir = axGrabAcc / al
+            var best = 0.3, bk = -1
+            for (k, pl) in Self.axPlanes.enumerated() where pl.0 == axGrab || pl.1 == axGrab {
+                for sg in [-1.0, 1.0] {
+                    guard let s1 = axProbeM(m4 * Self.R(pl.0, pl.1, sg * 0.3), scr) else { continue }
+                    let d = s1 - s0, l = simd_length(d); guard l > 2 else { continue }
+                    let c = simd_dot(d, dir) / l
+                    if c > best { best = c; bk = k }
+                }
+            }
+            guard bk >= 0 else { return }
+            axGrabPlane = bk; axGrabSign = 0; dl = axGrabAcc
+        }
+        // 選んだ面の角度を、軸の先が指の動きの分だけ進むように回す。＋−両方を少し回してみて、指の向きに進むほうへ
+        //   （軸がいっぱいにのびている所では、どちらへ回しても真ん中へ寄るので、前に回したほうを続ける）
+        let pl = Self.axPlanes[axGrabPlane], h = 0.1, M0 = m4
+        // 円を描くように回す（2026-12-11）：回す面で軸の先がえがく道は、画面では楕円 T(φ) ＝ C ＋ U cos φ ＋ V sin φ。
+        //   0°・90°・180° 回してみた所から C・U・V を出し、指の位置を楕円の角度に直して、指が回った角度だけ回す。
+        //   指は楕円の上でなくてよい（内側・外側でも、ぐるっと回せば回る）。真ん中のすぐそばと、楕円がつぶれて線になる時は、前のやり方（先が動く向きに合わせる）
+        var bestDa = 0.0
+        if let t90 = axProbeM(M0 * Self.R(pl.0, pl.1, .pi / 2), scr), let t180 = axProbeM(M0 * Self.R(pl.0, pl.1, .pi), scr) {
+            let C = (s0 + t180) * 0.5, U = (s0 - t180) * 0.5, V = t90 - C
+            let det = U.x * V.y - U.y * V.x, nU = simd_length(U), nV = simd_length(V)
+            if nU > 4 && nV > 4 && abs(det) > 0.2 * nU * nV {
+                func ang(_ F: SIMD2<Double>) -> (Double, Double) {
+                    let d = F - C, c = (d.x * V.y - d.y * V.x) / det, sn = (U.x * d.y - U.y * d.x) / det
+                    return (atan2(sn, c), (c * c + sn * sn).squareRoot())
+                }
+                let (a0, r0) = ang(axFinger - dl), (a1, r1) = ang(axFinger)
+                if min(r0, r1) > 0.18 { bestDa = remainder(a1 - a0, 2 * Double.pi) }
+            }
+        }
+        if bestDa == 0 {
+            var bestG = 0.0
+            for sg in [-1.0, 1.0] {
+                guard let s1 = axProbeM(M0 * Self.R(pl.0, pl.1, sg * h), scr) else { continue }
+                let d = s1 - s0, dd = simd_dot(d, d); guard dd > 1e-6 else { continue }
+                let g = simd_dot(d, dl) / dd.squareRoot() + (sg == axGrabSign ? 0.05 : 0)
+                if g > bestG { bestG = g; bestDa = sg * h * simd_dot(d, dl) / dd }
+            }
+        }
+        guard bestDa != 0 else { return }
+        let da = max(-0.4, min(0.4, bestDa)); axGrabSign = da > 0 ? 1 : -1
+        dragging = true
+        if snap {
+            // 90° ずつ：⇧ を押した時の向きを起点に、その面で回した角をため、90° の倍数に丸めた所へ（すっと回るのは tickDrag）
+            if axSnapM == nil || axSnapPl != axGrabPlane {
+                if let B = axSnapM, axSnapPl >= 0, let tg = axSnapTarget { let q = Self.axPlanes[axSnapPl]; axSetM(B * Self.R(q.0, q.1, tg)) }   // 前の 90° は回し切る
+                axSnapM = m4; axSnapPl = axGrabPlane; axSnapRaw = 0; axSnapTheta = 0
+            }
+            axSnapRaw += da
+            axSnapTarget = (axSnapRaw / (.pi / 2)).rounded() * (.pi / 2)
+            return
+        }
+        if axSnapM != nil { axSnapM = nil; axSnapTarget = nil }              // ⇧ を離したら、ふつうにもどる（今の向きから）
+        axSetM(M0 * Self.R(pl.0, pl.1, da))
+    }
     // ---- 90° 回す（X・Y・Z キー）：「あと何度回すか」をためて、ばねのようになめらかに回し切る ----
     //   押すたびに 90° 足す（zz なら 180°）。ほかの操作（回し続ける・どこから見る・ドラッグ）とは足し合わせで、途中で止まらない。
     //   前は行き先を決めて 1.2 秒で回す「なめらか移動」だったので、ほかの操作で上書きされたり、回し続けるが止まったりした
@@ -719,7 +1142,7 @@ final class OrigamiState: ObservableObject {
     }
     func tickSteps(_ dt: Double) {
         guard dt > 0 else { return }
-        let w = 5.0                                                        // ばねの強さ（90° を約 1.2 秒で回し切る。止まり際も出だしもなめらか）
+        let w = 11.0                                                       // ばねの強さ（90° を約 0.6 秒で回し切る＝W キーの入れかえと同じ速さ。前は 5 で約 1.3 秒。止まり際も出だしもなめらか）
         var moved = false
         for k in 0..<3 where abs(stepRemain[k]) > 1e-7 || abs(stepVel[k]) > 1e-7 {
             stepVel[k] += (w * w * stepRemain[k] - 2 * w * stepVel[k]) * dt
@@ -735,6 +1158,22 @@ final class OrigamiState: ObservableObject {
     }
     func tickDrag(_ dt: Double) {
         guard dt > 0 else { return }
+        // 軸を選んで ⇧＋ドラッグの 90°：行き先へすっと回す（離したあとも、着くまで）
+        if var s = selSnap {
+            let d = s.target - s.theta
+            if abs(d) > 1e-5 {
+                s.theta = abs(d) < 2e-4 ? s.target : s.theta + d * (1 - exp(-dt * 14))
+                selSnap = s; selSet(s.pl, s.base + s.theta)
+            } else if !dragging { selSnap = nil; uiChanged() }
+        }
+        // ⇧＋軸つまみの 90° ：行き先へすっと回す（離したあとも、着くまで）
+        if let B = axSnapM, axSnapPl >= 0, let tg = axSnapTarget {
+            let d = tg - axSnapTheta
+            if abs(d) > 1e-5 {
+                axSnapTheta = abs(d) < 2e-4 ? tg : axSnapTheta + d * (1 - exp(-dt * 14))
+                let q = Self.axPlanes[axSnapPl]; axSetM(B * Self.R(q.0, q.1, axSnapTheta))
+            } else if axGrab < 0 { axSnapM = nil; axSnapTarget = nil }
+        }
         let follow = 1 - exp(-dt * 30)
         for c in 0..<5 {
             var step = pend[c] * follow
@@ -788,11 +1227,35 @@ final class OrigamiState: ObservableObject {
         m[i][i] = cos(t); m[j][j] = cos(t); m[i][j] = sin(t); m[j][i] = -sin(t)   // 列 i が (cos, sin)：e_i → cos e_i ＋ sin e_j
         return m
     }
+    /// 回す順番を覚える（2026-12-11）：X-W・Y-W・Z-W を、0 から動かした順に回す（いちばん先に動かした面が 1 番目）。0 にもどすと列から外れる。
+    ///   切ると、今の向きのまま、ふつうの順（X-W → Y-W → Z-W）で言った角度に直す（絵は動かない）。3D の回転（X-Y・X-Z・Y-Z）の順はいつもどおり
+    @Published var rotOrderOn = false {
+        didSet {
+            guard rotOrderOn != oldValue else { return }
+            if rotOrderOn { rotOrder = []; updateMats() } else { let M = m4; rotOrder = []; axSetM(M) }
+            uiChanged()
+        }
+    }
+    var rotOrder: [Int] = []                                             // 0 X-W・1 Y-W・2 Z-W（先に回す順）
+    var rotOrderLabel: String {
+        let nm = ["X-W", "Y-W", "Z-W"]
+        return rotOrder.isEmpty ? "回す順：まだなし" : "回す順：" + rotOrder.map { nm[$0] }.joined(separator: " → ")
+    }
     func updateMats() {
         rxy = Self.R(0, 1, xy - xyManualOff)                                         // 左の立方体の X-Y（右を手で回した分は除く）
         if left3DAll { rxy = view3 * Self.R(1, 2, yz) * Self.R(0, 2, xz) * rxy }     // 「全部」：立方体も X-Z・Y-Z で一緒に転がる
         c3 = view3 * Self.R(1, 2, yz) * Self.R(0, 2, xz) * Self.R(0, 1, xy)         // X-Y → X-Z → Y-Z（w はそのまま）。往復中は見る向きの回転も
-        r4a = Self.R(2, 3, zw) * Self.R(1, 3, ay) * Self.R(0, 3, ax)                // X-W → Y-W → Z-W
+        if rotOrderOn {                                                              // 回す順番を覚える：0 から動かした順に
+            let a = [ax, ay, zw]
+            rotOrder.removeAll { abs(a[$0]) < 1e-9 }
+            for k in 0..<3 where abs(a[k]) >= 1e-9 && !rotOrder.contains(k) { rotOrder.append(k) }
+            var m = matrix_identity_double4x4
+            for k in rotOrder { m = Self.R(k, 3, a[k]) * m }
+            r4a = m
+        } else {
+            r4a = Self.R(2, 3, zw) * Self.R(1, 3, ay) * Self.R(0, 3, ax)            // X-W → Y-W → Z-W
+        }
+        if spinAny { r4a = r4a * spinM }                                             // 形の回り（4D 仮想カメラ）
         m4 = c3 * r4a
         l3 = Self.R(1, 2, ay) * Self.R(0, 2, ax)                                     // 左：X-Z → Y-Z
         updateMats5()                                                                // 5 次元（Origami5D.swift）
@@ -904,13 +1367,13 @@ final class OrigamiState: ObservableObject {
     var allW: Bool { spinX && spinY && spinZW }
     var w2Only: Bool { spinX && spinY && !spinZW }
     var all3D: Bool { spinXY && spinXZ && spinYZ }
-    var anySpin: Bool { spinX || spinY || spinZW || spinXY || spinXZ || spinYZ }
+    var anySpin: Bool { spinX || spinY || spinZW || spinXY || spinXZ || spinYZ || spinDbl }
     /// W の 3 面（X-W・Y-W・Z-W）を同時に（どれか切なら全部入、全部入なら全部切）
-    func toggleWAll() { let t = !allW; spinX = t; spinY = t; spinZW = t }
+    func toggleWAll() { spinDbl = false; let t = !allW; spinX = t; spinY = t; spinZW = t }
     /// X-W・Y-W だけ（Z-W あり中に押したら Z-W だけ止めて切りかえる）
-    func toggleW2() { if w2Only { spinX = false; spinY = false } else { spinX = true; spinY = true; spinZW = false } }
-    func toggle3D() { let t = !all3D; spinXY = t; spinXZ = t; spinYZ = t }
-    func toggle6() { let t = !(allW && all3D); spinX = t; spinY = t; spinZW = t; spinXY = t; spinXZ = t; spinYZ = t }
+    func toggleW2() { spinDbl = false; if w2Only { spinX = false; spinY = false } else { spinX = true; spinY = true; spinZW = false } }
+    func toggle3D() { spinDbl = false; let t = !all3D; spinXY = t; spinXZ = t; spinYZ = t }
+    func toggle6() { spinDbl = false; let t = !(allW && all3D); spinX = t; spinY = t; spinZW = t; spinXY = t; spinXZ = t; spinYZ = t }
     /// 補正：z を画面に垂直に立て直す（z を傾ける Z-W・X-Z・Y-Z を 0 に、その回転も止める。X-W・Y-W・X-Y はそのまま）
     func snap() {
         refitReq = true
@@ -969,8 +1432,8 @@ final class OrigamiState: ObservableObject {
         tween = ([ax, ay, zw, xy, xz, yz], [t[0], t[1], t[2], base[3], base[4], base[5]], 0, 0.6, projBlend, projBlend)
     }
     /// リセット：回転を止めて、全部の角度を 0 に（正面）
-    func resetAll() { refitReq = true; memUp = nil; memDown = nil; asmLand = nil; asmPose = 0; asmVanish = 3; if unfPose >= 2 { unfPose = 0 }; stopSpins(); stopPP(); cycling = false; tween = nil; stepRemain = [0, 0, 0]; stepVel = [0, 0, 0]; presetPar = nil; viewSel = -1; pan = [.zero, .zero]; reset() }
-    func stopSpins() { spinX = false; spinY = false; spinZW = false; spinXY = false; spinXZ = false; spinYZ = false; spin4Saved = nil; spin4FadeOut = false; spin4K = 1; if spin5 { spin5 = false } }
+    func resetAll() { spinZero(); refitReq = true; memUp = nil; memDown = nil; asmLand = nil; asmPose = 0; asmVanish = 3; if unfPose >= 2 { unfPose = 0 }; stopSpins(); stopPP(); cycling = false; tween = nil; stepRemain = [0, 0, 0]; stepVel = [0, 0, 0]; presetPar = nil; viewSel = -1; pan = [.zero, .zero]; reset() }
+    func stopSpins() { spinDbl = false; spinX = false; spinY = false; spinZW = false; spinXY = false; spinXZ = false; spinYZ = false; spin4Saved = nil; spin4FadeOut = false; spin4K = 1; if spin5 { spin5 = false } }
     /// ゆがみなしで開く時：4D の回し続ける（X-W・Y-W・Z-W）を 3D（X-Z・Y-Z・X-Y）に置きかえる（展開図をゆがませずに回し続ける）
     func swapSpinsTo3D() {
         let s4 = [spinX, spinY, spinZW]
@@ -1002,9 +1465,9 @@ final class OrigamiState: ObservableObject {
         let v = Self.views[k]
         cycling = false; stopSpins(); playing = false; loop = false; viewSel = k; xyManualOff = 0
         pend = [0, 0, 0, 0, 0]
-        let to = [v.a, v.b, v.c, 0, 0, 0], p1 = viewPar(v.par)
+        let to = [v.a, v.b, v.c] + (viewKeep3D ? [xy, xz, yz] : [0, 0, 0]), p1 = viewPar(v.par)
         if animated { tween = ([ax, ay, zw, xy, xz, yz], to, 0, 1.2, projBlend, p1) }
-        else { ax = to[0]; ay = to[1]; zw = to[2]; xy = 0; xz = 0; yz = 0; projBlend = p1; tween = nil }
+        else { ax = to[0]; ay = to[1]; zw = to[2]; xy = to[3]; xz = to[4]; yz = to[5]; projBlend = p1; tween = nil }
         presetPar = p1; presetHold = SIMD3(to[0], to[1], to[2]); updateMats()
     }
     func toggleCycle() {
@@ -1015,6 +1478,9 @@ final class OrigamiState: ObservableObject {
     func tickView(_ dt: Double) {
         if refitReq && tween == nil { refitReq = false; refitSeq += 1 }
         if pp != nil { return }                                           // 往復中は、往復が角度と投影を決める
+        // 形の回りがある時に向きを決める動きが始まったら、先にスライダーへ書き直して、そこから行き先へ（絵は飛ばない。形の回りは 0 に）
+        if spinAny, let t0 = tween, t0.t == 0 { spinFold(); tween = ([ax, ay, zw, xy, xz, yz], t0.to, 0, t0.dur, t0.p0, t0.p1) }
+        if cycling && spinAny { spinZero() }
         if var tw = tween {
             tw.t += dt
             let f = Self.smoother(tw.t / tw.dur)
@@ -1129,6 +1595,10 @@ final class OrigamiState: ObservableObject {
         if spinX { ax = Self.wrapPi(ax + 0.006 * k4); land(0, 0.006 * k4) }
         if spinY { ay = Self.wrapPi(ay + 0.0037 * k4); land(1, 0.0037 * k4) }
         if spinZW { zw = Self.wrapPi(zw + 0.007 * k4); land(2, 0.007 * k4) }
+        // 二重回転：組み上がっていて、ほかの動き（往復・なめらかな移動・着地・軸をつまむ・ダイブ）がない時だけ
+        if spinDbl && progress > 0.92 && pp == nil && tween == nil && asmLand == nil && !dim5 && axGrab < 0 && axSnapM == nil && !diveOn {
+            dblStep(0.006 * k * spinDblSpeed)
+        }
         if pp != nil {
             // 角度の往復の間：3D の回し続ける（X-Y・X-Z・Y-Z）は、往復の角度の上から見る向き（view3）を回す（往復は止めない）
             if spinXY { view3 = Self.R(0, 1, 0.0045 * k) * view3 }
@@ -1632,8 +2102,12 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     var intBatches: [IntTriBatch] = []                                     // 積分の三角形（geometry で作り、描く時に渡す）
     var lastSecF = 0.0                                                       // 断面を出している度合い（描く時に、元の形の映り込みを弱める・立方体の面の奥行きを書かない）
     var axisTip = [SIMD3<Double>](repeating: SIMD3(0, 0, 0), count: 5)   // 軸の矢印の先（景色の座標。名前の位置に）
+    lazy var diveR: OrigamiDive? = OrigamiDive(device: device)            // ダイブ中の景色
+    var roomDoors: [(Int, [SIMD3<Double>])] = []                       // このコマのドア（その先の部屋・4 隅の景色の点）
+    var axLenUsed = [Double](repeating: 2.7, count: 5), axEye = SIMD3<Double>(0, 0, 9)   // 軸をつまむ用：このコマの軸の長さと目の位置
     var nAxRods = 0                                                         // 線の最後の何本が座標軸か（展開図でも軸をうっすら見せる）
     var dbgAx = [0.0, 0, 0, 0]                                             // 確かめ用：軸の長さの元（reach・窓までの余裕・長さ・カメラの距離）
+    var axLenSm = [Double](repeating: -1, count: 5), axAnimating = false, axLastT = 0.0   // つまんだ軸の、なめらかに縮む・もどる長さ
     var axisT = [1.0, 1.0, 1.0, 1.0, 1.0], paneW = 0, paneH = 0          // 軸の長さの割合（見切れ防止）・窓の大きさ（画素）
     /// 軸（原点 o から先 b）の先と名前が窓に収まる割合（0.25〜1）。b は矢印の先まで。名前はその外に札の大きさぶん置くので、50 ポイント内側を枠に
     /// 原点から、窓のふち（名前の分のすき間を残す）までの、いちばん近い所のきょり（景色の長さ）。そこから先の矢印の分を引き、少し余裕をもたせる
@@ -1672,6 +2146,12 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     var solidK = 0.0
     // 軸の先の矢印：長さ AH・底の半径 AR（前は 0.17・0.045。少し大きく見えたので 85% に。2026-11-28）
     static let AH = 0.145, AR = 0.038
+    /// 光らせる軸の色：白をまぜずに、同じ色の蛍光色に（いちばん明るい成分を 1 に、色は濃く。まわりの光のにじみは足し算の光で）
+    static func neon(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        let m = max(c.x, c.y, c.z), lo = min(c.x, c.y, c.z); guard m > 1e-4 else { return c }
+        let sat = (c - SIMD3(repeating: lo)) * 1.6 + SIMD3(repeating: lo * 0.35)           // 蛍光色：白っぽさをぬいて、色をぐっと濃く
+        return simd_clamp(sat / max(sat.x, sat.y, sat.z), SIMD3(repeating: 0), SIMD3(repeating: 1))
+    }
     func geometry(eye: SIMD3<Double>) -> ([TLQuad], [TLRod], [TLBall], Double, SIMD2<Double>) {
         // 立体を見る：断面だけの窓（超立方体は描かない）
         if showsSectionOnly {
@@ -2147,6 +2627,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             let r0s = rods.count, tsp0 = CACurrentMediaTime()
             let sgb = inSphereGeometry(&rods, eye: eye), tdf0 = CACurrentMediaTime()
             intBatches += inSphereDepthFx(&rods, from: r0s, sgb, eye: eye)
+            intBatches += cell16Geometry(&rods)                             // 内接する正 16 胞体（OrigamiInSphere.swift）
             if PerfTest.on && st.inSphere { PerfTest.add("　内接球・遠近", CACurrentMediaTime() - tdf0) }
             if PerfTest.on && st.inSphere { PerfTest.add("内接球を作る", CACurrentMediaTime() - tsp0) }
             // サイコロ（面の目と、②の立方体のサイコロ）
@@ -2187,12 +2668,61 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         //   （ずらした z 軸はちょうどカメラを向く＝原点の上の点に）。原点と、原点と同じ深さの所は動かない
         let shK = eye.z - o0.z > 0.1 ? 1 / (eye.z - o0.z) : 0, shO = SIMD2(o0.x - eye.x, o0.y - eye.y)
         func shear(_ p: SIMD3<Double>) -> SIMD3<Double> { let d = shO * ((o0.z - p.z) * shK); return SIMD3(p.x + d.x, p.y + d.y, p.z) }
+        axEye = eye
+        var glowV: [IntVert] = []                                        // 光らせる軸の、まわりの光（足し算）
+        var glowV2: [IntVert] = []                                       // 部屋とドアの光（足し算）
+        // つまんだ軸の長さ（2026-12-11）：線をつまんだら、矢印の先がつまんだ所まで線の上を下がってくる。相方の軸も同じ長さまで（窓からはみ出さない長さまでも）。
+        //   どちらも、写した立体（画面での輪郭）の外で止める（めりこまない）。離すと元の長さへ、なめらかにもどる
+        let tNow = CACurrentMediaTime(), adt = min(0.1, max(0, tNow - axLastT)); axLastT = tNow; axAnimating = false
+        var grabPair: [Int] = []
+        if st.axGrab >= 0 && n == 4 && role == 0 && !st.dim5 {
+            grabPair = [st.axGrab]; if st.axGrabPlane >= 0 { let pl = OrigamiState.axPlanes[st.axGrabPlane]; grabPair = [pl.0, pl.1] }
+        }
+        let szA = CGSize(width: max(1, paneW), height: max(1, paneH))
+        var hull: [SIMD2<Double>] = []
+        if !grabPair.isEmpty {
+            var pts: [SIMD2<Double>] = []
+            for (ci, cv) in CV.enumerated() { for p in cv { if let q = axScr(p + (ci < off.count ? off[ci] : .zero), size: szA) { pts.append(q) } } }
+            hull = Self.hull2(pts)
+        }
+        func tipScr(_ ax: Int, _ L: Double) -> SIMD2<Double>? { var e = [Double](repeating: 0, count: n); e[ax] = L; return axScr(shear(st.place(e, n).0), size: szA) }
+        func axLenT(_ ax: Int) -> Double {
+            let full = axLen(ax)
+            guard grabPair.contains(ax), hull.count >= 3 else { return full }
+            var want = min(full, st.axGrabL)
+            if ax != st.axGrab {                                         // 相方：窓の中に先が入る長さまで
+                let m = 40.0, W = Double(szA.width), H = Double(szA.height)
+                func inWin(_ L: Double) -> Bool { guard let q = tipScr(ax, L) else { return false }; return q.x > m && q.x < W - m && q.y > m && q.y < H - m }
+                if !inWin(want) && inWin(0) { var lo = 0.0, hi = want; for _ in 0..<14 { let md = (lo + hi) / 2; if inWin(md) { lo = md } else { hi = md } }; want = lo }
+            }
+            guard want < full - 1e-6 else { return full }
+            func outside(_ L: Double) -> Bool { guard let q = tipScr(ax, L) else { return true }; return !Self.inHull(hull, q, pad: 14) }
+            guard outside(full) else { return full }                     // こっちを向いていて、いつも立体の中に見える軸は縮めない
+            var lo = 0.0, hi = full
+            for _ in 0..<16 { let md = (lo + hi) / 2; if outside(md) { hi = md } else { lo = md } }
+            return max(want, hi)
+        }
+        func axLenNow(_ ax: Int) -> Double {
+            let t = axLenT(ax)
+            guard ax < axLenSm.count else { return t }
+            if axLenSm[ax] < 0 || (!grabPair.contains(ax) && abs(axLenSm[ax] - t) < 1e-3) { axLenSm[ax] = t; return t }
+            if !grabPair.contains(ax) && axLenSm[ax] > t { axLenSm[ax] = t; return t }   // ふつうの のび縮み（折りたたみ）は、そのまま
+            axLenSm[ax] += (t - axLenSm[ax]) * (1 - exp(-adt * 14))
+            if abs(t - axLenSm[ax]) > 1e-3 { axAnimating = true } else { axLenSm[ax] = t }
+            return axLenSm[ax]
+        }
         for ax in 0..<n where st.showAxes {
-            var e = [Double](repeating: 0, count: n); e[ax] = axLen(ax)
+            let Lx = axLenNow(ax)
+            var e = [Double](repeating: 0, count: n); e[ax] = Lx; axLenUsed[ax] = Lx
             let b0 = shear(st.place(e, n).0), col = st.axisColor(ax, n)
             let d0 = simd_length(b0 - o0), dir0 = d0 > 1e-9 ? (b0 - o0) / d0 : SIMD3<Double>(0, 0, 0), lenB = d0
             axisT[ax] = d0 > 1e-9 ? lenB / d0 : 1; let b = o0 + dir0 * lenB
-            if simd_distance(b, o0) > 1e-3 { rods.append(TLRod(a: SIMD4(gpu(o0), 0), b: SIMD4(gpu(b), 0), col: SIMD4(col, 0.8 / 1.4))) }
+            // 回している面の 2 本（選んだ軸）は、蛍光のように明るく太く（2026-12-11）
+            let hot = st.axHot.contains(ax), colH: SIMD3<Float> = hot ? Self.neon(col) : col
+            if simd_distance(b, o0) > 1e-3 {
+                if hot { neonRibbon(&glowV, o0, b, eye: eye, col: colH, caps: true) }                      // 外のにじみ（足し算の光）。はしは丸く
+                rods.append(TLRod(a: SIMD4(gpu(o0), 0), b: SIMD4(gpu(b), hot ? 1.6 : 0), col: SIMD4(colH, hot ? 1 / 1.4 : 0.8 / 1.4)))
+            }
             // 先は CG ソフトのような円すいの矢印（三角形で描く時）。軸がこっちを向いて中心でつぶれている時は、矢印を低くして玉にもどす
             //   f：軸の向きと見る向きの間の sin（0＝まっすぐこっちを向いている）
             let dS = b - o0, dl = simd_length(dS)
@@ -2202,15 +2732,64 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
             //   こっちを向いた円盤は丸く見えるので、玉に入れかわっても目立たない。前は矢印が低くなるのと玉がふくらむのが同時で、
             //   途中で玉から矢印の先がちょこっと出ていた
             let kh = sm4((kc - 0.5) / 0.5), kb = 1 - sm4(kc / 0.5)
-            axisTip[ax] = b + dS / max(dl, 1e-6) * (Self.AH * kh)              // 名前は矢印の先の外に置く
-            if kc > 0.01 {
-                let apex = b + dS / max(dl, 1e-6) * max(0.004, Self.AH * kh)
-                cones.append(TLCone(a: SIMD4(gpu(apex), 0), b: SIMD4(gpu(b), Float(Self.AR)), col: SIMD4(col, 1)))
+            // 4 次元の矢じり（超立方体の窓、2026-12-11）：矢じりを 4 次元の立体（底が 3 次元の玉の円すい）として写す。
+            //   軸が 4D の目の方（w）へ角度 α だけ倒れると、高さは cos α 倍に縮み、底の玉の倒れた向きの半径が sin α 倍で軸の向きに出てくる
+            //   ＝ 円すいが低くなりながら、底から玉がふくらむ。倒れきると高さ 0 のまんまるの玉。
+            //   大きさは 4D の遠近で：4D の目に近い（＋の向きが手前）ほど大きく、遠いほど小さく
+            var c4 = 1.0, s4 = 0.0, w4 = 0.0, ps = 1.0
+            if n == 4 {
+                var u = SIMD4<Double>(0, 0, 0, 0); u[ax] = 1
+                let v = st.m4 * u, H0 = OrigamiState.half, D = st.camW, pb = st.projBlend
+                let len3: Double = (v.x * v.x + v.y * v.y + v.z * v.z).squareRoot()
+                c4 = min(1, len3); s4 = max(0, 1 - c4 * c4).squareRoot(); w4 = v.w
+                let wt: Double = max(-D + 0.5, min(D - 0.5, v.w * Lx * H0))
+                let kk: Double = 1 + (1 / (1 - wt / D) - 1) * (1 - pb)
+                ps = max(0.55, min(1.8, kk))
             }
-            // 玉：円盤の中からふくらむ（いちばんつぶれた時に円盤と同じ 0.045）。光の道で描く時は今までの玉
-            let ballR: Float = st.raster ? Float(Self.AR * kb) : Float(Self.AR * 0.78)
-            if ballR > 0.001 { balls.append(TLBall(p: SIMD4(gpu(b), ballR), col: SIMD4(col, 2))) }
+            // つぶれた軸の ＋−（2026-12-11。名前の横の ＋− の札は、まぎらわしいので 同じ日に消した）：つぶれた具合 cl（画面の正面を向いた分と、4D の目の方へ倒れた分の大きいほう）と、
+            //   手前を向いているのが ＋ か − か。＋ が手前 ＝ 矢じりを正面から見た大きな丸、− が手前 ＝ 軸の線を正面から見た細い点
+            let cl3 = 1 - kc, cl = max(cl3, s4)
+            let plusNear = s4 >= cl3 ? w4 >= 0 : simd_dot(dS, eye - o0) >= 0
+            let thinK = plusNear ? 1 - 0.2 * sm4((cl - 0.3) / 0.6) : 1 - 0.72 * sm4((cl - 0.3) / 0.6)   // ＋ が手前でも小さめ（ユーザー「もう少し小さく」）・− が手前の時は細く
+            let rS = ps * thinK, hgt = Self.AH * kh * c4 * ps
+            axisTip[ax] = b + dS / max(dl, 1e-6) * hgt                          // 名前は矢印の先の外に置く
+            if kc > 0.01 && c4 > 0.05 {
+                let apex = b + dS / max(dl, 1e-6) * max(0.004, hgt)
+                cones.append(TLCone(a: SIMD4(gpu(apex), 0), b: SIMD4(gpu(b), Float(Self.AR * rS)), col: SIMD4(colH, 1)))
+            }
+            // 玉：円盤の中からふくらむ（いちばんつぶれた時に円盤と同じ 0.045）。光の道で描く時は今までの玉。4D で倒れた分（sin α）でもふくらむ
+            let ballR: Float = st.raster ? Float(Self.AR * max(kb, s4) * rS) : Float(Self.AR * 0.78)
+            if ballR > 0.001 { balls.append(TLBall(p: SIMD4(gpu(b), ballR), col: SIMD4(colH, 2))) }
+            if hot && (kc < 0.5 || dl < 0.05) { neonDisc(&glowV, b, eye: eye, col: colH, r: 0.11) }       // つぶれた軸も光の丸で
+            else if hot && kc > 0.01 && c4 > 0.05 { neonDisc(&glowV, b + dS / max(dl, 1e-6) * hgt * 0.4, eye: eye, col: colH, r: 0.075) }   // 矢じりのまわりも
         }
+        // 部屋とドア（2026-12-11）：今いる部屋の 12 本の辺を、その部屋の色で光らせる。6 つの面には、少し内側に小さくしたドアを、
+        //   その先の部屋の色でうっすら（ふちは光の線）。組み上がっている時だけ
+        roomDoors = []
+        if st.roomOn, n == 4, role == 0, !st.dim5, !showsSectionOnly, st.progress > 0.98, st.room >= 0, st.room < cells.count {
+            let rk = st.room, (ra, rs) = OrigamiState.roomAxis(rk), pal = st.cellColors(4).map { OrigamiState.rgb($0) }
+            func P(_ u: [Double]) -> SIMD3<Double> { st.place(st.fold(cells[rk], u, 4), 4).0 + off[rk] }
+            let oth = (0..<4).filter { $0 != ra }
+            func pt(_ v: [Double]) -> [Double] { var u = [0.0, 0, 0, 0]; u[ra] = rs; for (i, o) in oth.enumerated() { u[o] = v[i] }; return u }
+            let rc = Self.neon(pal[rk])
+            for f in 0..<3 { for a2 in [-1.0, 1.0] { for b2 in [-1.0, 1.0] {             // 辺：3 つの向き × 4 本
+                var v0 = [0.0, 0, 0], v1 = [0.0, 0, 0]; let o2 = (0..<3).filter { $0 != f }
+                v0[f] = -1; v1[f] = 1; v0[o2[0]] = a2; v1[o2[0]] = a2; v0[o2[1]] = b2; v1[o2[1]] = b2
+                neonRibbon(&glowV2, P(pt(v0)), P(pt(v1)), eye: eye, col: rc, w: 0.05, k: 0.5)
+            } } }
+            let dk = 0.62                                                   // ドアの大きさ（面の 62%）
+            for f in 0..<3 { for sg in [-1.0, 1.0] {
+                let b = oth[f], nk = OrigamiState.roomIndex(b, sg), nc = Self.neon(pal[nk]), o2 = (0..<3).filter { $0 != f }
+                var q: [SIMD3<Double>] = []
+                for (x, y) in [(-dk, -dk), (dk, -dk), (dk, dk), (-dk, dk)] { var v = [0.0, 0, 0]; v[f] = sg; v[o2[0]] = x; v[o2[1]] = y; q.append(P(pt(v))) }
+                let ci = SIMD4<Float>(nc * 0.16, 0.16)
+                for t in [0, 1, 2, 0, 2, 3] { glowV2.append(IntVert(p: SIMD4(gpu(q[t]), 1), c: ci)) }
+                for i in 0..<4 { neonRibbon(&glowV2, q[i], q[(i + 1) % 4], eye: eye, col: nc, w: 0.03, k: 0.55) }
+                roomDoors.append((nk, q))
+            } }
+        }
+        if !glowV2.isEmpty { intBatches.append(IntTriBatch(add: true, verts: glowV2)) }
+        if !glowV.isEmpty { intBatches.append(IntTriBatch(add: true, verts: glowV)) }
         nAxRods = rods.count - rods0
         // 目印：手前の頂点（ふたの胞の ＋…＋）はマゼンタ、奥の頂点（真ん中の胞の −…−）は水色。胞と一緒に離れる
         let near = st.place(st.fold(.cap, [Double](repeating: 1, count: n), n), n).0 + off[cells.count - 1]
@@ -2283,18 +2862,31 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         let i = vix
         let base: [Double] = [st.shapeOn ? 1 : 0, Double(st.shapeKind), st.shapeCut, st.shapeMainProj ? 1 : 0, Double(st.shapeShadowMode), st.shapeShadowOn ? st.shapeShadowAlpha : -1, st.shapeGlowOn ? st.shapeGlowAlpha : -1, st.progress, st.colorProg, st.ax, st.ay, st.zw, st.xy, st.xz, st.yz, st.xw5, st.yw5, st.zw5, st.wv5, st.dim5 ? 1 : 0, st.camW, Double(st.look), st.shine ? 1 : 0, st.shineK, st.shineSpread, st.shineAz, st.shineEl,
                 st.glare, st.vivid, st.envK, st.deep, st.inner, st.explodeE, st.xpDistK, st.counting ? 1 : 0, Double(st.countIdx), Double(st.countPhase), st.spaceFlash,
-                Double(st.spaceMode), st.bgSpace ? 1 : 0, st.starsPct, st.meshOn ? 1 : 0, st.gridN.rounded(), st.zoom[i], st.dist[i], st.center[i].x, st.center[i].y, st.pan[i].x, st.pan[i].y, st.rotRev, st.showAxes ? 1 : 0, st.foldStagger ? Double(st.foldMaxStages) : 0, st.foldCourse ? (st.courseFromB ? 2 : 1) : 0, st.projBlend, st.wireOnly ? 1 : 0, st.ehOn ? 1 : 0, st.ehWidthNear, st.ehWidthFar, st.ehWidthOther, (st.ehNearOn ? 1 : 0) + (st.ehFarOn ? 2 : 0), st.ehCells.reduce(0.0) { $0 + Double($1.key.hashValue % 9973) + Double($1.value.x + $1.value.y * 3 + $1.value.z * 7) }, st.markSize, Double(st.markNear.x + st.markNear.y * 2 + st.markNear.z * 4), Double(st.markFar.x + st.markFar.y * 2 + st.markFar.z * 4), (st.markShowNear ? 1 : 0) + (st.markShowFar ? 2 : 0) + (st.markGlue ? 4 : 0),
+                Double(st.spaceMode), st.bgSpace ? 1 : 0, st.starsPct, st.meshOn ? 1 : 0, st.gridN.rounded(), st.zoom[i], st.dist[i], st.center[i].x, st.center[i].y, st.pan[i].x, st.pan[i].y, st.rotRev, st.showAxes ? 1 : 0, Double(st.axSelRev), Double(st.roomRev), st.foldStagger ? Double(st.foldMaxStages) : 0, st.foldCourse ? (st.courseFromB ? 2 : 1) : 0, st.projBlend, st.wireOnly ? 1 : 0, st.ehOn ? 1 : 0, st.ehWidthNear, st.ehWidthFar, st.ehWidthOther, (st.ehNearOn ? 1 : 0) + (st.ehFarOn ? 2 : 0), st.ehCells.reduce(0.0) { $0 + Double($1.key.hashValue % 9973) + Double($1.value.x + $1.value.y * 3 + $1.value.z * 7) }, st.markSize, Double(st.markNear.x + st.markNear.y * 2 + st.markNear.z * 4), Double(st.markFar.x + st.markFar.y * 2 + st.markFar.z * 4), (st.markShowNear ? 1 : 0) + (st.markShowFar ? 2 : 0) + (st.markGlue ? 4 : 0),
                 Double(st.ehNear.x + st.ehNear.y * 2 + st.ehNear.z * 4), Double(st.ehFar.x + st.ehFar.y * 2 + st.ehFar.z * 4), st.left3DAll ? 1 : 0, st.raster ? 1 : 0,
-                Double(st.ptRev), st.ptSize, st.ptLabels ? 1 : 0, st.ptLeft ? 1 : 0, st.secOn ? 1 : 0, st.secPos, st.intT, st.intOn ? 1 : 0, Double(st.intColor * 10 + st.intStars), Double(st.intLook), st.intN, st.intAmount, Double(st.intAxes), Double(st.intMethod), st.intMethod == 2 ? Double(st.ballsRev % 100000) + st.ballR : 0, st.waterTT, st.waterReal ? 1 : 0, st.waterNS ? 1 + st.waterSwirl : 0, Double(st.waterSlice) * 10 + st.waterSlicePos, st.waterFree ? 1 : 0, Double(st.waterNSRes), st.waterLidSet ? 1 : 0, st.waterBottomSet ? 1 : 0, Double(st.intLidMode), Double(st.drainMode) + (st.drainShown ? 10 : 0) + (st.holesOpenSet ? 100 : 0) + (st.waterVent ? 1000 : 0), st.holesAnimating ? CACurrentMediaTime().truncatingRemainder(dividingBy: 1000) : 0, Double(st.intShape), st.inSphere ? Double(1 + st.inSphereColor * 2 + st.inSphereLayers * 10) : 0, st.inSphereGlass ? 1 : 0, st.inSphereLon ? 1 : 0, st.inSphereCone ? 1 : 0, st.inSphereLat ? 1 : 0, st.inSphere120 ? 1 : 0, st.inSphereTouch ? 1 + Double(st.inSphereTouchCol) : 0, Double(st.lineTintMode), st.lineTint, st.depthDeep, st.slantSheen, st.line3W, st.line3K, st.lineWidthNet, st.lineWidthSolid, st.inSphereWireW, st.inSphereDepth, st.inSphereFilm ? 1 + st.inSphereTone : 0, st.inSphere ? st.inSphereAppear : 0, st.line4W, Double(st.line4), st.line4K, st.inSphereDent ? (st.inSphereDentSharp ? 2 : 1) : 0, st.inSphere && st.inSphereSpin != 0 ? st.inSphereT + Double(st.inSphereSpin * 100 + st.inSphereRatio * 10) + st.inSphereDiff * 1000 : 0, st.inSphereHopf ? 1 : 0, st.inSphereFlash ? 1 : 0, st.markSame ? 1 : 0, st.markFlashT < 0.8 ? st.markFlashT : 9, st.diceEyeK, st.diceDim, Double(st.diceMode), st.diceRoll.map { Double($0.phase) * 100 + $0.t } ?? -1, st.netMorph?.t ?? -1, st.intOn && st.intShape == 4 ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0, st.intOn && st.intBallSpin && (st.intColor == 5 || st.intColor == 7) ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0]
-        return base + st.wsSig                                            // 奥を出す・見取り図の動き（別にしないと型の計算が終わらない）
+                Double(st.ptRev), st.ptSize, st.ptLabels ? 1 : 0, st.ptLeft ? 1 : 0, st.secOn ? 1 : 0, st.secPos, st.intT, st.intOn ? 1 : 0, Double(st.intColor * 10 + st.intStars), Double(st.intLook), st.intN, st.intAmount, Double(st.intAxes), Double(st.intMethod), st.intMethod == 2 ? Double(st.ballsRev % 100000) + st.ballR : 0, st.waterTT, st.waterReal ? 1 : 0, st.waterNS ? 1 + st.waterSwirl : 0, Double(st.waterSlice) * 10 + st.waterSlicePos, st.waterFree ? 1 : 0, Double(st.waterNSRes), st.waterLidSet ? 1 : 0, st.waterBottomSet ? 1 : 0, Double(st.intLidMode), Double(st.drainMode) + (st.drainShown ? 10 : 0) + (st.holesOpenSet ? 100 : 0) + (st.waterVent ? 1000 : 0), st.holesAnimating ? CACurrentMediaTime().truncatingRemainder(dividingBy: 1000) : 0, Double(st.intShape), st.inSphere ? Double(1 + st.inSphereColor * 2 + st.inSphereLayers * 10) : 0, st.inSphereGlass ? 1 : 0, st.inSphereLon ? 1 : 0, st.inSphereCone ? 1 : 0, st.inSphereLat ? 1 : 0, st.inSphere120 ? 1 : 0, st.inSphereOrb ? 1 : 0, st.inSphereTouch ? 1 + Double(st.inSphereTouchCol) : 0, Double(st.lineTintMode), st.lineTint, st.depthDeep, st.slantSheen, st.line3W, st.line3K, st.lineWidthNet, st.lineWidthSolid, st.inSphereWireW, st.inSphereDepth, st.inSphereFilm ? 1 + st.inSphereTone : 0, st.inSphere ? st.inSphereAppear : 0, st.line4W, Double(st.line4), st.line4K, st.inSphereDent ? (st.inSphereDentSharp ? 2 : 1) : 0, st.inSphereNest ? 1 + st.inSphereNestA : 0, st.inSphereStamp ? 1 : 0, st.inSphere && st.inSphereSpin != 0 ? st.inSphereT + Double(st.inSphereSpin * 100 + st.inSphereRatio * 10) + st.inSphereDiff * 1000 : 0, st.inSphereHopf ? 1 : 0, st.inSphereFlash ? 1 : 0, st.markSame ? 1 : 0, st.markFlashT < 0.8 ? st.markFlashT : 9, st.diceEyeK, st.diceDim, Double(st.diceMode), st.diceRoll.map { Double($0.phase) * 100 + $0.t } ?? -1, st.netMorph?.t ?? -1, st.intOn && st.intShape == 4 ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0, st.intOn && st.intBallSpin && (st.intColor == 5 || st.intColor == 7) ? Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) : 0]
+        return base + st.wsSig + st.cell16Sig                             // 奥を出す・見取り図の動き（別にしないと型の計算が終わらない）
     }
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime(), dt = min(0.05, now - lastT); lastT = now
         defer { if PerfTest.on { PerfTest.add("1 つの窓の draw 全部", CACurrentMediaTime() - now) } }
         st.tickOnce(now)                                                  // 時間を進めるのは、先に描いた窓（片方だけ出している時も進む）
+        if st.diveOn && n == 4 && role == 0 && !st.dim5 && !st.isPreview {   // ダイブ中：歩く（いつも毎コマ描く）
+            #if os(macOS)
+            let fastK = NSEvent.modifierFlags.contains(.shift)
+            #else
+            let fastK = false
+            #endif
+            st.diveTick(dt, fast: fastK); movedT = now
+        }
         let sig = drawSig()
         if sig.count != lastSig.count || zip(sig, lastSig).contains(where: { abs($0 - $1) > 1e-5 }) { lastSig = sig; movedT = now }
         if st.wsGrab { movedT = now }                                     // 水の見取り図の底をつかんで動かしている間は、ゆっくりにしない
+        if axAnimating { movedT = now }                                   // つまんだ軸が縮む・もどる途中
+        if !st.axSlide.isEmpty {                                          // スライダーで回している面の光：0.9 秒たったら消す
+            if CACurrentMediaTime() - st.axSlideT > 0.9 { st.axSlide = []; st.axSelRev += 1; st.uiChanged() }
+            movedT = now
+        }
         let still = now - movedT > Self.stillAfter
         Self.fitDrawable(view, st.effScale)
         pxPerPt = Double(view.drawableSize.height / max(1, view.bounds.height))
@@ -2362,6 +2954,116 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
         guard let t = device.makeTexture(descriptor: td) else { return nil }
         t.replace(region: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0, withBytes: data, bytesPerRow: W * 4)
         return t
+    }
+    // ---- 光らせる軸の蛍光のにじみ（足し算の光。2026-12-11）----
+    /// 線 a→b のまわりの、画面に向いた光の帯（真ん中が明るく、外へ消える）
+    func neonRibbon(_ v: inout [IntVert], _ a: SIMD3<Double>, _ b: SIMD3<Double>, eye: SIMD3<Double>, col: SIMD3<Float>, w: Double = 0.07, k: Float = 0.55, caps: Bool = false) {
+        let d = b - a, m = (a + b) * 0.5, vd = simd_normalize(eye - m)
+        var sd = simd_cross(d, vd); let sl = simd_length(sd); guard sl > 1e-9 else { return }
+        sd = sd / sl * w
+        let cIn = IntVert(p: .zero, c: SIMD4(col * k, k)), cOut = IntVert(p: .zero, c: SIMD4(0, 0, 0, 0))
+        func V(_ p: SIMD3<Double>, _ t: IntVert) -> IntVert { var q = t; q.p = SIMD4(gpu(p), 1); return q }
+        for sg in [-1.0, 1.0] {
+            let a2 = a + sd * sg, b2 = b + sd * sg
+            v += [V(a, cIn), V(b, cIn), V(b2, cOut), V(a, cIn), V(b2, cOut), V(a2, cOut)]
+        }
+        // はしを丸く（caps）：帯は はしで まっすぐ切れるので、半円の光を足して なめらかに消す（軸の真ん中のにじみが直線で切れて見えた。2026-12-11）
+        if caps {
+            let dl = simd_length(d); guard dl > 1e-9 else { return }
+            let dh = d / dl * w, N = 12
+            for (c, sgn) in [(a, -1.0), (b, 1.0)] {
+                for i in 0..<N {
+                    let t0 = Double(i) / Double(N) * .pi, t1 = Double(i + 1) / Double(N) * .pi
+                    let p0 = c + sd * cos(t0) + dh * (sgn * sin(t0)), p1 = c + sd * cos(t1) + dh * (sgn * sin(t1))
+                    v += [V(c, cIn), V(p0, cOut), V(p1, cOut)]
+                }
+            }
+        }
+    }
+    /// 点のまわりの、画面に向いた光の丸
+    func neonDisc(_ v: inout [IntVert], _ c: SIMD3<Double>, eye: SIMD3<Double>, col: SIMD3<Float>, r: Double, k: Float = 0.6) {
+        let vd = simd_normalize(eye - c)
+        var u = simd_cross(vd, SIMD3(0, 1, 0)); if simd_length(u) < 1e-6 { u = simd_cross(vd, SIMD3(1, 0, 0)) }
+        u = simd_normalize(u); let w = simd_cross(vd, u)
+        let N = 24, cIn = SIMD4<Float>(col * k, k)
+        for i in 0..<N {
+            let t0 = Double(i) / Double(N) * 2 * .pi, t1 = Double(i + 1) / Double(N) * 2 * .pi
+            let p0 = c + (u * cos(t0) + w * sin(t0)) * r, p1 = c + (u * cos(t1) + w * sin(t1)) * r
+            v += [IntVert(p: SIMD4(gpu(c), 1), c: cIn), IntVert(p: SIMD4(gpu(p0), 1), c: .zero), IntVert(p: SIMD4(gpu(p1), 1), c: .zero)]
+        }
+    }
+    // ---- 軸の先をつまむ（2026-12-11、OrigamiState.axGrabDrag）----
+    /// 景色の点を、窓の上のポイント（左上 0）へ（軸の名前と同じ写し方）
+    func axScr(_ q: SIMD3<Double>, size: CGSize) -> SIMD2<Double>? {
+        let W = Double(size.width), H = Double(size.height); guard W > 1, H > 1 else { return nil }
+        let tanF = tan(22.5 * Double.pi / 180), asp = W / H, eye = axEye, z = eye.z - q.z
+        guard z > 0.1 else { return nil }
+        return SIMD2(((q.x - eye.x) / (z * tanF * asp) * 0.5 + 0.5 + PS.x * 0.5) * W, (0.5 - (q.y - eye.y) / (z * tanF) * 0.5 - PS.y * 0.5) * H)
+    }
+    /// 軸 ax の先（矢印の根もと）の、今の角度での画面の位置。描く時と同じく、原点の正面から見たようにずらす（shear）
+    func axisScreen(_ ax: Int, size: CGSize) -> SIMD2<Double>? {
+        var e = [Double](repeating: 0, count: n); e[ax] = axLenUsed[ax]
+        let o0 = st.place([Double](repeating: 0, count: n), n).0, p = st.place(e, n).0, eye = axEye
+        let shK = eye.z - o0.z > 0.1 ? 1 / (eye.z - o0.z) : 0, shO = SIMD2(o0.x - eye.x, o0.y - eye.y)
+        let d = shO * ((o0.z - p.z) * shK)
+        return axScr(SIMD3(p.x + d.x, p.y + d.y, p.z), size: size)
+    }
+    /// 画面の点の凸包（左上 0 の座標）と、点が凸包の中か（pad：内側へ寄せる幅）
+    static func hull2(_ p: [SIMD2<Double>]) -> [SIMD2<Double>] {
+        let a = p.sorted { $0.x < $1.x || ($0.x == $1.x && $0.y < $1.y) }; guard a.count >= 3 else { return a }
+        func cr(_ o: SIMD2<Double>, _ x: SIMD2<Double>, _ y: SIMD2<Double>) -> Double { (x.x - o.x) * (y.y - o.y) - (x.y - o.y) * (y.x - o.x) }
+        var lo: [SIMD2<Double>] = [], up: [SIMD2<Double>] = []
+        for q in a { while lo.count >= 2 && cr(lo[lo.count - 2], lo[lo.count - 1], q) <= 0 { lo.removeLast() }; lo.append(q) }
+        for q in a.reversed() { while up.count >= 2 && cr(up[up.count - 2], up[up.count - 1], q) <= 0 { up.removeLast() }; up.append(q) }
+        return Array(lo.dropLast() + up.dropLast())
+    }
+    static func inHull(_ h: [SIMD2<Double>], _ q: SIMD2<Double>, pad: Double) -> Bool {
+        guard h.count >= 3 else { return false }
+        for i in 0..<h.count {
+            let a = h[i], b = h[(i + 1) % h.count], e = b - a, l = simd_length(e); guard l > 1e-9 else { continue }
+            if (e.x * (q.y - a.y) - e.y * (q.x - a.x)) / l < -pad { return false }   // 反時計回り：外側は負（pad の分だけ外まで「中」）
+        }
+        return true
+    }
+    /// 押した所の軸と、つまんだ所の長さ（矢印の先なら ∞）。先が近ければ先、なければ線（真ん中のそばは除く＝ふつうのドラッグで回せるように）
+    func axisHitL(_ at: SIMD2<Double>, size: CGSize) -> (Int, Double)? {
+        if let i = axisHit(at, size: size) { return (i, .infinity) }
+        guard n == 4, role == 0, !st.dim5, st.showAxes, !showsSectionOnly else { return nil }
+        guard let o = axScr(st.place([0, 0, 0, 0], 4).0, size: size), simd_distance(at, o) > 22 else { return nil }
+        var bl = -1, bd = 7.0, bL = 0.0
+        for ax in 0..<4 {
+            guard let s = axisScreen(ax, size: size) else { continue }
+            let d = s - o, dd = simd_dot(d, d); guard dd > 14 * 14 else { continue }
+            let t = max(0, min(1, simd_dot(at - o, d) / dd)), dist = simd_distance(o + d * t, at)
+            if dist < bd { bd = dist; bl = ax; bL = t * axLenUsed[ax] }
+        }
+        return bl >= 0 ? (bl, bL) : nil
+    }
+    /// 押した所の近くに軸の先があれば、その軸（超立方体の窓だけ。真ん中につぶれた軸はつかまない＝ふつうのドラッグで回せるように）
+    func axisHit(_ at: SIMD2<Double>, size: CGSize) -> Int? {
+        guard n == 4, role == 0, !st.dim5, st.showAxes, !showsSectionOnly else { return nil }
+        guard let o = axScr(st.place([0, 0, 0, 0], 4).0, size: size) else { return nil }
+        var best = -1, bd = 16.0
+        for ax in 0..<4 {
+            guard let s = axisScreen(ax, size: size), simd_distance(s, o) > 14 else { continue }
+            var dd = simd_distance(s, at)
+            if let t = axScr(axisTip[ax], size: size) { dd = min(dd, simd_distance(t, at)) }   // 矢印の先でも
+            if dd < bd { bd = dd; best = ax }
+        }
+        return best >= 0 ? best : nil
+    }
+    /// 押した所にあるドア（重なっていれば、いちばん手前）の先の部屋
+    func roomDoorHit(_ at: SIMD2<Double>, size: CGSize) -> Int? {
+        var best: Int? = nil, bd = Double.infinity
+        for (k, q) in roomDoors {
+            let sp = q.compactMap { axScr($0, size: size) }; guard sp.count == 4 else { continue }
+            var pos = 0, neg = 0
+            for i in 0..<4 { let a = sp[i], b = sp[(i + 1) % 4], c = (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x); if c > 0 { pos += 1 } else if c < 0 { neg += 1 } }
+            guard pos == 0 || neg == 0 else { continue }
+            let d = simd_distance((q[0] + q[2]) * 0.5, axEye)
+            if d < bd { bd = d; best = k }
+        }
+        return best
     }
     /// 軸の先のそばに名前を置く（軸の向きへ 24 ポイント外。w がこちらを向いている時は真ん中の少し上）
     func drawAxisLabels(_ e: MTLRenderCommandEncoder, w: Int, h: Int, eye: SIMD3<Double>) {
@@ -2549,6 +3251,7 @@ final class OrigamiRenderer: NSObject, MTKViewDelegate {
     }
     /// 1 コマを積む（画面へも、確かめの絵へも）
     func encode(_ cb: MTLCommandBuffer, _ rpd: MTLRenderPassDescriptor, _ w: Int, _ h: Int, now: Double, dt: Double) {
+        if st.diveOn && n == 4 && role == 0 && !st.dim5, let dv = diveR { dv.encode(cb, rpd, w, h, st); return }   // ダイブ中：部屋の中の景色
         st.updateMats()
         let spaceK = st.spaceK
         let spTex = spaceK > 0.001 && st.bgSpace && !st.raster ? sky?.render(cb, w, h, st, now) : nil
@@ -2724,8 +3427,10 @@ final class OrigamiMTKView: MTKView {
     private func vi(_ st: OrigamiState) -> Int { role == 1 ? 2 : st.wix(n) }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    private var downAx = -1                                          // 押した所にあった軸（なければ −1）
+    private var downAt: NSPoint? = nil, downMoved = false            // 引かずに離したか（軸の先のクリック・何もない所のクリック）
     override func mouseDown(with e: NSEvent) {
-        last = e.locationInWindow
+        last = e.locationInWindow; downAt = e.locationInWindow; downMoved = false
         // 重力ハンドル（矢印の先の玉）の近くを押したら、つかむ（形は回さない）
         if let st, st.gravHandleOn(n) {
             let q = convert(e.locationInWindow, from: nil)
@@ -2737,9 +3442,20 @@ final class OrigamiMTKView: MTKView {
             if let id = st.wsHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size) { st.wsGrab = true; st.wsGrabCell = id; NSCursor.closedHand.set() }
             else { st.wsGrab = false }
         }
+        // 軸の先を押したら、その軸を覚えておく（引かずに離せば 選ぶ・やめる）。
+        //   軸の上から引いても、つまんで回すのはやめて、ほかの所と同じふつうのドラッグ（2026-12-12。前の つまんで回す は OrigamiState.axGrabDrag に残してある）
+        downAx = -1
+        if let st {
+            st.axGrab = -1
+            if !st.gravGrab && !st.wsGrab && !st.diveOn, let r = delegate as? OrigamiRenderer {
+                let q = convert(e.locationInWindow, from: nil)
+                let at = SIMD2(Double(q.x), Double(bounds.height - q.y))
+                if let (i, L) = r.axisHitL(at, size: bounds.size) { downAx = i; st.axHoldStart(i, L: L) }   // 押した所まで軸が縮む（見た目だけ）
+            }
+        }
     }
     // 水の見取り図：底の立方体の上にマウスが来たら、手のひらの形に（つかめる合図）
-    private var handShown = false
+    private var handShown = false, handAx = false
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for t in trackingAreas { removeTrackingArea(t) }
@@ -2748,15 +3464,19 @@ final class OrigamiMTKView: MTKView {
     override func mouseMoved(with e: NSEvent) {
         guard let st, n <= 4 else { return }
         let q = convert(e.locationInWindow, from: nil)
-        let on = (st.wSpread > 0.05 || st.xfS > 0.05) && st.wsHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size) != nil
-        if on != handShown { handShown = on; (on ? NSCursor.openHand : NSCursor.arrow).set() }
+        let onAx = (delegate as? OrigamiRenderer)?.axisHitL(SIMD2(Double(q.x), Double(bounds.height - q.y)), size: bounds.size) != nil   // 軸の先・線も手のひらに
+        let on = onAx || (st.wSpread > 0.05 || st.xfS > 0.05) && st.wsHit(n, CGPoint(x: q.x, y: bounds.height - q.y), size: bounds.size) != nil
+        // 軸の上は指さし（クリックで選ぶ合図）、水の見取り図は手のひら（つかめる合図）
+        if on != handShown || onAx != handAx { handShown = on; handAx = onAx; (on ? (onAx ? NSCursor.pointingHand : NSCursor.openHand) : NSCursor.arrow).set() }
     }
-    override func mouseExited(with e: NSEvent) { if handShown { handShown = false; NSCursor.arrow.set() } }
+    override func mouseExited(with e: NSEvent) { if handShown { handShown = false; handAx = false; NSCursor.arrow.set() } }
     override func mouseDragged(with e: NSEvent) {
         guard let st else { return }
         let p = e.locationInWindow, l = last ?? p; last = p
+        if let d0 = downAt, hypot(p.x - d0.x, p.y - d0.y) > 3 { downMoved = true }
         // 窓の座標は上が＋なので、画面の下向き＋（SwiftUI のドラッグと同じ向き）にそろえる
         let dx = Double(p.x - l.x), dy = -Double(p.y - l.y)
+        if st.diveOn && n == 4 { st.diveLook(dx, dy); return }               // ダイブ中：ドラッグで見回す
         if st.gravGrab { st.gravDrag(n, dx, dy, alt: e.modifierFlags.contains(.option), size: bounds.size); return }
         if st.wsGrab { st.wsDragMode = e.modifierFlags.contains(.shift) ? 1 : e.modifierFlags.contains(.option) ? 2 : 0; st.wsDrag(n, dx, dy, size: bounds.size); return }
         // ⌘／Ctrl＋ドラッグ＝図形を動かす（回さない。ウェブ版と同じ）
@@ -2765,13 +3485,22 @@ final class OrigamiMTKView: MTKView {
             if st.drag5Roll { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }
             else if e.modifierFlags.contains(.shift) { st.drag(.wv5, dx * 0.01) } else { st.drag(.x5, dx * 0.01); st.drag(.y5, dy * 0.01) }
         }
-        else if e.modifierFlags.contains(.shift) { st.drag(.zw, dx * 0.01) }
+        else if e.modifierFlags.contains(.shift) { st.dragSel90(dx * 0.01) }   // ⇧：選んだ軸の面を 90° ずつ（選んでいなければ Z-W を自由に）
         else if e.modifierFlags.contains(.option) && n == 4 { st.drag(.l4x, dx * 0.01); st.drag(.l4y, dy * 0.01) }   // ⌥＋ドラッグ：w を傾ける（X‐W・Y‐W。4D の水をこぼす時など）
+        else if n == 4 && st.selPlane != nil { st.dragSel(dx * 0.01) }       // 軸を選んでいる時のふつうのドラッグ：その軸の面を回す
         else if n == 3 && st.wsMap && st.wSpread > 0.05 { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }   // 奥を出している間は、左のドラッグも右の 3D の回転（左は正方形のずれが変わる）
         else if n == 3 || st.dim5 { st.drag(.l4x, dx * 0.01); st.drag(.l4y, dy * 0.01) }   // 左：X-W・Y-W（左は X-Z・Y-Z。5 次元では超立方体の X-W・Y-W＝5 次元の X-V・Y-V）
         else { st.drag(.r3x, dx * 0.01); st.drag(.r3y, dy * 0.01) }            // 右：画面の縦・横の軸のまわりに形を回す
     }
-    override func mouseUp(with e: NSEvent) { last = nil; st?.dragging = false; st?.gravGrab = false; if st?.wsGrab == true { st?.wsGrab = false; handShown = true; NSCursor.openHand.set() } }
+    override func mouseUp(with e: NSEvent) {
+        if let st, n == 4, !downMoved {
+            let q = convert(e.locationInWindow, from: nil)
+            if downAx < 0, st.roomOn, !st.diveOn, !st.gravGrab, !st.wsGrab, let r = delegate as? OrigamiRenderer,
+               let k = r.roomDoorHit(SIMD2(Double(q.x), Double(bounds.height - q.y)), size: bounds.size) { st.roomGo(k) }   // ドアをクリック：となりの部屋へ
+            else if downAx >= 0 { st.axClick(downAx) }                                        // 軸の先をクリック：選ぶ・やめる
+            else if !st.axSel.isEmpty && !st.gravGrab && !st.wsGrab { st.axSel = []; st.axSelRev += 1 }   // 何もない所をクリック：選ぶのをやめる
+        }
+        st?.axHoldEnd(); downAx = -1; last = nil; st?.dragging = false; st?.gravGrab = false; if st?.wsGrab == true { st?.wsGrab = false; handShown = true; NSCursor.openHand.set() } }
     override func magnify(with e: NSEvent) {
         guard let st else { return }
         let i = vi(st)
@@ -3053,6 +3782,12 @@ extension OrigamiState {
         a.append(recProp("spinX", \OrigamiState.spinX))
         a.append(recProp("spinY", \OrigamiState.spinY))
         a.append(recProp("spinZW", \OrigamiState.spinZW))
+        a.append(recProp("spinDbl", \OrigamiState.spinDbl))
+        a.append(recProp("spinDblKind", \OrigamiState.spinDblKind))
+        a.append(recProp("spinDblRatio", \OrigamiState.spinDblRatio))
+        a.append(recProp("spinDblSpeed", \OrigamiState.spinDblSpeed))
+        a.append(recProp("spinAny", \OrigamiState.spinAny))
+        a.append(recProp("spinM", \OrigamiState.spinM))
         a.append(recProp("spinXY", \OrigamiState.spinXY))
         a.append(recProp("spinXZ", \OrigamiState.spinXZ))
         a.append(recProp("spinYZ", \OrigamiState.spinYZ))
@@ -3076,6 +3811,8 @@ extension OrigamiState {
         a.append(recProp("spin4FadeOut", \OrigamiState.spin4FadeOut))
         a.append(recProp("intExact", \OrigamiState.intExact))
         a.append(recProp("inSphereDent", \OrigamiState.inSphereDent))
+        a.append(recProp("inSphereNest", \OrigamiState.inSphereNest))
+        a.append(recProp("inSphereStamp", \OrigamiState.inSphereStamp))
         a.append(recProp("inSphereDentSharp", \OrigamiState.inSphereDentSharp))
         a.append(recProp("unf4", \OrigamiState.unf4))
         a.append(recProp("unf3", \OrigamiState.unf3))
@@ -3136,6 +3873,7 @@ extension OrigamiState {
         a.append(recProp("inSphereTouch", \OrigamiState.inSphereTouch))
         a.append(recProp("inSphereTouchCol", \OrigamiState.inSphereTouchCol))
         a.append(recProp("inSphere120", \OrigamiState.inSphere120))
+        a.append(recProp("inSphereOrb", \OrigamiState.inSphereOrb))
         a.append(recProp("inSphereLat", \OrigamiState.inSphereLat))
         a.append(recProp("inSphereCone", \OrigamiState.inSphereCone))
         a.append(recProp("inSphereLon", \OrigamiState.inSphereLon))
@@ -3161,6 +3899,7 @@ extension OrigamiState {
         a.append(recProp("bilGrav", \OrigamiState.bilGrav))
         a.append(recProp("bilColor", \OrigamiState.bilColor))
         a.append(recProp("bilMarkCol", \OrigamiState.bilMarkCol))
+        a.append(recProp("bilMarks", \OrigamiState.bilMarks))
         a.append(recProp("bilWall", \OrigamiState.bilWall))
         a.append(recProp("bilWallAx", \OrigamiState.bilWallAx))
         a.append(recProp("bilTiltAx", \OrigamiState.bilTiltAx))

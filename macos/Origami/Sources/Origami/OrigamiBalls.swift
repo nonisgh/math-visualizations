@@ -639,6 +639,25 @@ extension OrigamiState {
         }
         return (0, flash * bilMapK)
     }
+    /// 確かめ用（--ogpng）：3 次元の玉を 1 つ落として寝かせ、X-W を回したあとの動きと重力を書き出す
+    func coinTest(mode: Int, rotate: Bool) {
+        func log(_ tag: String) {
+            let k = coin4.coins.first ?? Coin(), H = Self.half
+            let c = (0..<4).map { String(format: "%+.2f", k.c[$0] / H) }.joined(separator: " ")
+            let nn = (0..<4).map { String(format: "%+.2f", k.n[$0]) }.joined(separator: " ")
+            let g = (0..<4).map { String(format: "%+.1f", balls4.gvec[$0]) }.joined(separator: " ")
+            print(tag + "：c " + c + "・n " + nn + String(format: "・|v| %.3f・|t| %.3f・寝た壁 %d・重力 ", simd_length(k.v), simd_length(k.t), k.wall) + g)
+        }
+        progress = 1; spaceMode = 2; xz = 0.35; yz = -0.3; ax = 0.5; ay = 0.3; zw = 0; updateMats()
+        intOn = true; intMethod = 2; ballPlay = 0; ballGravMode = mode; coinR = 0.45
+        for _ in 0..<60 { ballsTick(1.0 / 60) }
+        ballsClear(); coinDrop()
+        for _ in 0..<240 { ballsTick(1.0 / 60) }
+        log("寝た")
+        guard rotate else { return }
+        ax = 1.5; updateMats()
+        for i in 0..<4 { for _ in 0..<60 { ballsTick(1.0 / 60) }; log("回した後 \(i + 1) 秒") }
+    }
     func ballsCorners() { ballsAuto = false; coin4.clear(); coin3.clear(); balls4.cornersAndCenter(); balls3.cornersAndCenter(); ballR = 0.5 }
 }
 
@@ -674,7 +693,7 @@ extension OrigamiRenderer {
             guard let i = slots.firstIndex(of: key), i < cc.count else { return st.axisColor(ax, n) }
             return OrigamiState.rgb(cc[i])
         }
-        for (j, h) in hs.enumerated() where !dotsOnly || h.ax == wallAx {
+        for (j, h) in hs.enumerated() where st.bilMarks && (!dotsOnly || h.ax == wallAx) {
             let age = Double(nh - 1 - j) / Double(max(1, sim.hitCap - 1)), fresh = max(0, 1 - (now - h.t) / 0.5)
             let base: SIMD3<Float> = st.bilMarkCol == 0 ? st.axisColor(h.ax, n) : st.bilMarkCol == 1 ? cellRGB(h.ax, h.sg) : hueRGB(h.ball < sim.hue.count ? sim.hue[h.ball] : 0)
             let a = Float((0.95 - 0.6 * age) * k)
@@ -683,7 +702,7 @@ extension OrigamiRenderer {
         }
         // 玉どうしがぶつかった所：白っぽい金の点。ぶつかった瞬間は大きくピカッと（古いほどうすく）
         let nb = sim.bumps.count
-        for (j, b) in sim.bumps.enumerated() where !dotsOnly {
+        for (j, b) in sim.bumps.enumerated() where st.bilMarks && !dotsOnly {
             let age = Double(nb - 1 - j) / Double(max(1, BallSim.bumpMax - 1)), fresh = max(0, 1 - (now - b.t) / 0.7)
             let a = Float((0.95 - 0.55 * age) * k)
             let col = simd_min(SIMD3<Float>(repeating: 1), SIMD3<Float>(1.0, 0.92, 0.65) * (1 + Float(fresh)))

@@ -200,6 +200,7 @@ extension OrigamiState {
                 asmLand = AsmLand(from: cur6, to: to, p0: asmLastP, up: true, par: par)
             }
         } else if dp < -1e-9 && asmLand?.up != false && p > 0.001 {
+            spinFold()                                                      // 形の回り（4D 仮想カメラ）は、開く前にスライダーへ書き直す（展開図をゆがませない）
             // 開きはじめ：組んだ時の向きを今の向きで更新して、開いた時の向きの続きへ（くわしくで決めた開く向きがあればそちら）
             let fromEnd = asmLastP >= 0.95, prevUp = memUp
             if fromEnd { setMem(\.memUp, cur6) }

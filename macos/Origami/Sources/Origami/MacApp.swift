@@ -183,6 +183,7 @@ struct OrigamiMacApp: App {
         if let v = ProcessInfo.processInfo.environment["ORIGAMI_SCALE"], let k = Double(v) { PerfTest.scale = k }   // 確かめの描く細かさ（引数にすると Mac の設定と取りちがえられるので、環境変数で）
         if let i = args.firstIndex(of: "--uipng"), i + 1 < args.count { registerFonts(); uiPNG(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--livetest"), i + 1 < args.count { registerFonts(); liveTest(args[i + 1]) }
+        if args.contains("--hittest") { hitTestPanes() }
         migrateOldBundleDefaults()
         registerFonts()
     }
@@ -195,6 +196,35 @@ struct OrigamiMacApp: App {
 final class OrigamiAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) { NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true) }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+}
+
+/// 確かめ（2026-12-11）：絵の窓の上に重ねたボタンに、クリックが届くか。右下の「部屋とドア」の札のあたりを押した時、どの部品が受けるか
+@MainActor func hitTestPanes() {
+    let st = OrigamiState()
+    let root = ZStack { OrigamiPane(n: 4, st: st) }.overlay(alignment: .topLeading) { RoomCard(st: st).padding(.top, 50).padding(.leading, 6) }.frame(width: 800, height: 500)
+    let hv = NSHostingView(rootView: root.environment(\.colorScheme, .dark))
+    let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+    win.contentView = hv; win.alphaValue = 0.02; win.orderFrontRegardless()
+    hv.layoutSubtreeIfNeeded()
+    func click(_ x: Double, _ y: Double) {
+        for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { win.sendEvent(e) }
+        }
+    }
+    var n = 0
+    Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
+        MainActor.assumeIsolated {
+            n += 1
+            let pts = [(40.0, 428.0), (60.0, 430.0), (80.0, 425.0), (400.0, 250.0)]
+            if n <= pts.count {
+                let (x, y) = pts[n - 1], before = st.roomOn
+                let v = hv.hitTest(NSPoint(x: x, y: y)).map { String(describing: type(of: $0)).prefix(20) } ?? "nil"
+                click(x, y)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { print("CLICK", x, y, v, "部屋とドア", before, "→", st.roomOn) }
+            } else if n > pts.count + 1 { exit(0) }
+        }
+    }
+    RunLoop.main.run()                                                  // ここで止める（ふだんの窓は作らない＝保存にさわらない）
 }
 
 /// パネルの 4 つのタブと回転バーを絵に（Metal の窓は入らない。並び・文字の確かめ用）
@@ -262,7 +292,8 @@ final class OrigamiAppDelegate: NSObject, NSApplicationDelegate {
     for (k, t) in OrigamiPanel.tabs.enumerated() {
         st.panelTab = k
         let t0 = CACurrentMediaTime()
-        save(OrigamiPanel(st: st, noScroll: true).frame(width: OrigamiView.panelW, height: 1100), "パネル_\(k + 1)_\(t.0)")
+        // OGUITOP があると、パネルの上のはしから（ふだんは真ん中の 1100 ポイント分）
+        save(OrigamiPanel(st: st, noScroll: true).frame(width: OrigamiView.panelW, height: 1100, alignment: ProcessInfo.processInfo.environment["OGUITOP"] != nil ? .top : .center), "パネル_\(k + 1)_\(t.0)")
         print(String(format: "  （作るのに %.0f ミリ秒）", (CACurrentMediaTime() - t0) * 1000))
     }
     // 4 次元の水のパネル（自動・本物の水・手で遊ぶ）：並びの確かめ

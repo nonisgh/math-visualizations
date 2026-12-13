@@ -136,6 +136,7 @@ extension OrigamiState {
         startPP(ppOnceFwd ? [ppStops[0], ppStops[1]] : [ppStops[1], ppStops[0]], once: true); ppOnceFwd.toggle()
     }
     func startPP(_ stops: [[Double]], once: Bool) {
+        spinFold()                                                          // 形の回り（4D 仮想カメラ）は、往復の前にスライダーへ書き直す
         spinX = false; spinY = false; spinZW = false; cycling = false; tween = nil; playing = false; loop = false   // 3D の回し続けるはそのまま（見る向きを回す）
         let pts = stops.map { $0.map { $0 * .pi / 180 } }, cur = angles6, a = pts[0], n = pts.count
         let turned = pts.contains { q in q[0..<3].contains { abs(Self.wrapPi($0)) > 0.02 } }

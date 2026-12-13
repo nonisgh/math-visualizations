@@ -346,6 +346,258 @@ extension OrigamiRenderer {
             ("LW5_画面の色を濃く・ふつうの太さ", { $0.progress = 1; $0.spaceMode = 2; $0.lineTint = 1; $0.lineTintMode = 2 }),
             ("LW6_展開図は細く・組み上がりは太く（展開図）", { $0.progress = 0; $0.lineWidthNet = 0.6; $0.lineWidthSolid = 2.5 }),
             ("LW7_内接球・正120胞体・ワイヤー 2 倍", { $0.progress = 1; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = true; $0.inSphereWireW = 2 }),
+            ("AXH0_軸の途中を押す・選んでいない（x だけ縮む）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.wireOnly = true; st.xz = 0.35; st.yz = -0.3; st.ax = 0.5
+                st.updateMats(); st.axSel = []; st.axHoldStart(0, L: 1.5); let a0 = [st.ax, st.ay, st.zw, st.xy, st.xz, st.yz]
+                st.drag(.r3x, 0.2); st.drag(.r3y, 0.1); st.tickDrag(1.0 / 60)
+                print("AXHOLD 選んでいない：面", st.axGrabPlane, "光る軸", st.axHot, "4D の角度はそのまま", [st.ax, st.ay, st.zw] == Array(a0[0..<3]) ? "○" : "×") }),
+            ("AXH1_軸の途中を押す・x を選んでいる（x と w が縮む）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.wireOnly = true; st.xz = 0.35; st.yz = -0.3; st.ax = 0.5; st.ay = 0.4
+                st.updateMats(); st.axSel = [0]; st.axHoldStart(0, L: 1.5); let a0 = [st.ax, st.ay, st.zw, st.xy, st.xz, st.yz]
+                st.dragSel(0.3)
+                let a1 = [st.ax, st.ay, st.zw, st.xy, st.xz, st.yz]
+                print("AXHOLD x を選んでいる：面", st.axGrabPlane, "光る軸", st.axHot, "X-W だけ動く", abs(a1[0] - a0[0] - 0.3) < 1e-12 && Array(a1[1...]) == Array(a0[1...]) ? "○" : "×") }),
+            ("AXH2_軸の途中を押す・y を選んでいて x を押す（x だけ縮む）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.wireOnly = true; st.xz = 0.35; st.yz = -0.3; st.ax = 0.5; st.ay = 0.4
+                st.updateMats(); st.axSel = [1]; st.axHoldStart(0, L: 1.5)
+                print("AXHOLD y を選んで x を押す：面", st.axGrabPlane, "光る軸", st.axHot) }),
+            ("AXH3_離したあと（元の長さ）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.wireOnly = true; st.xz = 0.35; st.yz = -0.3; st.ax = 0.5; st.ay = 0.4
+                st.updateMats(); st.axSel = []; st.axHoldStart(0, L: 1.5); st.axHoldEnd()
+                print("AXHOLD 離した：軸", st.axGrab, "面", st.axGrabPlane, "長さ", st.axGrabL) }),
+            ("AXG0_つまむ・x を真ん中へ（w がこっち）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.xz = 0.35; st.yz = -0.3
+                st.updateMats(); st.axSel = []; st.axGrabStart(0)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[0] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<40 { st.axGrabDrag(step.x, step.y, scr: scr); if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                print("AXGRAB", "軸", 0, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("AXG4_⇧つまむ・x を真ん中へ（90° ずつ）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.xz = 0.35; st.yz = -0.3
+                st.updateMats(); st.axSel = []; st.axGrabStart(0)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[0] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<22 { st.axGrabDrag(step.x, step.y, snap: true, scr: scr); if k == 7 { print("AXSNAP 8 歩目 ax", String(format: "%.1f° 行き先 %.1f°", st.ax * 180 / .pi, (st.axSnapTarget ?? 0) * 180 / .pi)) }; if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                print("AXGRAB", "軸", 0, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                for _ in 0..<90 { st.tickDrag(1.0 / 60) }; print("AXSNAP 回し終わり ax", String(format: "%.2f°", st.ax * 180 / .pi)); let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("AXG1_つまむ・x を真ん中へ（全部出ている）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.xz = 0.35; st.yz = -0.3; st.ay = 0.6; st.zw = 0.5
+                st.updateMats(); st.axSel = []; st.axGrabStart(0)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[0] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<25 { st.axGrabDrag(step.x, step.y, scr: scr); if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                print("AXGRAB", "軸", 0, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("AXG2_つまむ・y を真ん中へ（正面、z がこっち）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.ax = 0.5
+                st.updateMats(); st.axSel = []; st.axGrabStart(1)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[1] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<25 { st.axGrabDrag(step.x, step.y, scr: scr); if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                print("AXGRAB", "軸", 1, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("AXG3_つまむ・x と y のペアで x を真ん中へ", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.ax = 0.5
+                st.updateMats(); st.axSel = [0, 1]; st.axGrabStart(1)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[1] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<25 { st.axGrabDrag(step.x, step.y, scr: scr); if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                print("AXGRAB", "軸", 1, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("AXG5_つまむ・y と z のペア（3D も 4D も回した所から）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.wireOnly = true; st.ax = 0.5; st.xy = 0.4; st.xz = 0.35; st.yz = -0.3; st.ay = 0.3
+                st.updateMats(); st.axSel = [1, 2]; let c0 = st.m4.columns.0, c3w = st.m4.columns.3, cy0 = st.m4.columns.1; st.axGrabStart(1)
+                let sz = CGSize(width: 1400, height: 800)
+                func scr() -> SIMD2<Double>? { var e = [0.0, 0, 0, 0]; e[1] = 2.7; return st.gravScreen(4, st.place4(e).0, size: sz).map { SIMD2(Double($0.x), Double($0.y)) } }
+                let s0 = scr()!, o = st.gravScreen(4, st.place4([0, 0, 0, 0]).0, size: sz)!
+                let dv = SIMD2(Double(o.x), Double(o.y)) - s0, step = dv / simd_length(dv) * 8
+                var path: [String] = []
+                for k in 0..<25 { st.axGrabDrag(step.x, step.y, scr: scr); if k % 10 == 9 { path.append(String(format: "%.0f", simd_distance(scr()!, SIMD2(Double(o.x), Double(o.y))))) } }
+                let c1 = st.m4.columns.0, c3b = st.m4.columns.3, cy1 = st.m4.columns.1
+                print("AXYZ x のずれ", String(format: "%.1e", simd_length(c1 - c0)), "w のずれ", String(format: "%.1e", simd_length(c3b - c3w)), "y の回った角", String(format: "%.1f°", acos(max(-1, min(1, simd_dot(cy0, cy1)))) * 180 / .pi))
+                print("AXGRAB", "軸", 1, "面", st.axGrabPlane, "ax", String(format: "%.2f ay %.2f zw %.2f xy %.2f xz %.2f yz %.2f", st.ax, st.ay, st.zw, st.xy, st.xz, st.yz), "始めの距離", String(format: "%.0f", simd_length(dv)), "→", path.joined(separator: ","))
+                let pl = st.axGrabPlane >= 0 ? OrigamiState.axPlanes[st.axGrabPlane] : (0, 0, \OrigamiState.xy); st.axGrab = -1; st.axSel = st.axGrabPlane >= 0 ? [pl.0, pl.1] : [] }),
+            ("STP_X キーの 90° にかかる時間", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.stepPlane(0, 90)
+                var t = 0.0, t99 = -1.0
+                while t < 3 { st.tickSteps(1.0 / 60); t += 1.0 / 60; if t99 < 0 && abs(abs(st.ax) * 180 / .pi - 90) < 0.9 { t99 = t } }
+                print("STEP90", String(format: "99%% まで %.2f 秒・最後 %.3f°", t99, st.ax * 180 / .pi)) }),
+            ("IZ0_内接球・Z 消失・ふつう", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.zw = .pi / 2; $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false }),
+            ("IZ1_内接球・Z 消失・線だけ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.zw = .pi / 2; $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false; $0.wireOnly = true }),
+            ("IZ2_内接球・Z 消失・正面", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.zw = .pi / 2; $0.inSphere = true; $0.inSphere120 = false }),
+            ("IX0_内接球・X 消失・ふつう", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.ax = .pi / 2; $0.xz = 0.12; $0.yz = -0.08; $0.inSphere = true; $0.inSphere120 = false }),
+            ("IX1_内接球・X 消失・線だけ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.ax = .pi / 2; $0.xz = 0.12; $0.yz = -0.08; $0.inSphere = true; $0.inSphere120 = false; $0.wireOnly = true }),
+            ("IX2_内接球・X 消失・経度だけ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.ax = .pi / 2; $0.xz = 0.12; $0.yz = -0.08; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereCone = false; $0.inSphereLon = true }),
+            ("IX3_内接球・X 消失・円錐だけ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.ax = .pi / 2; $0.xz = 0.12; $0.yz = -0.08; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereCone = true; $0.inSphereLon = false }),
+            ("IX4_内接球・X 消失・緯度だけ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.ax = .pi / 2; $0.xz = 0.12; $0.yz = -0.08; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = true; $0.inSphereCone = false; $0.inSphereLon = false }),
+            ("RM0_部屋とドア・奥の部屋", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.xz = 0.35; st.yz = -0.3; st.updateMats(); st.roomOn = false; st.roomOn = true
+                print("ROOM 0", st.room, OrigamiState.roomAxis(st.room)) }),
+            ("RM1_部屋とドア・＋x へ通った", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.xz = 0.35; st.yz = -0.3; st.updateMats(); st.roomOn = false; st.roomOn = true
+                let r0 = st.room, (a, sa) = OrigamiState.roomAxis(r0); var e0 = SIMD4<Double>(0, 0, 0, 0); e0[a] = sa
+                let v0 = st.m4 * e0, k = OrigamiState.roomIndex(0, 1)
+                st.roomGo(k); var t = 0.0; while t < 2 { st.tickDrag(1.0 / 60); t += 1.0 / 60 }
+                var e1 = SIMD4<Double>(0, 0, 0, 0); e1[0] = 1; let v1 = st.m4 * e1, vOld = st.m4 * e0
+                print("ROOM 1", r0, "→", st.room, String(format: "新しい部屋の向きのずれ %.2e・奥の部屋 %d・前の部屋の向き (%.2f %.2f %.2f %.2f)", simd_length(v1 - v0), st.roomFar(), vOld.x, vOld.y, vOld.z, vOld.w)) }),
+            ("RM2_部屋とドア・辺のまわりを 1 周（−w → ＋x → ＋y → −w）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.xz = 0.35; st.yz = -0.3; st.updateMats(); st.roomOn = false; st.roomOn = true
+                let m0 = st.m4; var path = [st.room]
+                for (ax, sg) in [(0, 1.0), (1, 1.0), (3, -1.0)] { st.roomGo(OrigamiState.roomIndex(ax, sg)); var t = 0.0; while t < 2 { st.tickDrag(1.0 / 60); t += 1.0 / 60 }; path.append(st.room) }
+                var dm = 0.0; for i in 0..<4 { for j in 0..<4 { dm = max(dm, abs(st.m4[i][j] - m0[i][j])) } }
+                let R = m0.transpose * st.m4; var tr = 0.0; for i in 0..<4 { tr += R[i][i] }
+                print("ROOM 2 道", path, String(format: "最初の向きとのずれ %.3f・回った分の跡 %.2f（4 なら回っていない。2 なら 1 つの面で 90°）", dm, tr)) }),
+            ("RM3_部屋とドア・まっすぐ 4 部屋（−w → ＋x → ＋w → −x → −w）", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.xz = 0.35; st.yz = -0.3; st.updateMats(); st.roomOn = false; st.roomOn = true
+                let m0 = st.m4; var path = [st.room]
+                for (ax, sg) in [(0, 1.0), (3, 1.0), (0, -1.0), (3, -1.0)] { st.roomGo(OrigamiState.roomIndex(ax, sg)); var t = 0.0; while t < 2 { st.tickDrag(1.0 / 60); t += 1.0 / 60 }; path.append(st.room) }
+                var dm = 0.0; for i in 0..<4 { for j in 0..<4 { dm = max(dm, abs(st.m4[i][j] - m0[i][j])) } }
+                print("ROOM 3 道", path, String(format: "最初の向きとのずれ %.2e（0 ＝ まっすぐ 1 周でもとの向き）", dm)) }),
+            ("DV0_ダイブ・＋w の部屋", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true
+                print("DIVE 0 部屋", OrigamiState.roomAxis(st.room), "位置", st.dive.p, "前", st.dive.f) }),
+            ("DV1_ダイブ・前へ歩いて壁をぬける", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true; st.dive = OGWalkFrame(p: [-0.55, 0, 0.12, 1], r: [0, -1, 0, 0], u: [0, 0, 1, 0], f: [1, 0, 0, 0], a: 3, s: 1) /* straight */
+                let (a0, s0) = OrigamiState.roomAxis(st.room); var e0 = SIMD4<Double>(0, 0, 0, 0); e0[a0] = s0; let v0 = st.m4 * e0
+                st.diveKeys = [13]; for _ in 0..<110 { st.diveTick(1.0 / 60, fast: false) }; st.diveKeys = []
+                let (a1, s1) = OrigamiState.roomAxis(st.room); var e1 = SIMD4<Double>(0, 0, 0, 0); e1[a1] = s1; let v1 = st.m4 * e1
+                print("DIVE 1 部屋", (a0, s0), "→", (a1, s1), "通った壁", st.diveCrossed, String(format: "外の向きのずれ %.2e・位置", simd_length(v1 - v0)), st.dive.p) }),
+            ("DV2_4D の遠近・＋w の部屋", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true; st.dive4D = true }),
+            ("DV3_4D の遠近・壁の手前", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true; st.dive = OGWalkFrame(p: [-0.55, 0, 0.12, 1], r: [0, -1, 0, 0], u: [0, 0, 1, 0], f: [1, 0, 0, 0], a: 3, s: 1) /* straight */; st.dive4D = true
+                // 1 コマずつ歩いて、4 次元の回し方とカメラの位置がどれだけ飛ぶかを測る（壁をまたいでも小さいはず）
+                var last = st.dive4DView(), lastC = OrigamiState.dive4DProj(last, st.dive.p), mx = 0.0, mxC = 0.0, at = 0
+                st.diveKeys = [13]
+                for k in 0..<150 {
+                    st.diveTick(1.0 / 60, fast: false)
+                    let M = st.dive4DView(), C = OrigamiState.dive4DProj(M, st.dive.p)
+                    var dm = 0.0; for i in 0..<4 { dm = max(dm, simd_length(M[i] - last[i])) }
+                    if dm > mx { mx = dm; at = k }; mxC = max(mxC, simd_length(C - lastC)); last = M; lastC = C
+                    if k == 92 { break }
+                }
+                st.diveKeys = []
+                print("DIVE4 壁の手前 位置", st.dive.p, String(format: "回し方の 1 コマの最大の変化 %.4f（%d コマ目）・カメラ %.4f", mx, at, mxC)) }),
+            ("DV4_4D の遠近・壁をこえて", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true; st.dive = OGWalkFrame(p: [-0.55, 0, 0.12, 1], r: [0, -1, 0, 0], u: [0, 0, 1, 0], f: [1, 0, 0, 0], a: 3, s: 1) /* straight */; st.dive4D = true
+                var last = st.dive4DView(), lastC = OrigamiState.dive4DProj(last, st.dive.p), mx = 0.0, mxC = 0.0, at = 0
+                st.diveKeys = [13]
+                for k in 0..<150 {
+                    st.diveTick(1.0 / 60, fast: false)
+                    let M = st.dive4DView(), C = OrigamiState.dive4DProj(M, st.dive.p)
+                    var dm = 0.0; for i in 0..<4 { dm = max(dm, simd_length(M[i] - last[i])) }
+                    if dm > mx { mx = dm; at = k }; mxC = max(mxC, simd_length(C - lastC)); last = M; lastC = C
+                    if k == 112 { break }
+                }
+                st.diveKeys = []
+                print("DIVE4 壁をこえて 部屋", OrigamiState.roomAxis(st.room), "位置", st.dive.p, String(format: "回し方の 1 コマの最大の変化 %.4f（%d コマ目）・カメラ %.4f", mx, at, mxC)) }),
+            ("DV5_4D の遠近・となりの部屋の真ん中", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.updateMats(); st.diveOn = false; st.roomOn = false; st.roomOn = true
+                st.roomPick(OrigamiState.roomIndex(3, 1)); st.diveOn = true; st.dive = OGWalkFrame(p: [-0.55, 0, 0.12, 1], r: [0, -1, 0, 0], u: [0, 0, 1, 0], f: [1, 0, 0, 0], a: 3, s: 1) /* straight */; st.dive4D = true
+                st.diveKeys = [13]; for _ in 0..<170 { st.diveTick(1.0 / 60, fast: false) }; st.diveKeys = []
+                print("DIVE4 となりの真ん中 部屋", OrigamiState.roomAxis(st.room), "位置", st.dive.p) }),
+            ("ST0_立方体の側・正面", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphereStamp = true; $0.inSphereDent = false }),
+            ("ST1_立方体の側・少し回す", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphereStamp = true; $0.inSphereDent = false }),
+            ("ST2_立方体の側・緯度とめりこみも", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereStamp = true }),
+            ("NS0_手前と奥・正面", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphereNest = true }),
+            ("NS1_手前と奥・少し回す", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphereNest = true }),
+            ("NS2_手前と奥・XW を回す", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.ax = 0.5; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphereNest = true }),
+            ("NS3_手前と奥・緯度もいっしょ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false; $0.inSphereNest = true }),
+            ("SR0_軸を選んで 90°・方向キー", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll()
+                let d = Double.pi / 180
+                func sl() -> String { String(format: "X-W %.2f Y-W %.2f Z-W %.2f X-Y %.2f X-Z %.2f Y-Z %.2f", st.ax / d, st.ay / d, st.zw / d, st.xy / d, st.xz / d, st.yz / d) }
+                st.ax = 45 * d; st.ay = 35.2644 * d; st.zw = 30 * d; st.updateMats()
+                st.axSel = [0]; for _ in 0..<50 { st.dragSel90(0.01) }                 // 50 ポイント → 1.0 ラジアン分 → 90° が 1 回
+                print("SELROT 引いた直後（まだ回っていない）", sl()); for _ in 0..<90 { st.tickDrag(1.0 / 60) }
+                print("SELROT x を ⇧ で 50 ポイント", sl())
+                for _ in 0..<80 { st.dragSel90(0.01) }; st.dragging = false; for _ in 0..<90 { st.tickDrag(1.0 / 60) }
+                print("SELROT さらに 80 ポイント（合計 2.6 ラジアン分 → 180°）", sl(), "残り", st.selSnap == nil ? "なし" : "あり")
+                st.axSel = [0, 1]; for _ in 0..<50 { st.dragSel90(-0.01) }; st.dragging = false; for _ in 0..<90 { st.tickDrag(1.0 / 60) }
+                print("SELROT x・y を ⇧ で逆へ 50 ポイント", sl())
+                // 方向キー：スライダーの目もりにそって（y：35.26 から ↑ で 36、↓ で 35.26、↓ で 35、↑↑ で 35.26・36）
+                st.axSel = [1]; st.ay = 35.2644 * d; st.updateMats(); var tr = [String]()
+                func ay() -> String { String(format: "%.2f%@", st.ay / d, AngleSnap.isKey(st.ay / d) ? "★" : "") }
+                for u in [true, false, false, true, true] { _ = st.selNudge(up: u, step: 1, stopAtKey: true); tr.append(ay()) }
+                print("SELROT y ↑↓↓↑↑（★ は金色の数字）", tr.joined(separator: " → "))
+                st.ay = 33.7 * d; tr = []; for _ in 0..<4 { _ = st.selNudge(up: true, step: 1, stopAtKey: true); tr.append(ay()) }
+                print("SELROT y 33.7 から ↑ 4 回", tr.joined(separator: " → "))
+                st.ay = 28 * d; tr = []; for _ in 0..<3 { _ = st.selNudge(up: true, step: 10, stopAtKey: false); tr.append(ay()) }
+                print("SELROT y 28 から ⇧↑ 3 回", tr.joined(separator: " → "))
+                st.ay = 35 * d; tr = []; for _ in 0..<4 { _ = st.selNudge(up: true, step: 0.1, stopAtKey: true); tr.append(ay()) }
+                print("SELROT y 35 から ⌥↑ 4 回", tr.joined(separator: " → "))
+                st.ay = 179.5 * d; tr = []; for _ in 0..<3 { _ = st.selNudge(up: true, step: 1, stopAtKey: true); tr.append(ay()) }
+                print("SELROT y 179.5 から ↑ 3 回（はしをこえる）", tr.joined(separator: " → "))
+                st.ay = 37.16 * d; st.axSel = [3]; _ = st.selNudge(up: true, step: 10, stopAtKey: false); print("SELROT w だけで ⇧↑", sl())
+                st.axSel = []; print("SELROT 選ばない時の方向キー", st.selNudge(up: true, step: 1, stopAtKey: true) ? "動いた（×）" : "動かない（○）", sl())
+                for _ in 0..<5 { st.dragSel90(d) }; print("SELROT 選ばない時の ⇧（Z-W を自由に ＋5）", sl()) }),
+            ("VC0_4D 仮想カメラ・等角図から二重回転", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll()
+                func err(_ A: simd_double4x4, _ B: simd_double4x4) -> Double { var e = 0.0; for i in 0..<4 { for j in 0..<4 { e = max(e, abs(A[i][j] - B[i][j])) } }; return e }
+                let d = Double.pi / 180
+                func sl() -> String { String(format: "X-W %.2f Y-W %.2f Z-W %.2f X-Y %.2f X-Z %.2f Y-Z %.2f", st.ax / d, st.ay / d, st.zw / d, st.xy / d, st.xz / d, st.yz / d) }
+                st.vcamOn = true; st.ax = 45 * d; st.ay = 35.2644 * d; st.zw = 30 * d; st.xz = 0.3; st.yz = -0.25; st.updateMats()
+                st.spinDblKind = 0; st.spinDblRatio = 3; let M0 = st.m4, s0 = sl()
+                for _ in 0..<200 { st.dblStep(0.005) }                                   // 2 : 1 → X-Y 2 ラジアン・Z-W 1 ラジアン
+                print("VCAM 回す前", s0); print("VCAM 回した後", sl(), st.spinLabel)
+                print("VCAM 向きのずれ", err(st.m4, M0 * OrigamiState.R(0, 1, 2.0) * OrigamiState.R(2, 3, 1.0)))
+                // 面を変えて続ける（前の分が残る）
+                st.spinDblKind = 2; st.spinDblRatio = 0; for _ in 0..<100 { st.dblStep(0.005) }
+                let M1 = M0 * OrigamiState.R(0, 1, 2.0) * OrigamiState.R(2, 3, 1.0) * OrigamiState.R(1, 2, 0.5) * OrigamiState.R(0, 3, 0.5)
+                print("VCAM 面を変えた後のずれ", err(st.m4, M1), sl(), st.spinLabel)
+                // ダイブの壁こえと同じ、形の軸の 90°
+                st.bodyRotate(OrigamiState.R(0, 3, Double.pi / 2)); let M2 = M1 * OrigamiState.R(0, 3, Double.pi / 2)
+                print("VCAM 形の軸で 90° のずれ", err(st.m4, M2), sl())
+                // 軸をつまむ時と同じ書き直し（形の回りは残したまま）
+                st.axSetM(M2 * OrigamiState.R(1, 3, 0.2)); st.updateMats(); print("VCAM つまんだ後のずれ", err(st.m4, M2 * OrigamiState.R(1, 3, 0.2)))
+                // 切る：絵はそのまま、スライダーに書き直し
+                let M3 = st.m4; st.vcamOn = false; st.updateMats(); print("VCAM 切った時のずれ", err(st.m4, M3), sl(), st.spinLabel)
+                // 切のままの二重回転（今までどおり）
+                for _ in 0..<50 { st.dblStep(0.005) }; print("VCAM 切で回したずれ", err(st.m4, M3 * OrigamiState.R(1, 2, 0.25) * OrigamiState.R(0, 3, 0.25)))
+                st.vcamOn = true }),
+            ("DS9_選んだ軸を ⇧ ドラッグ・辺から → 頂点から", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll()
+                let d = Double.pi / 180
+                st.ax = 45 * d; st.ay = 35.2644 * d; st.updateMats()
+                st.axSel = [2]; for _ in 0..<30 { st.dragSel(d) }                // z を選んで 30°
+                let r = st.r4a; print(String(format: "DSEL z：X-W %.2f Y-W %.2f Z-W %.2f　w の行 %.3f %.3f %.3f %.3f", st.ax / d, st.ay / d, st.zw / d, r[0][3], r[1][3], r[2][3], r[3][3]))
+                st.axSel = [0]; for _ in 0..<10 { st.dragSel(d) }; print(String(format: "DSEL x：X-W %.2f Y-W %.2f Z-W %.2f", st.ax / d, st.ay / d, st.zw / d))
+                st.axSel = [0, 1]; let xy0 = st.xy; for _ in 0..<10 { st.dragSel(d) }; print(String(format: "DSEL x・y：X-Y ＋%.2f　X-W %.2f Y-W %.2f Z-W %.2f", (st.xy - xy0) / d, st.ax / d, st.ay / d, st.zw / d))
+                st.axSel = []; for _ in 0..<5 { st.dragSel(d) }; print(String(format: "DSEL なし：Z-W %.2f", st.zw / d))
+                st.dragging = false; st.axSlide = [] }),
+            ("AH0_軸の光・真ん中のにじみ", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.5; $0.yz = -0.35; $0.ax = 0.6; $0.axSel = [0, 3]; $0.axSelRev += 1 }),
+            ("DB0_二重回転・X-Z と Y-W", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll()
+                func err(_ A: simd_double4x4, _ B: simd_double4x4) -> Double { var e = 0.0; for i in 0..<4 { for j in 0..<4 { e = max(e, abs(A[i][j] - B[i][j])) } }; return e }
+                // 1：まっすぐの向きから、X-Z と Y-W を 1 : 1 で 250 歩（0.008 ずつ＝ 2 ラジアン）
+                st.spinDblKind = 1; st.spinDblRatio = 0; let M0 = st.m4
+                for _ in 0..<250 { st.dblStep(0.008) }
+                print("DBL X-Z・Y-W 1:1 ずれ", err(st.m4, M0 * OrigamiState.R(0, 2, 2.0) * OrigamiState.R(1, 3, 2.0)))
+                // 2：回した向きから、Y-Z と X-W を 1 : 2 で（1 のほうが 0.008、2 のほうは 0.016）
+                st.xy = 0.4; st.xz = 0.3; st.yz = -0.25; st.ax = 0.5; st.ay = -0.7; st.zw = 0.9; st.updateMats()
+                st.spinDblKind = 2; st.spinDblRatio = 2; let M1 = st.m4
+                for _ in 0..<250 { st.dblStep(0.008) }
+                print("DBL Y-Z・X-W 1:2 ずれ", err(st.m4, M1 * OrigamiState.R(1, 2, 2.0) * OrigamiState.R(0, 3, 4.0)))
+                // 3：X-Y と Z-W を 1 : −1 で 1 周（6.4 ラジアン）
+                st.spinDblKind = 0; st.spinDblRatio = 1; let M2 = st.m4
+                for _ in 0..<800 { st.dblStep(0.008) }
+                print("DBL X-Y・Z-W 1:−1 ずれ", err(st.m4, M2 * OrigamiState.R(0, 1, 6.4) * OrigamiState.R(2, 3, -6.4))) }),
+            ("RO0_回す順を覚える・Z→Y→X で等角", { (st: OrigamiState) in st.progress = 1; st.spaceMode = 2; st.resetAll(); st.rotOrderOn = true
+                let d = Double.pi / 180
+                st.zw = 45 * d; st.updateMats(); st.ay = 35.2644 * d; st.updateMats(); st.ax = 30 * d; st.updateMats()
+                let r = st.r4a; print("ROT 覚える", st.rotOrderLabel, String(format: "w の行 %.3f %.3f %.3f %.3f", r[0][3], r[1][3], r[2][3], r[3][3]))
+                let M = st.m4; st.rotOrderOn = false; var e = 0.0; for i in 0..<4 { for j in 0..<4 { e = max(e, abs(st.m4[i][j] - M[i][j])) } }
+                print("ROT 切った時のずれ", e, String(format: "角度 X-W %.2f Y-W %.2f Z-W %.2f", st.ax / d, st.ay / d, st.zw / d)) }),
+            ("IZ3_内接球・W 消失（くらべる）", { $0.progress = 1; $0.spaceMode = 2; $0.resetAll(); $0.xz = 0.3; $0.yz = -0.25; $0.inSphere = true; $0.inSphere120 = false }),
+            ("AXN0_展開図・X-W 0°", { $0.progress = 0; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = 0 }),
+            ("AXN1_展開図・X-W 50°", { $0.progress = 0; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = 50 * .pi / 180 }),
+            ("AXN2_展開図・Y-W 70°", { $0.progress = 0; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ay = 70 * .pi / 180 }),
+            ("AX0_軸・X-W 0°（胞から）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = 0 }),
+            ("AX1_軸・X-W 50°（倒れかけ）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = 50 * .pi / 180 }),
+            ("AX2_軸・X-W 90°", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = .pi / 2 }),
+            ("AX3_軸・X-W −90°", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = -.pi / 2 }),
+            ("AX4_軸・X-W 180°（w の − が手前）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.wireOnly = true; $0.ax = .pi }),
+            ("DS0_めりこみ・くっきり・緯度だけ", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.3; $0.yz = -0.25; $0.ax = 0.32; $0.ay = 0.2; $0.inSphere = true; $0.inSphereLon = false; $0.inSphereCone = false; $0.wireOnly = true }),
+            ("DS1_めりこみ・くっきり・3 つ全部", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.3; $0.yz = -0.25; $0.ax = 0.32; $0.ay = 0.2; $0.inSphere = true; $0.wireOnly = true }),
+            ("DS2_めりこみ・ふんわり（くらべる用）・3 つ全部", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.3; $0.yz = -0.25; $0.ax = 0.32; $0.ay = 0.2; $0.inSphere = true; $0.inSphereDentSharp = false; $0.wireOnly = true }),
+            ("ORB0_内接球・ガラス玉", { $0.progress = 1; $0.inSphere = true; $0.inSphere120 = true; $0.inSphereOrb = true }),
+            ("ORB1_内接球・ガラス玉・頂点から", { $0.progress = 1; $0.inSphere = true; $0.inSphere120 = true; $0.inSphereOrb = true; $0.goView(3, animated: false) }),
             ("LW8_内接球・正120胞体・ワイヤー 1 倍", { $0.progress = 1; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = true }),
             ("SM6_内接球・正120胞体だけ（軸の色）", { $0.progress = 1; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = true }),
             ("SM7_内接球・正120胞体＋緯度（胞の色）", { $0.progress = 1; $0.inSphere = true; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = true; $0.inSphereTouchCol = 1 }),
@@ -816,11 +1068,23 @@ extension OrigamiRenderer {
             ("BLC0_3次元の玉・0.5秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 0; $0.ballGravMode = 2; for _ in 0..<60 { $0.ballsTick(1.0 / 60) }; $0.coinDrop(); for f in 0..<Int(0.5 * 60) { $0.ballsTick(1.0 / 60); if f % 30 == 29 { let c = $0.coin4, d = $0.coin3; print(String(format: "%.1f 秒 4D c %@ n %@ |v| %.3f |t| %.3f ／ 3D c %@ n %@", Double(f + 1) / 60, (0..<4).map { String(format: "%+.2f", c.c[$0]) }.joined(separator: " "), (0..<4).map { String(format: "%+.2f", c.n[$0]) }.joined(separator: " "), simd_length(c.v), simd_length(c.t), (0..<3).map { String(format: "%+.2f", d.c[$0]) }.joined(separator: " "), (0..<3).map { String(format: "%+.2f", d.n[$0]) }.joined(separator: " "))) } } }),
             ("BLC1_3次元の玉・1.2秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 0; $0.ballGravMode = 2; for _ in 0..<60 { $0.ballsTick(1.0 / 60) }; $0.coinDrop(); for f in 0..<Int(1.2 * 60) { $0.ballsTick(1.0 / 60); if f % 30 == 29 { let c = $0.coin4, d = $0.coin3; print(String(format: "%.1f 秒 4D c %@ n %@ |v| %.3f |t| %.3f ／ 3D c %@ n %@", Double(f + 1) / 60, (0..<4).map { String(format: "%+.2f", c.c[$0]) }.joined(separator: " "), (0..<4).map { String(format: "%+.2f", c.n[$0]) }.joined(separator: " "), simd_length(c.v), simd_length(c.t), (0..<3).map { String(format: "%+.2f", d.c[$0]) }.joined(separator: " "), (0..<3).map { String(format: "%+.2f", d.n[$0]) }.joined(separator: " "))) } } }),
             ("BLC2_3次元の玉・8秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 0; $0.ballGravMode = 2; for _ in 0..<60 { $0.ballsTick(1.0 / 60) }; $0.coinDrop(); for f in 0..<Int(8.0 * 60) { $0.ballsTick(1.0 / 60); if f % 30 == 29 { let c = $0.coin4, d = $0.coin3; print(String(format: "%.1f 秒 4D c %@ n %@ |v| %.3f |t| %.3f ／ 3D c %@ n %@", Double(f + 1) / 60, (0..<4).map { String(format: "%+.2f", c.c[$0]) }.joined(separator: " "), (0..<4).map { String(format: "%+.2f", c.n[$0]) }.joined(separator: " "), simd_length(c.v), simd_length(c.t), (0..<3).map { String(format: "%+.2f", d.c[$0]) }.joined(separator: " "), (0..<3).map { String(format: "%+.2f", d.n[$0]) }.joined(separator: " "))) } } }),
+            ("C160_正16胞体・①胞の真ん中", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.c16Small = true; $0.c16BigA = false; $0.c16BigB = false; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = false; $0.c16Faces = true; $0.wireOnly = true }),
+            ("C161_正16胞体・②③角を1つおき", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.c16Small = false; $0.c16BigA = true; $0.c16BigB = true; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = false; $0.c16Faces = true; $0.wireOnly = true }),
+            ("C162_正16胞体・①と内接球", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.c16Small = true; $0.c16BigA = false; $0.c16BigB = false; $0.inSphere = true; $0.c16Faces = true; $0.wireOnly = true }),
+            ("C163_正16胞体・②だけ", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.c16Small = false; $0.c16BigA = true; $0.c16BigB = false; $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = false; $0.c16Faces = true; $0.wireOnly = true }),
+            ("C600_正600胞体・①内接球にのせる", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = false; $0.c16Small = false; $0.c16BigA = false; $0.c16BigB = false; $0.wireOnly = true; $0.c600A = true; $0.c600B = false }),
+            ("C601_正600胞体・②いちばん大きく", { $0.progress = 1; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.inSphere = true; $0.inSphereLat = false; $0.inSphereLon = false; $0.inSphereCone = false; $0.inSphere120 = false; $0.c16Small = false; $0.c16BigA = false; $0.c16BigB = false; $0.wireOnly = true; $0.c600A = false; $0.c600B = true }),
+            ("BLN0_点あり・壁打ち 20 秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = true; $0.bilWallDots = false; $0.bilMarks = true; $0.bilR = 0.25; $0.ballsTick(1.0 / 60); $0.bilWallRandom(); for _ in 0..<3 { $0.bilWallAdd() }; for _ in 0..<1200 { $0.ballsTick(1.0 / 60) }; print("点あり：はね返り \($0.balls4.hits.count)") }),
+            ("BLN1_点を打たない・壁打ち 20 秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = true; $0.bilWallDots = false; $0.bilMarks = false; $0.bilR = 0.25; $0.ballsTick(1.0 / 60); $0.bilWallRandom(); for _ in 0..<3 { $0.bilWallAdd() }; for _ in 0..<1200 { $0.ballsTick(1.0 / 60) }; print("点を打たない：はね返り \($0.balls4.hits.count)") }),
             ("BLM0_バウンドライト・真ん中（光らない）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = false; $0.bilGrav = false; $0.bilR = 0.25; $0.bilMap = true; $0.ballsTick(1.0 / 60); $0.ballsClear(); let H = OrigamiState.half; $0.balls4.put(SIMD4(0.1 * H, -0.2 * H, 0.15 * H, -0.3 * H), SIMD4(0.35, 0.2, -0.3, -0.9) * 1.6, hue: 0.12); $0.balls3.put(SIMD4(0.1 * H, -0.2 * H, -0.3 * H, 0), SIMD4(0.35, 0.2, -0.9, 0) * 1.6, hue: 0.12); for _ in 0..<Int(0.05 * 60) { $0.ballsTick(1.0 / 60) }; let c = $0.balls4.p.first ?? .zero; print(String(format: "バウンドライト %.2f 秒：玉 %@・はね返り %d", 0.05, (0..<4).map { String(format: "%+.2f", c[$0] / H) }.joined(separator: " "), $0.balls4.hits.count)) }),
             ("BLM1_バウンドライト・w−に近い（光らない）", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = false; $0.bilGrav = false; $0.bilR = 0.25; $0.bilMap = true; $0.ballsTick(1.0 / 60); $0.ballsClear(); let H = OrigamiState.half; $0.balls4.put(SIMD4(0.1 * H, -0.2 * H, 0.15 * H, -0.3 * H), SIMD4(0.35, 0.2, -0.3, -0.9) * 1.6, hue: 0.12); $0.balls3.put(SIMD4(0.1 * H, -0.2 * H, -0.3 * H, 0), SIMD4(0.35, 0.2, -0.9, 0) * 1.6, hue: 0.12); for _ in 0..<Int(0.22 * 60) { $0.ballsTick(1.0 / 60) }; let c = $0.balls4.p.first ?? .zero; print(String(format: "バウンドライト %.2f 秒：玉 %@・はね返り %d", 0.22, (0..<4).map { String(format: "%+.2f", c[$0] / H) }.joined(separator: " "), $0.balls4.hits.count)) }),
             ("BLM2_バウンドライト・当たった直後", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 1; $0.bilWall = false; $0.bilGrav = false; $0.bilR = 0.25; $0.bilMap = true; $0.ballsTick(1.0 / 60); $0.ballsClear(); let H = OrigamiState.half; $0.balls4.put(SIMD4(0.1 * H, -0.2 * H, 0.15 * H, -0.3 * H), SIMD4(0.35, 0.2, -0.3, -0.9) * 1.6, hue: 0.12); $0.balls3.put(SIMD4(0.1 * H, -0.2 * H, -0.3 * H, 0), SIMD4(0.35, 0.2, -0.9, 0) * 1.6, hue: 0.12); for _ in 0..<Int(0.32 * 60) { $0.ballsTick(1.0 / 60) }; let c = $0.balls4.p.first ?? .zero; print(String(format: "バウンドライト %.2f 秒：玉 %@・はね返り %d", 0.32, (0..<4).map { String(format: "%+.2f", c[$0] / H) }.joined(separator: " "), $0.balls4.hits.count)) }),
             ("BLD0_3次元の玉どんどん・8秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 0; $0.ballGravMode = 2; $0.coinR = 0.3; for _ in 0..<60 { $0.ballsTick(1.0 / 60) }; $0.ballsClear(); $0.coinAuto = true; for f in 0..<Int(8.0 * 60) { $0.ballsTick(1.0 / 60); if f % 300 == 299 { let a = $0.coin4.coins, f4 = a.filter { $0.wall >= 0 }; print(String(format: "%.0f 秒：4D %d こ・寝た %d こ・段 %d・速さの最大 %.3f ／ 3D %d こ・寝た %d こ・段 %d", Double(f + 1) / 60, a.count, f4.count, (f4.map { $0.layer }.max() ?? -1) + 1, a.map { simd_length($0.v) }.max() ?? 0, $0.coin3.coins.count, $0.coin3.coins.filter { $0.wall >= 0 }.count, ($0.coin3.coins.filter { $0.wall >= 0 }.map { $0.layer }.max() ?? -1) + 1)) } } }),
             ("BLD1_3次元の玉どんどん・45秒", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.35; $0.yz = -0.3; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballPlay = 0; $0.ballGravMode = 2; $0.coinR = 0.3; for _ in 0..<60 { $0.ballsTick(1.0 / 60) }; $0.ballsClear(); $0.coinAuto = true; for f in 0..<Int(45.0 * 60) { $0.ballsTick(1.0 / 60); if f % 300 == 299 { let a = $0.coin4.coins, f4 = a.filter { $0.wall >= 0 }; print(String(format: "%.0f 秒：4D %d こ・寝た %d こ・段 %d・速さの最大 %.3f ／ 3D %d こ・寝た %d こ・段 %d", Double(f + 1) / 60, a.count, f4.count, (f4.map { $0.layer }.max() ?? -1) + 1, a.map { simd_length($0.v) }.max() ?? 0, $0.coin3.coins.count, $0.coin3.coins.filter { $0.wall >= 0 }.count, ($0.coin3.coins.filter { $0.wall >= 0 }.map { $0.layer }.max() ?? -1) + 1)) } } }),
+            ("BLE0_玉・箱の−w・寝た", { $0.coinTest(mode: 2, rotate: false) }),
+            ("BLE1_玉・箱の−w・X-W を回した", { $0.coinTest(mode: 2, rotate: true) }),
+            ("BLE2_玉・画面の下・X-W を回した", { $0.coinTest(mode: 1, rotate: true) }),
+            ("BLE3_玉・画面の奥・X-W を回した", { $0.coinTest(mode: 0, rotate: true) }),
             ("BL3_玉1つ・+x の壁に接する", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.25; $0.yz = -0.2; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballR = 0.45; $0.balls4.clear(); $0.balls3.clear(); $0.balls4.g = 0; $0.balls3.g = 0; let H = OrigamiState.half, r = 0.45 * H; $0.balls4.r = r; $0.balls3.r = r; $0.balls4.p = [SIMD4(H - r, 0, 0, 0)]; $0.balls4.v = [.zero]; $0.balls4.hue = [0.3]; $0.balls4.rad = [r]; $0.balls3.p = [SIMD4(H - r, 0, 0, 0)]; $0.balls3.v = [.zero]; $0.balls3.hue = [0.3]; $0.balls3.rad = [r] }),
             ("BL4_玉・重力 画面の下", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.25; $0.yz = -0.2; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballGravMode = 1; $0.ballsAuto = true; for _ in 0..<Int(8.0 * 60) { $0.ballsTick(1.0 / 60) } }),
             ("BL5_玉・無重力", { $0.progress = 1; $0.spaceMode = 2; $0.xz = 0.25; $0.yz = -0.2; $0.ax = 0.5; $0.ay = 0.3; $0.updateMats(); $0.intOn = true; $0.intMethod = 2; $0.ballG = 0; for i in 0..<12 { $0.ballsDropOne(); for _ in 0..<20 { $0.ballsTick(1.0 / 60) }; _ = i } }),
@@ -1054,7 +1318,9 @@ extension OrigamiRenderer {
             applyOGSET(st)
             st.colorP = st.progress                                           // 確かめの絵は、色も形と同じ組み立て具合で
             let (rL, rR) = st.dim5 ? (r4L, r5) : (r3, r4)
+            if name.hasPrefix("AXH") { r4.axLenSm = [Double](repeating: -1, count: 5) }   // 軸の長さのなめらかさを切って、行き先の長さをすぐ見る
             for _ in 0..<3 { render(rL, t3); render(rR, t4) }
+            if name.hasPrefix("AXH") { print("AXHOLD 描いた軸の長さ x y z w", r4.axLenSm.prefix(4).map { String(format: "%.2f", $0) }.joined(separator: " ")); st.axHoldEnd(); st.axSel = [] }
             if ProcessInfo.processInfo.environment["OGAXLEN"] != nil { print(name, "軸の長さ", AxisLenCard.lensMap(st).map { Int(($0 * 100).rounded()) }, "目", st.wsEyeN[1], "D", st.camW, "広げ", st.wsSC, "遠近のまま離す倍", st.wsKeepF(max(st.wsSC, 1e-3))) }   // 右上の札の数（奥を出すで 100% をこえるか）
             if name.hasPrefix("SW_") && ProcessInfo.processInfo.environment["OGSWEEP"] != nil {   // 組み立て途中の色の飛び：超立方体の絵の平均の色
                 var prev: SIMD3<Double>? = nil, out: [String] = []
@@ -1814,3 +2080,271 @@ extension OrigamiRenderer {
     }
 }
 #endif
+
+// ---- ダイブ：部屋（超立方体の胞）の中に入って歩く（2026-12-11）----
+//   球面さんぽの試作「超立方体の 8 部屋を歩く」（TesseractLab.swift の TWFrame・twShader）を移したもの。どの点も 4 次元の座標のまま持つ。
+//   部屋 (a, s) は a 番目の座標が s（±1）の立方体。部屋の中はまっすぐで、壁 (b, sb) に着いたら a・b の面で 90° 折れて、となりの部屋 (b, sb) へ。
+//   辺には部屋が 3 つしか集まらないので、空間の曲がりは全部、辺に集まっている。星雲と星は、まだ入れていない（暗い宇宙）
+struct OGWalkFrame {
+    var p, r, u, f: SIMD4<Double>
+    var a: Int, s: Double
+    static let zero = OGWalkFrame(p: .zero, r: .zero, u: .zero, f: .zero, a: 3, s: 1)
+    @inline(__always) static func cs(_ x: SIMD4<Double>, _ y: SIMD4<Double>, _ t: Double) -> SIMD4<Double> { x * cos(t) + y * sin(t) }
+    /// 部屋 (a, s) から壁 (b, sb) を抜ける：a・b の面の 90° の回転
+    static func fold(_ v: SIMD4<Double>, _ a: Int, _ s: Double, _ b: Int, _ sb: Double) -> SIMD4<Double> {
+        var w = v; w[b] = s * sb * v[a]; w[a] = -s * sb * v[b]; return w
+    }
+    /// 向き dir へ距離 d だけ進む。向きの枠も一緒に折れる。壁を抜けるたびに cross(前の a, 前の s, 新しい a, 新しい s)
+    static func move(_ c: inout OGWalkFrame, _ dir: SIMD4<Double>, _ d: Double, cross: (Int, Double, Int, Double) -> Void) {
+        var v = dir, left = d
+        while left > 0 {
+            var t = left, b = -1
+            for i in 0..<4 where i != c.a && abs(v[i]) > 1e-12 {
+                let ti = max(0, ((v[i] > 0 ? 1 : -1) - c.p[i]) / v[i])
+                if ti < t { t = ti; b = i }
+            }
+            c.p += v * t; left -= t
+            if b < 0 { break }
+            let sb: Double = v[b] > 0 ? 1 : -1, a0 = c.a, s0 = c.s
+            v = fold(v, c.a, c.s, b, sb); c.r = fold(c.r, c.a, c.s, b, sb); c.u = fold(c.u, c.a, c.s, b, sb); c.f = fold(c.f, c.a, c.s, b, sb)
+            c.p[b] = sb; c.a = b; c.s = sb
+            cross(a0, s0, b, sb)
+        }
+    }
+    /// 向きを変える（右へ yaw・上へ pitch）。長さと直交を整える
+    mutating func turn(_ yaw: Double, _ pitch: Double) {
+        (f, r) = (Self.cs(f, r, yaw), Self.cs(r, -f, yaw))
+        (f, u) = (Self.cs(f, u, pitch), Self.cs(u, -f, pitch))
+        f[a] = 0; f = simd_normalize(f); u[a] = 0; u -= f * simd_dot(u, f); u = simd_normalize(u)
+        r[a] = 0; r -= f * simd_dot(r, f) + u * simd_dot(r, u); r = simd_normalize(r)
+    }
+}
+
+let ogDiveShader = """
+#include <metal_stdlib>
+using namespace metal;
+struct DQ { float4 pos [[position]]; };
+vertex DQ dvv(uint vid [[vertex_id]]) { float2 p = float2((vid << 1) & 2, vid & 2); DQ o; o.pos = float4(p * 2.0 - 1.0, 0, 1); return o; }
+// c0：画面の幅・高さ・tanF・1 画素の角度、c1：壁の濃さ・もやの濃さ、c2：接点の玉・−・部屋の軸 a・部屋の向き s
+struct DU { float4 P, R, U, F, c0, c1, c2; };
+inline int dRoom(int a, float s) { return a * 2 + (s > 0.0 ? 0 : 1); }
+inline float dss(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+inline float dBall(float4 p, float4 v, float4 c, float r) { float4 oc = p - c; float b = dot(oc, v), h = b * b - dot(oc, oc) + r * r; return h > 0.0 ? -b - sqrt(h) : -1.0; }
+// cols：0〜3 軸の色（辺）、4〜11 部屋の色（a × 2 ＋ ＋なら 0・−なら 1）
+fragment float4 dvf(DQ in [[stage_in]], constant DU& u [[buffer(0)]], constant float4* cols [[buffer(1)]]) {
+    float2 nn = in.pos.xy / u.c0.xy * 2.0 - 1.0; nn.y = -nn.y;
+    float4 p = u.P, v = normalize(u.F + u.R * nn.x * u.c0.z * u.c0.x / u.c0.y + u.U * nn.y * u.c0.z);
+    int a = int(u.c2.z); float s = u.c2.w, tot = 0.0, T = 1.0;
+    float3 col = float3(0.0);
+    for (int seg = 0; seg < 12 && T > 0.02; seg++) {
+        // 次の壁
+        float tw = 1e9; int b = -1;
+        for (int i = 0; i < 4; i++) {
+            if (i == a || abs(v[i]) < 1e-6) continue;
+            float ti = max(0.0, ((v[i] > 0.0 ? 1.0 : -1.0) - p[i]) / v[i]);
+            if (ti < tw) { tw = ti; b = i; }
+        }
+        if (b < 0) break;
+        int r = dRoom(a, s);
+        float3 rc = cols[4 + r].rgb;
+        float tObj = 1e9; float3 obj = float3(0.0);
+        // 部屋の真ん中：内接球がこの部屋にふれる点（接点）。小さな光の玉
+        if (u.c2.x > 0.5) {
+            float4 c = float4(0.0); c[a] = s;
+            float t = dBall(p, v, c, 0.06);
+            if (t > 0.0 && t < tw) { float4 n = (p + v * t - c) / 0.06; float rim = pow(1.0 + dot(n, v), 2.0); tObj = t; obj = rc * (0.7 + 1.4 * rim) + 0.35; }
+        }
+        // 自分（ぐるっと回ってきた光の道で、自分の背中が見える）：顔はだいだい、背中は青
+        {
+            float t = dBall(p, v, u.P, 0.13);
+            if (t > 0.0 && t < tObj && t < tw && tot + t > 0.25) {
+                float4 n = (p + v * t - u.P) / 0.13; float k = dot(n, u.F);
+                float3 body = k > 0.0 ? float3(1.0, 0.55, 0.15) : float3(0.25, 0.55, 1.0);
+                tObj = t; obj = mix(body * (0.5 + 0.7 * max(0.0, dot(n, u.U) * 0.5 + 0.5)), float3(1.0), 1.0 - dss(0.04, 0.09, abs(k)));
+            }
+        }
+        float L = min(tw, tObj), fd = exp(-tot * u.c1.y);
+        col += T * fd * rc * (1.0 - exp(-L * 0.06)) * 0.45;              // 部屋の色の淡いもや（透明な色の部屋）
+        T *= exp(-L * u.c1.y); tot += L;
+        if (tObj < tw) { col += T * obj; T = 0.0; break; }
+        // 壁：うすい色の膜（どこからでも通りぬけられる）・ふちは辺の向きの軸の色
+        float4 h = p + v * tw; float sb = v[b] > 0.0 ? 1.0 : -1.0, ci = max(abs(v[b]), 0.12);
+        int cx = -1, dx = -1;
+        for (int i = 0; i < 4; i++) { if (i == a || i == b) continue; if (cx < 0) cx = i; else dx = i; }
+        float xc = abs(h[cx]), xd = abs(h[dx]), e = 1.0 - max(xc, xd), foot = u.c0.w * tot / ci;
+        float3 ec = cols[xc > xd ? dx : cx].rgb;
+        float lw = max(foot * 1.1, 0.004), line = 1.0 - dss(lw * 0.5, lw * 1.5, e), glow = exp(-e / 0.05);
+        float fres = pow(1.0 - abs(v[b]), 3.0), al = clamp(u.c1.x * (0.05 + 0.3 * fres), 0.0, 1.0);
+        float3 wc = (rc + cols[4 + dRoom(b, sb)].rgb) * 0.5;
+        col += T * (wc * al * 0.8 + ec * (line * 1.5 + glow * 0.12) * exp(-tot * 0.22));
+        T *= (1.0 - al) * (1.0 - line * 0.7);
+        // 折れて、となりの部屋へ
+        p = h; v[a] = -s * sb * v[b]; v[b] = 0.0; p[b] = sb; a = b; s = sb;
+    }
+    col += T * float3(0.012, 0.014, 0.03);
+    col = 1.0 - exp(-col * 1.25);
+    return float4(pow(col, float3(0.9)), 1.0);
+}
+"""
+
+// 🔭 4D の遠近（2026-12-11）：超立方体の正面図（3 次元の絵）の中にカメラを入れて見る。正方形の面 24 枚はうすい色の膜、辺 32 本は軸の色の光る線、
+//   内接球（4 次元の目から見た輪郭は、いつも真ん中の球）は水そうの水、8 つの部屋の真ん中（内接球がふれる点）は小さな光の玉
+let ogDive4Shader = """
+#include <metal_stdlib>
+using namespace metal;
+struct DQ { float4 pos [[position]]; };
+vertex DQ dvv(uint vid [[vertex_id]]) { float2 p = float2((vid << 1) & 2, vid & 2); DQ o; o.pos = float4(p * 2.0 - 1.0, 0, 1); return o; }
+// c0：画面の幅・高さ・tanF・1 画素の角度、c1：内接球の半径・膜の濃さ・水の濃さ・−
+struct DU4 { float4 C, R, U, F, c0, c1; };
+struct DQd { float4 p0, p1, p2, p3, c; };
+struct DEd { float4 a, b, c; };
+struct DDot { float4 p, c; };
+inline float dss(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+fragment float4 dvf4(DQ in [[stage_in]], constant DU4& u [[buffer(0)]], constant DQd* qd [[buffer(1)]], constant DEd* ed [[buffer(2)]], constant DDot* dt [[buffer(3)]]) {
+    float2 nn = in.pos.xy / u.c0.xy * 2.0 - 1.0; nn.y = -nn.y;
+    float3 o = u.C.xyz, v = normalize(u.F.xyz + u.R.xyz * nn.x * u.c0.z * u.c0.x / u.c0.y + u.U.xyz * nn.y * u.c0.z);
+    float pa = u.c0.w;
+    // 当たりを集めて、手前から重ねる
+    float ht[64]; float3 hc[64]; float ha[64]; int n = 0;
+    #define PUSH(T, C, A) { if (n < 64) { int k = n; while (k > 0 && ht[k - 1] > (T)) { ht[k] = ht[k - 1]; hc[k] = hc[k - 1]; ha[k] = ha[k - 1]; k--; } ht[k] = (T); hc[k] = (C); ha[k] = (A); n++; } }
+    // 面（正方形は、4 次元の遠近でも平らな四角形のまま）
+    for (int i = 0; i < 24; i++) {
+        float3 p0 = qd[i].p0.xyz, p1 = qd[i].p1.xyz, p2 = qd[i].p2.xyz, p3 = qd[i].p3.xyz;
+        float3 nq = cross(p1 - p0, p3 - p0) + cross(p3 - p2, p1 - p2);
+        float dn = dot(nq, v); if (abs(dn) < 1e-7) continue;
+        float t = dot(nq, p0 - o) / dn; if (t <= 1e-4) continue;
+        float3 x = o + v * t;
+        float s0 = dot(cross(p1 - p0, x - p0), nq), s1 = dot(cross(p2 - p1, x - p1), nq), s2 = dot(cross(p3 - p2, x - p2), nq), s3 = dot(cross(p0 - p3, x - p3), nq);
+        if (!((s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0))) continue;
+        float fres = pow(1.0 - abs(dn) / length(nq), 3.0), al = clamp(u.c1.y * (0.09 + 0.4 * fres), 0.0, 0.9);
+        PUSH(t, qd[i].c.rgb * al * 1.3, al)
+    }
+    // 辺：光る線（太さは 1 画素の幅くらい）
+    for (int i = 0; i < 32; i++) {
+        float3 A = ed[i].a.xyz, d0 = ed[i].b.xyz - A, w0 = o - A;
+        float b = dot(v, d0), c = dot(d0, d0), d = dot(v, w0), e = dot(d0, w0), den = c - b * b;
+        float sp = den > 1e-9 ? clamp((e - b * d) / den, 0.0, 1.0) : 0.0;
+        float3 Q = A + d0 * sp; float t = dot(Q - o, v); if (t <= 1e-3) continue;
+        float dist = length(o + v * t - Q), lw = max(pa * t * 1.3, 0.004);
+        float line = 1.0 - dss(lw * 0.5, lw * 1.6, dist), glow = exp(-dist / 0.035) * 0.28;
+        if (line + glow < 0.01) continue;
+        PUSH(t, ed[i].c.rgb * (line * 1.5 + glow) * exp(-t * 0.08), line * 0.6)
+    }
+    // 部屋の真ん中（内接球がふれる点）
+    for (int i = 0; i < 8; i++) {
+        float3 P = dt[i].p.xyz; float t = dot(P - o, v); if (t <= 1e-3) continue;
+        float dist = length(o + v * t - P), r = max(dt[i].p.w, pa * t * 2.0);
+        float k = exp(-(dist * dist) / (r * r));
+        if (k < 0.01) continue;
+        PUSH(t, dt[i].c.rgb * k * 1.6 + k * 0.3, k * 0.8)
+    }
+    // 内接球：水そうの水（球の中を通る長さで、うすい青に染まる）と、ふちの光
+    float R = u.c1.x, bb = dot(o, v), cc = dot(o, o) - R * R, h = bb * bb - cc, t0 = -1.0, t1 = -1.0;
+    if (h > 0.0) {
+        t0 = -bb - sqrt(h); t1 = -bb + sqrt(h);
+        for (int k = 0; k < 2; k++) {
+            float t = k == 0 ? t0 : t1; if (t <= 1e-3) continue;
+            float3 nr = (o + v * t) / R; float fres = pow(1.0 - abs(dot(nr, v)), 2.5);
+            PUSH(t, float3(0.35, 0.75, 1.0) * (0.04 + fres * 0.9), 0.04 + fres * 0.3)
+        }
+    }
+    float3 col = float3(0.0); float T = 1.0, prev = 0.0;
+    float3 water = float3(0.05, 0.16, 0.30);
+    for (int i = 0; i <= n && T > 0.01; i++) {
+        float t = i < n ? ht[i] : 40.0;
+        if (h > 0.0) {                                                    // この区間のうち、球の中を通る長さ
+            float L = max(0.0, min(t, t1) - max(prev, max(t0, 0.0)));
+            if (L > 0.0) { float k = 1.0 - exp(-L * u.c1.z); col += T * water * k; T *= 1.0 - k * 0.35; }
+        }
+        if (i == n) break;
+        col += T * hc[i]; T *= 1.0 - ha[i]; prev = t;
+    }
+    col += T * float3(0.012, 0.014, 0.03);
+    col = 1.0 - exp(-col * 1.25);
+    return float4(pow(col, float3(0.9)), 1.0);
+}
+"""
+struct OGDive4U { var C, R, U, F, c0, c1: SIMD4<Float> }
+
+struct OGDiveU { var P, R, U, F, c0, c1, c2: SIMD4<Float> }
+
+/// ダイブの景色を描く係（超立方体の窓が、ダイブ中だけこれで描く）
+final class OrigamiDive {
+    private let pipe, pipe4: MTLRenderPipelineState
+    init?(device d: MTLDevice) {
+        let lib: MTLLibrary, lib4: MTLLibrary
+        do { lib = try d.makeLibrary(source: ogDiveShader, options: nil); lib4 = try d.makeLibrary(source: ogDive4Shader, options: nil) } catch { print("ダイブのシェーダーを作れなかった：", error); return nil }
+        func mk(_ l: MTLLibrary, _ f: String) -> MTLRenderPipelineState? {
+            let p = MTLRenderPipelineDescriptor()
+            p.vertexFunction = l.makeFunction(name: "dvv"); p.fragmentFunction = l.makeFunction(name: f); p.colorAttachments[0].pixelFormat = .bgra8Unorm
+            return try? d.makeRenderPipelineState(descriptor: p)
+        }
+        guard let a = mk(lib, "dvf"), let b = mk(lib4, "dvf4") else { return nil }
+        pipe = a; pipe4 = b
+    }
+    /// 🔭 4D の遠近：正面図の 3 次元の絵を作って、その中のカメラから描く
+    func encode4(_ e: MTLRenderCommandEncoder, _ w: Int, _ h: Int, _ st: OrigamiState) {
+        let M = st.dive4DView(), c = st.dive, D = OrigamiState.dive4DEye
+        func P(_ p: SIMD4<Double>) -> SIMD3<Double> { OrigamiState.dive4DProj(M, p) }
+        func f3(_ v: SIMD3<Double>, _ w: Float = 0) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), w) }
+        let pal = st.cellColors(4).map { OrigamiState.rgb($0) }
+        func cellC(_ a: Int, _ s: Double) -> SIMD3<Float> { pal[OrigamiState.roomIndex(a, s)] }
+        // 面：2 本の座標を ±1 に決めた正方形（となり合う 2 部屋の色をまぜる）
+        var quads: [SIMD4<Float>] = []
+        for i in 0..<4 { for j in (i + 1)..<4 { for si in [-1.0, 1.0] { for sj in [-1.0, 1.0] {
+            let fr = (0..<4).filter { $0 != i && $0 != j }
+            func corner(_ a: Double, _ b: Double) -> SIMD4<Double> { var q = SIMD4<Double>(0, 0, 0, 0); q[i] = si; q[j] = sj; q[fr[0]] = a; q[fr[1]] = b; return q }
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] { quads.append(f3(P(corner(a, b)))) }
+            quads.append(SIMD4((cellC(i, si) + cellC(j, sj)) * 0.5, 1))
+        } } } }
+        // 辺：1 本の座標だけが動く線（軸の色）
+        var edges: [SIMD4<Float>] = []
+        for k in 0..<4 {
+            let fx = (0..<4).filter { $0 != k }
+            for m in 0..<8 {
+                var q = SIMD4<Double>(0, 0, 0, 0)
+                for (l, ax) in fx.enumerated() { q[ax] = (m >> l) & 1 == 1 ? 1 : -1 }
+                var a = q, b = q; a[k] = -1; b[k] = 1
+                edges.append(f3(P(a))); edges.append(f3(P(b))); edges.append(SIMD4(st.axisColor(k, 4), 1))
+            }
+        }
+        // 部屋の真ん中（内接球がふれる点）
+        var dots: [SIMD4<Float>] = []
+        for a in 0..<4 { for s in [1.0, -1.0] {
+            var q = SIMD4<Double>(0, 0, 0, 0); q[a] = s
+            dots.append(f3(P(q), 0.035)); dots.append(SIMD4(cellC(a, s), 1))
+        } }
+        // カメラ：歩く人の 4 次元の位置と向きを、そのまま遠近で 3 次元へ
+        let C = P(c.p), eps = 1e-3
+        var F = simd_normalize(P(c.p + c.f * eps) - C), R = P(c.p + c.r * eps) - C, U = P(c.p + c.u * eps) - C
+        R = simd_normalize(R - F * simd_dot(R, F)); U = simd_normalize(U - F * simd_dot(U, F) - R * simd_dot(U, R))
+        if !F.x.isFinite || !R.x.isFinite || !U.x.isFinite { F = SIMD3(0, 0, -1); R = SIMD3(1, 0, 0); U = SIMD3(0, 1, 0) }
+        let tanF = tan(70.0 * Double.pi / 360)
+        var u = OGDive4U(C: f3(C), R: f3(R), U: f3(U), F: f3(F),
+                         c0: SIMD4(Float(w), Float(h), Float(tanF), Float(2 * tanF / Double(max(1, h)))),
+                         c1: SIMD4(Float((D + 1) / sqrt(D * D - 1)), 1, 0.12, 0))
+        e.setRenderPipelineState(pipe4)
+        e.setFragmentBytes(&u, length: MemoryLayout<OGDive4U>.stride, index: 0)
+        e.setFragmentBytes(quads, length: MemoryLayout<SIMD4<Float>>.stride * quads.count, index: 1)
+        e.setFragmentBytes(edges, length: MemoryLayout<SIMD4<Float>>.stride * edges.count, index: 2)
+        e.setFragmentBytes(dots, length: MemoryLayout<SIMD4<Float>>.stride * dots.count, index: 3)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        e.endEncoding()
+    }
+    func encode(_ cb: MTLCommandBuffer, _ rpd: MTLRenderPassDescriptor, _ w: Int, _ h: Int, _ st: OrigamiState) {
+        guard let e = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
+        if st.dive4D { encode4(e, w, h, st); return }
+        let c = st.dive, tanF = tan(70.0 * Double.pi / 360)
+        var u = OGDiveU(P: SIMD4<Float>(c.p), R: SIMD4<Float>(c.r), U: SIMD4<Float>(c.u), F: SIMD4<Float>(c.f),
+                        c0: SIMD4(Float(w), Float(h), Float(tanF), Float(2 * tanF / Double(max(1, h)))),
+                        c1: SIMD4(1, 0.14, 0, 0), c2: SIMD4(1, 0, Float(c.a), Float(c.s)))
+        var cols: [SIMD4<Float>] = (0..<4).map { SIMD4(st.axisColor($0, 4), 1) }
+        let pal = st.cellColors(4).map { OrigamiState.rgb($0) }
+        for a in 0..<4 { for s in [1.0, -1.0] { cols.append(SIMD4(pal[OrigamiState.roomIndex(a, s)], 1)) } }
+        e.setRenderPipelineState(pipe)
+        e.setFragmentBytes(&u, length: MemoryLayout<OGDiveU>.stride, index: 0)
+        e.setFragmentBytes(cols, length: MemoryLayout<SIMD4<Float>>.stride * cols.count, index: 1)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        e.endEncoding()
+    }
+}

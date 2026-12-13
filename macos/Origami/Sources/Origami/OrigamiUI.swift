@@ -168,9 +168,24 @@ struct OrigamiView: View {
                 }
             }
             // スペース＝パネルの開け閉め、B＝パネルを左右に（文字を打っている所では使わない）
-            keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            keyMon = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in
                 // ショートカット（OrigamiKeys.swift）。文字を打っている所では使わない（キーを登録中の時は別）
                 if NSApp.keyWindow?.firstResponder is NSTextView && ShortcutStore.shared.capturing == nil { return e }
+                // ダイブ中（2026-12-11）：キーは歩く・見回すに使う（ショートカットには渡さない）。Esc で出る
+                if st.diveOn {
+                    if e.type == .keyUp { st.diveKeys.remove(e.keyCode) } else if e.keyCode == 53 { st.diveOn = false }
+                    else if e.keyCode == 9 { if !e.isARepeat { st.dive4D.toggle() } } else { st.diveKeys.insert(e.keyCode) }
+                    return nil
+                }
+                if e.type == .keyUp { return e }
+                // 角度のスライダーにフォーカスがある時の矢印キーは、スライダーへ
+                if AngleBar.keyFocus && (123...126).contains(Int(e.keyCode)) && ShortcutStore.shared.capturing == nil { return e }
+                // 軸を選んでいる時の方向キー：その面の角度を、スライダーの目もりにそって（→↑ ＋・←↓ −。1°、⇧ で 10°、⌥ で 0.1°。
+                //   大事な角度（35.26° など）を通る時は、そこで一度止まる。スライダーを押して矢印キーを使う時と同じ）
+                if (123...126).contains(Int(e.keyCode)) && ShortcutStore.shared.capturing == nil && e.modifierFlags.intersection([.command, .control]).isEmpty {
+                    let shift = e.modifierFlags.contains(.shift), opt = e.modifierFlags.contains(.option)
+                    if st.selNudge(up: e.keyCode == 124 || e.keyCode == 126, step: shift ? 10 : opt ? 0.1 : 1, stopAtKey: !shift) { return nil }
+                }
                 return ShortcutStore.shared.handle(e, st) ? nil : e
             }
         }
@@ -262,7 +277,8 @@ struct OrigamiView: View {
     }
     @ViewBuilder var hyperPane: some View {
         if st.dim5 { pane(5, "5 次元超立方体 β（4D 展開図 → 5D）", st.drag5Roll ? "折りたたみでできる新しい次元＝v（琥珀）。ドラッグ＝転がす（形はそのまま）" : "折りたたみでできる新しい次元＝v（琥珀）。ドラッグ＝5 次元だけの X-W・Y-W、⇧＝W-V") }
-        else { pane(4, "超立方体（3D 展開図 → 4D）", "折りたたみでできる新しい次元＝w").overlay(alignment: .topTrailing) { AxisLenCard(st: st).padding(10) } }
+        else { pane(4, "超立方体（3D 展開図 → 4D）", "折りたたみでできる新しい次元＝w").overlay(alignment: .topTrailing) { AxisLenCard(st: st).padding(10) }
+            .overlay(alignment: .topLeading) { RoomCard(st: st).padding(.top, 50).padding(.leading, 6) } }   // 見出しの下（右下は「次に C を押すと」の文字と重なった）
     }
     /// 立体を見る：大きい窓（断面、または 4D の影）と、右に小さい窓 2 つ（3D のたとえ・4D の影＋切っている所、または断面）
     @ViewBuilder func threePanes(_ W: CGFloat, _ H: CGFloat, _ tall: Bool) -> some View {
@@ -344,7 +360,8 @@ struct OrigamiView: View {
                     #endif
                     if n == 5 && st.drag5Roll { st.drag(.r3x, Double(dd.width) * 0.01); st.drag(.r3y, Double(dd.height) * 0.01) }   // 5 次元：転がす（形はゆがまない）
                     else if n == 5 { if shift { st.drag(.wv5, Double(dd.width) * 0.01) } else { st.drag(.x5, Double(dd.width) * 0.01); st.drag(.y5, Double(dd.height) * 0.01) } }
-                    else if shift { st.drag(.zw, Double(dd.width) * 0.01) }
+                    else if shift { st.dragSel90(Double(dd.width) * 0.01) }
+                    else if n == 4 && st.selPlane != nil { st.dragSel(Double(dd.width) * 0.01) }   // 軸を選んでいる時：その軸の面を回す
                     else if n == 3 || st.dim5 { st.drag(.l4x, Double(dd.width) * 0.01); st.drag(.l4y, Double(dd.height) * 0.01) }   // 左：X-W・Y-W（左は X-Z・Y-Z）
                     else { st.drag(.r3x, Double(dd.width) * 0.01); st.drag(.r3y, Double(dd.height) * 0.01) }            // 右：画面の縦・横の軸のまわりに形を回す
                 }.onEnded { _ in gb.last = .zero; gb.grav = nil; st.dragging = false })
@@ -408,23 +425,43 @@ struct OrigamiRotBar: View {
     /// 回転のボタン：回っていれば止める、止まっていれば前に選んだ回し方で回す
     func tapSpin() {
         if anySpin { st.stopSpins(); return }
-        switch lastSpin { case 1: st.toggleW2(); case 2: st.toggle3D(); case 3: st.toggle6(); default: st.toggleWAll() }
+        switch lastSpin { case 1: st.toggleW2(); case 2: st.toggle3D(); case 3: st.toggle6(); case 4: st.toggleDbl(); default: st.toggleWAll() }
     }
     /// 今の回し方の名前（ボタンに出す）
     var rotName: String {
+        if st.spinDbl { return "二重 " + st.dblShort }
         if st.allW && st.all3D { return "全て" }
         if st.allW { return "W(X,Y,Z)" }
         if st.w2Only { return "W(X,Y)" }
         if st.all3D { return "3D" }
         return [st.spinX, st.spinY, st.spinZW, st.spinXY, st.spinXZ, st.spinYZ].contains(true) ? "一部" : "止まっている"
     }
-    var anySpin: Bool { [st.spinX, st.spinY, st.spinZW, st.spinXY, st.spinXZ, st.spinYZ].contains(true) }
+    var anySpin: Bool { [st.spinX, st.spinY, st.spinZW, st.spinXY, st.spinXZ, st.spinYZ, st.spinDbl].contains(true) }
     var body: some View {
         HStack(spacing: 6) {
             popPill("回転：\(rotName)", anySpin, "回し続ける（もう一度で止める）。回し方（W の 3 面・W の 2 面・3D・全て）はメニューで", $openRot, tap: tapSpin) {
                 Text("回し続ける").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
                 pill("W(X,Y,Z)", st.allW, "W の絡む 3 面（X-W・Y-W・Z-W）を回し続ける＝中身がぐりぐり入れかわる 4D の回転") { lastSpin = 0; st.toggleWAll() }
                 pill("W(X,Y)", st.w2Only, "X-W・Y-W の 2 面だけを回し続ける（Z-W は回さない）。立方体も X-Z・Y-Z で一緒に回る") { lastSpin = 1; st.toggleW2() }
+                // 二重回転：横のプルダウンで、回す 2 つの面・速さの比（1 : 1 はクリフォード回転）・速さを選ぶ（3 つ並べると場所を取るので 1 つに。2026-12-11）
+                HStack(spacing: 4) {
+                    pill("二重回転", st.spinDbl, "たがいに直角な 2 つの面を同時に回し続ける（4 次元だけの回転：止まった軸がない）。組み上がっている時だけ回る。回す面・速さの比・速さは横のプルダウンで") { lastSpin = 4; st.toggleDbl() }
+                    Menu {
+                        Picker("回す 2 つの面", selection: $st.spinDblKind) {
+                            ForEach(0..<OrigamiState.dblPlanes.count, id: \.self) { Text(OrigamiState.dblPlanes[$0].name).tag($0) }
+                        }.pickerStyle(.inline)
+                        Picker("速さの比（1 つめの面 : 2 つめの面）", selection: $st.spinDblRatio) {
+                            ForEach(0..<OrigamiState.dblRatios.count, id: \.self) { Text(OrigamiState.dblRatios[$0].name).tag($0) }
+                        }.pickerStyle(.inline)
+                        Picker("速さ", selection: $st.spinDblSpeed) {
+                            ForEach([0.25, 0.5, 1.0, 2.0, 4.0], id: \.self) { Text(String(format: "× %g", $0)).tag($0) }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Text(st.dblShort + " ▾").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("二重回転の中身：回す 2 つの面（X-Y と Z-W・X-Z と Y-W・Y-Z と X-W）・速さの比（1 : 1 はクリフォード回転＝どの点も同じ角度だけ大円を走る。1 : −1 は逆むき）・速さ")
+                }
                 pill("3D", st.all3D, "X-Y・X-Z・Y-Z（w を含まない 3 面＝ふつうの 3D の回転）を回し続ける。形は変わらず転がる") { lastSpin = 2; st.toggle3D() }
                 pill("全て", st.allW && st.all3D, "6 面すべてを同時に回し続ける") { lastSpin = 3; st.toggle6() }
                 pill("止める", false, "回し続けるのを全部止める（角度はそのまま）") { st.stopSpins() }
@@ -497,8 +534,33 @@ struct OrigamiRotBar: View {
                 pill("緯度（球殻）", st.inSphereLat, "w ＝ 一定で切った球殻（超球面アプリと同じ積み重ね）") { st.inSphereLat.toggle(); st.inSphere = true }
                 pill("経度", st.inSphereLon, "経度が一定の面（大円の球の半分）を 8 枚") { st.inSphereLon.toggle(); st.inSphere = true }
                 pill("円錐", st.inSphereCone, "y の軸からの角度 θ が一定の面を 5 枚（真ん中から見ると円錐）") { st.inSphereCone.toggle(); st.inSphere = true }
-                pill(st.dim5 ? "正 120 胞体／正軸体" : "正 120 胞体", st.inSphere120, "正十二面体の部屋 120 個で超球面を埋めた形の、少し太いワイヤー。接点は部屋の真ん中。5 次元 β では正軸体（頂点が 10 個の接点）") { st.inSphere120.toggle(); st.inSphere = true }
+                pill(st.dim5 ? "正 120 胞体の模様／正軸体" : "正 120 胞体の模様", st.inSphere120, "正十二面体の部屋 120 個で超球面を埋めた模様の、少し太いワイヤー（平らな図形の正 120 胞体ではなく、辺を内接球の表面にそわせて ふくらませた網目。サッカーボールの模様と同じ考え）。接点は部屋の真ん中。5 次元 β では正軸体（頂点が 10 個の接点）") { st.inSphere120.toggle(); st.inSphere = true }
+                if !st.dim5 && st.inSphere120 {
+                    pill("　✨ ガラス玉", st.inSphereOrb, "正 120 胞体の模様を、ガラス玉の表面に描いた模様として見せる。4 次元の目に近い側（表）の模様はくっきり、向こう側（裏）はガラス越しにうっすら。ふちが光る殻は、超球面を 4 次元の目から見た時の輪郭。中がごちゃつかないように、緯度・経度・円錐は隠す。模様は球の表面にそってふくらんだ網目で、平らな図形の正 120 胞体そのものではありません") { st.inSphereOrb.toggle(); st.inSphere = true }
+                }
                 pill("全部", st.inSphereLat && st.inSphereLon && st.inSphereCone, "緯度・経度・円錐を全部") { st.inSphereLat = true; st.inSphereLon = true; st.inSphereCone = true; st.inSphere = true }
+                if !st.dim5 {                                                       // 内接する正 16 胞体（2026-12-10）：内接球のオプション
+                    pill("正 16 胞体", st.c16Any, "超立方体に内接する正 16 胞体（超立方体の双対の相棒）。押すと、胞の真ん中を結んだ小さいもの（内接球にも内接）。下で、角を 1 つおきに結んだ大きいもの 2 つも選べます。左の立方体には、同じ作り方の正八面体と正四面体") {
+                        if st.c16Any { st.c16Small = false; st.c16BigA = false; st.c16BigB = false } else { st.c16Small = true }; st.inSphere = true
+                    }
+                    if st.c16Any {
+                        Text("正 16 胞体（いくつでも）").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                        pill("① 胞の真ん中（小・金）", st.c16Small, "8 つの胞の真ん中（軸の上の ±1）を頂点に。内接球にもぴったり内接して、正 16 胞体 ⊂ 内接球 ⊂ 超立方体 の入れ子。体積は超立方体の 4.2%。左の立方体では、面の真ん中を結んだ正八面体") { st.c16Small.toggle() }
+                        pill("② 角を 1 つおき（大・水色）", st.c16BigA, "16 の角のうち、マイナスの数が偶数の 8 つを結ぶ。辺は正方形の面の対角線。真ん中から頂点まで 2（①の 2 倍）で、体積は超立方体の 2/3。左の立方体では正四面体（体積 1/3）") { st.c16BigA.toggle() }
+                        pill("③ 残りの角（大・桃色）", st.c16BigB, "マイナスの数が奇数の、残り 8 つの角を結ぶ もう 1 つの正 16 胞体。②と合わせると、超立方体の角を全部使う。左の立方体では、②と重ねて星形八面体") { st.c16BigB.toggle() }
+                        pill("三角の面をうっすら", st.c16Faces, "32 枚の正三角形の面（左の立方体は 8 枚・4 枚）を、うすい光の膜で。切ると、線と頂点の玉だけ") { st.c16Faces.toggle() }
+                        Text("頂点 8・辺 24・正三角形の面 32・正四面体の胞 16。超立方体（頂点 16・辺 32・面 24・胞 8）と数が入れかわる双対の相棒")
+                            .font(.caption2).foregroundStyle(UIC.sub).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    pill("正 600 胞体", st.c600Any, "正四面体の部屋 600 個でできた、球に近い正 600 胞体（頂点 120・辺 720）。押すと、内接球にのせたもの（8 つの頂点が胞の真ん中にふれる）。下で、回して いちばん大きく入れたものも選べます。左の立方体には正二十面体") {
+                        if st.c600Any { st.c600A = false; st.c600B = false } else { st.c600A = true }; st.inSphere = true
+                    }
+                    if st.c600Any {
+                        Text("正 600 胞体（いくつでも）").font(.system(size: 11, weight: .bold)).foregroundStyle(UIC.sub)
+                        pill("① 内接球にのせる（緑）", st.c600A, "120 の頂点が全部 内接球の上。そのうち 8 つ（軸の上の ±1、大きい玉）が、ちょうど超立方体の胞の真ん中にふれる。16 の頂点 (±½, ±½, ±½, ±½) は、真ん中から角へ ちょうど半分の所。体積は超立方体の 24%（内接球の 78%）。左の立方体では、球にのせた正二十面体") { st.c600A.toggle() }
+                        pill("② 回して いちばん大きく（橙）", st.c600B, "向きを計算で探して、超立方体からはみ出さない いちばん大きな正 600 胞体（①の約 1.08 倍）。8 本の軸が正四面体の部屋 8 つの真ん中を向き、その部屋が超立方体の 8 つの胞に ぺたっと乗る（ふれる頂点 32、大きい玉）。体積は超立方体の約 33% で、内接球（30.8%）より大きい。頂点の一部は内接球の外へ出ます。左の立方体では、6 つの面に頂点が 2 つずつ乗る いちばん大きな正二十面体") { st.c600B.toggle() }
+                    }
+                }
             }
                 .background(GeometryReader { g in Color.clear.onAppear { if PerfTest.on { PerfTest.sphPill = g.frame(in: .global) } } })
             // 奥を出す（組み上げモード、2026-11-28）：押すと入／切。長押しで、出す向き・量・大きさの見せ方
@@ -697,8 +759,15 @@ struct InSphereModeRow: View {
             Btn("緯度（球殻）", on: st.inSphereLat) { st.inSphereLat.toggle() }.help("w ＝ 一定で切った球殻を積んだ形（超球面アプリと同じ）。立方体の窓では緯度の輪。枚数は下の「層」で")
             Btn("経度", on: st.inSphereLon) { st.inSphereLon.toggle() }.help("経度が一定の面（大円の球の半分）を 8 枚。超球面アプリの経度の面と同じ考え")
             Btn("円錐", on: st.inSphereCone) { st.inSphereCone.toggle() }.help("y の軸からの角度 θ が一定の面を 5 枚（30°〜150°）。真ん中から見ると円錐、超球面の上では両はしの閉じたまゆ玉の形（90° だけ平らな大きな球）")
-            Btn(st.dim5 ? "正 120 胞体／正軸体" : "正 120 胞体", on: st.inSphere120) { st.inSphere120.toggle() }.help("5 次元 β では正軸体（正 32 胞体）：頂点がちょうど 10 個の接点で、正単体の部屋 32 個で 4 次元の球面を埋める（5 次元には正 120 胞体の仲間がない）。" + "正十二面体の部屋 120 個で超球面をすき間なく埋めた形を、少し太いワイヤーで（点 600・辺 1200）。8 つの接点は、ちょうど部屋の真ん中。色はいちばん近い接点の色（「接点の色」の軸の色・胞の色）。立方体の窓は球面の正十二面体")
+            Btn(st.dim5 ? "正 120 胞体の模様／正軸体" : "正 120 胞体の模様", on: st.inSphere120) { st.inSphere120.toggle() }.help("5 次元 β では正軸体（正 32 胞体）：頂点がちょうど 10 個の接点で、正単体の部屋 32 個で 4 次元の球面を埋める（5 次元には正 120 胞体の仲間がない）。" + "正十二面体の部屋 120 個で超球面をすき間なく埋めた模様を、少し太いワイヤーで（点 600・辺 1200）。辺は内接球の表面にそわせて ふくらませてあるので、平らな図形の正 120 胞体とは少しちがいます（サッカーボールの模様と同じ考え）。8 つの接点は、ちょうど部屋の真ん中。色はいちばん近い接点の色（「接点の色」の軸の色・胞の色）。立方体の窓は球面の正十二面体")
+            if !st.dim5 { Btn("✨ ガラス玉", on: st.inSphereOrb) { st.inSphereOrb.toggle(); if st.inSphereOrb { st.inSphere120 = true } }.help("正 120 胞体の模様を、ガラス玉の表面に描いた模様として見せる。4 次元の目に近い側（表）の模様はくっきり、向こう側（裏）はガラス越しにうっすら。ふちが光る殻は、超球面を 4 次元の目から見た時の輪郭。中がごちゃつかないように、緯度・経度・円錐は隠す。模様は球の表面にそってふくらんだ網目で、平らな図形の正 120 胞体そのものではありません") }
             Btn("全部", on: st.inSphereLat && st.inSphereLon && st.inSphereCone) { st.inSphereLat = true; st.inSphereLon = true; st.inSphereCone = true }.help("緯度・経度・円錐を全部出す。3 つそろうと超球面の座標の網がそろう")
+            if !st.dim5 {
+                Btn("正 16 胞体", on: st.c16Any) { if st.c16Any { st.c16Small = false; st.c16BigA = false; st.c16BigB = false } else { st.c16Small = true } }
+                    .help("超立方体に内接する正 16 胞体。①（胞の真ん中・小）②③（角を 1 つおき・大）と面は、上の「内接球」のボタンを長押しした所で選べます")
+                Btn("正 600 胞体", on: st.c600Any) { if st.c600Any { st.c600A = false; st.c600B = false } else { st.c600A = true } }
+                    .help("正 600 胞体（頂点 120）。①（内接球にのせる）②（回して いちばん大きく）は、上の「内接球」のボタンを長押しした所で選べます")
+            }
         }
     }
 }
@@ -730,6 +799,7 @@ struct RightClickCatcher: NSViewRepresentable {
 
 // MARK: - 右のパネル（ウェブ版の ui-overlay）
 struct OrigamiPanel: View {
+    @AppStorage("origami.rotBarLastSpin") var rotLastSpin = 0            // 回転バーのボタンで回す回し方（OrigamiRotBar の lastSpin と同じ保存先）
     @ObservedObject var st: OrigamiState
     @State private var showWin = false
     var only: String? = nil                    // 浮き・ドックのパネル：このパネル（区切りの見出し）だけを、見出しのつまみなしで
@@ -921,17 +991,81 @@ struct OrigamiPanel: View {
     }
 
     // ---- 回転 ----
+    /// 角度のスライダー・数字を動かした時に、その面の 2 本の軸を光らせる（軸をつまんで回す時と同じ光。2026-12-11）
+    func hotB(_ b: Binding<Double>, _ i: Int, _ j: Int) -> Binding<Double> {
+        Binding(get: { b.wrappedValue }, set: { b.wrappedValue = $0; if !st.dim5 { st.axSlideHot(i, j) } })
+    }
     @ViewBuilder var rotTab: some View {
         Sec("角度（スライダー・数値・↺・自動回転）", "dial.medium") {
             LiveRead(live: st.live) {
                 VStack(alignment: .leading, spacing: 7) {
-                    AngleRow("X-W（左 X-Z）", $st.ax, spin: $st.spinX)
-                    AngleRow("Y-W（左 Y-Z）", $st.ay, spin: $st.spinY)
-                    AngleRow("Z-W", $st.zw, spin: $st.spinZW)
+                    AngleRow("X-W（左 X-Z）", hotB($st.ax, 0, 3), spin: $st.spinX)
+                    AngleRow("Y-W（左 Y-Z）", hotB($st.ay, 1, 3), spin: $st.spinY)
+                    AngleRow("Z-W", hotB($st.zw, 2, 3), spin: $st.spinZW)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Button { st.rotOrderOn.toggle() } label: {                   // チェックボックス（Mac と iPad で同じ見た目）
+                                HStack(spacing: 4) {
+                                    Image(systemName: st.rotOrderOn ? "checkmark.square.fill" : "square").foregroundStyle(st.rotOrderOn ? Color.accentColor : UIC.sub)
+                                    Text("回す順番を記憶する").font(.system(size: 11)).foregroundStyle(UIC.text)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                        // 注釈（2026-12-11、ユーザー）：チェックの有り無しで、角度の読み方がちがうことを書いておく
+                        Text(st.rotOrderOn ? st.rotOrderLabel + "（0 から動かした順）" : "回す順：いつも X-W → Y-W → Z-W")
+                            .font(.caption2).foregroundStyle(UIC.sub)
+                    }
+                    .help("どちらでも、どこから見る・90° のキーを使うと、ふつうの順（X-W → Y-W → Z-W）の角度に直ります（絵はそのまま）。3D の回転（X-Y・X-Z・Y-Z）の順は、いつもどおり")
                     Divider().overlay(UIC.line)
-                    AngleRow("X-Y", $st.xy, spin: $st.spinXY)
-                    AngleRow("X-Z", $st.xz, spin: $st.spinXZ)
-                    AngleRow("Y-Z", $st.yz, spin: $st.spinYZ)
+                    AngleRow("X-Y", hotB($st.xy, 0, 1), spin: $st.spinXY)
+                    AngleRow("X-Z", hotB($st.xz, 0, 2), spin: $st.spinXZ)
+                    AngleRow("Y-Z", hotB($st.yz, 1, 2), spin: $st.spinYZ)
+                }
+            }
+        }
+        // 自動回転（2026-12-11）：下の回転バーの「回転 ▾」にあるもの＋二重回転の中身を全部。バーのメニューはせまいので、ここに広げて置く
+        Sec("自動回転（回し続ける）", "arrow.triangle.2.circlepath") {
+            VStack(alignment: .leading, spacing: 7) {
+                FlowLayout(spacing: 6) {
+                    Btn("W(X,Y,Z)", on: st.allW) { rotLastSpin = 0; st.toggleWAll() }.help("W の絡む 3 面（X-W・Y-W・Z-W）を回し続ける＝中身がぐりぐり入れかわる 4D の回転")
+                    Btn("W(X,Y)", on: st.w2Only) { rotLastSpin = 1; st.toggleW2() }.help("X-W・Y-W の 2 面だけを回し続ける（Z-W は回さない）。立方体も X-Z・Y-Z で一緒に回る")
+                    Btn("3D", on: st.all3D) { rotLastSpin = 2; st.toggle3D() }.help("X-Y・X-Z・Y-Z（ふつうの 3D の回転）を回し続ける。形は変わらず転がる")
+                    Btn("全て", on: st.allW && st.all3D) { rotLastSpin = 3; st.toggle6() }.help("6 面すべてを同時に回し続ける")
+                    Btn("🌀 二重回転", on: st.spinDbl) { rotLastSpin = 4; st.toggleDbl() }.help("たがいに直角な 2 つの面を同時に回し続ける（4 次元だけの回転：止まった軸がない）。組み上がっている時だけ回る。入れると、ほかの回し続けるは止まる")
+                    Btn("止める") { st.stopSpins() }.help("回し続けるのを全部止める（角度はそのまま）")
+                }
+                Divider().overlay(UIC.line)
+                FlowLayout(spacing: 6) {
+                    Text("二重回転の面").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+                    ForEach(0..<OrigamiState.dblPlanes.count, id: \.self) { k in
+                        Btn(OrigamiState.dblPlanes[k].name, on: st.spinDblKind == k) { st.spinDblKind = k }.help("同時に回す 2 つの面（たがいに直角で、4 本の軸を 2 本ずつに分ける 3 通り）")
+                    }
+                }
+                FlowLayout(spacing: 6) {
+                    Text("速さの比").font(.system(size: 11, weight: .semibold)).foregroundStyle(UIC.text)
+                    ForEach(0..<OrigamiState.dblRatios.count, id: \.self) { k in
+                        Btn(["1 : 1 クリフォード", "1 : −1 クリフォード（逆）"].indices.contains(k) ? ["1 : 1 クリフォード", "1 : −1 クリフォード（逆）"][k] : OrigamiState.dblRatios[k].name, on: st.spinDblRatio == k) { st.spinDblRatio = k }
+                            .help("1 つめの面 : 2 つめの面 の回る速さ。1 : 1 はクリフォード回転（等傾斜）：どの点も同じ角度だけ大円を走り、止まる点が 1 つもない。1 : −1 はその逆むき（左と右のクリフォード回転）")
+                    }
+                }
+                LiveRead(live: st.live) { NumRow("二重回転の速さ", $st.spinDblSpeed, 0.25...4, "× %.2f", scale: 1) }
+                Divider().overlay(UIC.line)
+                // 4D 仮想カメラ（2026-12-11）：形の軸で回す分（二重回転・ダイブ）をスライダーに書き直さない
+                Button { st.vcamOn.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: st.vcamOn ? "checkmark.square.fill" : "square").foregroundStyle(st.vcamOn ? Color.accentColor : UIC.sub)
+                        Text("🎥 4D 仮想カメラ（二重回転でスライダーを動かさない）").font(.system(size: 11)).foregroundStyle(UIC.text)
+                    }
+                }.buttonStyle(.plain)
+                .help("入：二重回転（とダイブで壁をこえる時）の回った分を、スライダーとは別に持つ。スライダーは「どこから見るか」だけを表し、二重回転中は動かない。動かせば、回っている形を別の向きから見られる。切：今までどおり、全部を 6 つのスライダーに書き直す。切りかえても絵は動かない。どこから見る・プリセット・展開・往復を使うと、形の回りはなめらかに 0 にもどる")
+                if st.vcamOn {
+                    LiveRead(live: st.live) {
+                        HStack(spacing: 6) {
+                            Text(st.spinLabel).font(.system(size: 10, design: .monospaced)).foregroundStyle(UIC.sub)
+                            Spacer()
+                            Btn("↺ もどす") { st.spinReturn() }.disabled(!st.spinAny).help("形の回りを 0 にもどす（スライダーの向き＝カメラはそのまま。二重回転中なら、0 から回り直す）")
+                        }
+                    }
                 }
             }
         }
@@ -1061,11 +1195,14 @@ struct OrigamiPanel: View {
                     Btn("内接球を出す", on: st.inSphere) { st.inSphere.toggle() }.help("超立方体にぴったり内接する超球面（8 個の胞の真ん中に接する）。回転バーの「内接球」と同じ")
                     Btn("接点", on: st.inSphereTouch) { st.inSphereTouch.toggle() }.help("超球が胞（立方体の窓は面）に接する点を、光の輪で。超球が触れるのは胞の真ん中の 1 点だけ。色は胞が垂直に立つ軸：x 赤・y 緑・z 青・w 紫（点のタブの「胞の中心 8 個」と同じ。その点を置くと輪の真ん中におさまる）")
                     Btn("めりこみ", on: st.inSphereDent) { st.inSphereDent.toggle() }.help("写した絵では、超球が奥の胞（立方体）にめりこんで見える（4 次元では真ん中の 1 点で触れているだけ）。そのめりこんで見える所を少し暗く")
+                    Btn("🎲 立方体の側", on: st.inSphereStamp) { st.inSphereStamp.toggle() }.help("めりこみを立方体の側から：奥の胞（W 消失なら内側の小さな立方体）の 6 つの壁のうち、写した超球のかげの中に入っている所を、丸いはんこのようにぬる（境目は円）。かどはかげの外につき出す。4 次元では、はんこの所の壁は超球より奥にある（ふれているのは胞の真ん中の 1 点だけ）。遠近が強いと、立方体がまるごとかげに入って円が出ないこともある")
+                    Btn("🪆 手前と奥", on: st.inSphereNest) { st.inSphereNest.toggle() }.help("超球面の点を「いちばん近い胞」で 8 つに分けた時の、手前の胞（4D の目にいちばん近い）と奥の胞のかけらを、胞の色のすけた膜で。どちらも真ん中に写り、手前のほうが一回り大きいので、奥のかけらが手前のかけらの中に入る（マトリョーシカ）。手前はだいだい・奥は水色がかった胞の色。真ん中の玉は、それぞれの胞の接点。回すと、手前と奥の胞が入れかわる。濃さは下の「手前と奥の濃さ」で")
                     Btn("くっきり", on: st.inSphereDentSharp) { st.inSphereDentSharp.toggle() }.disabled(!st.inSphereDent).help("めりこみの境目をくっきり：奥の胞（立方体）の平らな壁のところで、パキッと明るさを分ける。壁は平らなので、横から見ると境目はまっすぐ。切るとふんわりしたグラデーション")
                     Btn("油膜", on: st.inSphereFilm) { st.inSphereFilm.toggle() }.help("緯度の殻を油の膜（シャボン玉）のように：色（胞の色）はそのまま少し暗い透けた玉で、うしろの立方体が見える。ふちほど、膜の厚みのむらと見る角度で虹色がゆらぐ。トーンは下の「油膜のトーン」で")
                     Btn("ガラス（反射）", on: st.inSphereGlass) { st.inSphereGlass.toggle() }.help("超立方体と同じようなシースルーのガラスに：まんなかはすけて、ふちほど光を反射して明るく、表に光のつや。切ると前の見え方（ふちほど暗い）")
                 }
                 InSphereModeRow(st: st)
+                if st.inSphereNest { LiveRead(live: st.live) { NumRow("手前と奥の濃さ", $st.inSphereNestA, 0.15...1.5, "%.0f%%", scale: 100) } }
                 LiveRead(live: st.live) { NumRow("油膜のトーン", $st.inSphereTone, 0.3...1, "%.0f%%", scale: 100) }.disabled(!st.inSphereFilm)
                     .help("油膜の殻の色の強さ。下げると落ち着いた色で、うしろの立方体がよく透ける")
                 LiveRead(live: st.live) { NumRow("遠近（手前を明るく太く）", $st.inSphereDepth, 0...1, "%.0f%%", scale: 100) }
@@ -1105,9 +1242,12 @@ struct OrigamiPanel: View {
         Sec("どこから見る", "scope") {
             HStack(spacing: 6) {
                 ForEach(OrigamiState.views.indices, id: \.self) { k in
-                    Btn(OrigamiState.views[k].name, on: st.viewSel == k) { st.goView(k, animated: false) }.help(OrigamiState.views[k].note)
+                    Btn(OrigamiState.views[k].name, on: st.viewSel == k) { st.goView(k, animated: true) }.help(OrigamiState.views[k].note)
                 }
             }
+            // 「プリセットへ移行（アニメ）」の区切りをここにまとめた。ボタンはいつもなめらかに回って移る（2026-12-11）
+            Toggle("4D 角度のみ", isOn: $st.viewKeep3D).font(.system(size: 11))
+                .help("入：W の角度（X-W・Y-W・Z-W）だけを見方に合わせて、3D の回転（X-Y・X-Z・Y-Z）は今の角度のまま。切：3D の回転も 0 に戻して、きれいな等角図などに")
             Picker("投影", selection: $st.viewProj) { Text("おまかせ").tag(0); Text("遠近").tag(1); Text("平行").tag(2) }.pickerStyle(.segmented)
                 .help("見方を選んだ時の投影。おまかせ＝胞からは遠近、面・辺・頂点からは平行（ウェブ版と同じ）。遠近＝ふだん目で見る見え方（遠い所ほど小さい）。平行＝遠さで大きさが変わらず、形がそろってきれい。周回にも使う")
             if st.viewSel >= 0 { Text(OrigamiState.views[st.viewSel].note).font(.caption2).foregroundStyle(UIC.amber) }
@@ -1121,13 +1261,6 @@ struct OrigamiPanel: View {
         }
         Sec("4 次元の立体を見る（3 つの窓）", "square.stack.3d.up") { ShapePanel(st: st) }
         Sec("断面（3 次元の包丁で切る）", "scissors") { SectionPanel(st: st) }
-        Sec("プリセットへ移行（アニメ）", "wand.and.stars") {
-            HStack(spacing: 6) {
-                ForEach(OrigamiState.views.indices, id: \.self) { k in
-                    Btn(OrigamiState.views[k].name) { st.goView(k, animated: true) }.help(OrigamiState.views[k].name + " へなめらかに移る（3D の回転は 0 へ）")
-                }
-            }
-        }
         Sec("垂直軸", "arrow.up.and.down") { Later() }
         Sec("視覚効果", "sparkles") {
             Text("ここはネイティブ版だけのもの（ウェブ版を移したあとで飾る用）").font(.caption2).foregroundStyle(UIC.sub)
@@ -1425,9 +1558,9 @@ final class PanelLayout: ObservableObject {
 enum PanelCatalog {
     static let tabs: [[(id: String, icon: String)]] = [
         [("折りたたみ進行", "chart.bar.fill"), ("展開図のかたち", "square.grid.3x3.square"), ("再生", "play.fill"), ("向きと記憶", "cube.transparent"), ("分解（どんな形でできているか）", "square.split.2x2")],
-        [("角度（スライダー・数値・↺・自動回転）", "dial.medium"), ("5 次元 β：5 次元だけの面", "hexagon"), ("立方体", "cube"), ("回転アニメ（入力した角度まで再生）", "play.circle"), ("角度のプリセット", "bookmark"),
+        [("角度（スライダー・数値・↺・自動回転）", "dial.medium"), ("自動回転（回し続ける）", "arrow.triangle.2.circlepath"), ("5 次元 β：5 次元だけの面", "hexagon"), ("立方体", "cube"), ("回転アニメ（入力した角度まで再生）", "play.circle"), ("角度のプリセット", "bookmark"),
          ("角度の往復（A〜D）", "arrow.left.arrow.right"), ("往復のプリセット", "bookmark.fill"), ("サイコロ（超立方体サイコロ）", "dice"), ("内接球（超球面）", "circle.circle"), ("軸の操作", "move.3d"), ("説明（立方体と超立方体の対応）", "info.circle")],
-        [("どこから見る", "scope"), ("4 次元の立体を見る（3 つの窓）", "square.stack.3d.up"), ("断面（3 次元の包丁で切る）", "scissors"), ("プリセットへ移行（アニメ）", "wand.and.stars"), ("垂直軸", "arrow.up.and.down"),
+        [("どこから見る", "scope"), ("4 次元の立体を見る（3 つの窓）", "square.stack.3d.up"), ("断面（3 次元の包丁で切る）", "scissors"), ("垂直軸", "arrow.up.and.down"),
          ("視覚効果", "sparkles"), ("表示", "display"), ("胞の色（パレット）", "paintpalette"), ("同期（Google でログイン）", "arrow.triangle.2.circlepath"), ("お遊び", "gamecontroller"), ("24面サイコロ（お遊び）", "die.face.5")],
         [("辺を色で強調（手前・奥・好きな胞）", "highlighter"), ("手前と奥の目印（頂点の玉）", "circle.circle"), ("座標を指定して点を置く", "mappin.and.ellipse"), ("頂点のプリセット（16個）", "circle.grid.3x3"), ("注目点のプリセット", "star"), ("置いた点", "list.bullet")],
         [("動かす", "play.circle"), ("① なにの体積？", "cube"), ("② どう足す？", "square.stack.3d.up"), ("③ 見た目", "paintbrush"), ("④ 動かし方", "slider.horizontal.3"), ("⑤ 積分中の見え方", "eye")],
@@ -1675,6 +1808,53 @@ struct Btn: View {
         }.buttonStyle(.plain).focusable(false)                          // Tab は数字の欄だけを順に移る（ボタンには止まらない）
     }
 }
+/// 部屋とドア（2026-12-11、超立方体の窓の右下）：超立方体の 8 つの胞を部屋に。「部屋」で今いる部屋を選ぶ（回さない）、
+///   「ドア」でとなりの部屋へ（90° 回る。窓の中の光るドアをクリックしても同じ）。反対側の部屋はとなりではないので、ドアがない
+struct RoomCard: View {
+    @ObservedObject var st: OrigamiState
+    static let names = ["x", "y", "z", "w"]
+    func label(_ k: Int) -> String { let (a, s) = OrigamiState.roomAxis(k); return (s > 0 ? "＋" : "−") + Self.names[a] }
+    func col(_ k: Int) -> Color { let c = OrigamiState.rgb(st.cellColors(4)[k]); return Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)) }
+    func chip(_ k: Int, cur: Bool, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(label(k)).font(.system(size: 11, weight: .bold)).foregroundStyle(.white).frame(minWidth: 30).padding(.vertical, 4)
+                .background(col(k).opacity(cur ? 0.85 : 0.35), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(cur ? Color.white : col(k).opacity(0.8), lineWidth: cur ? 2 : 1))
+                .shadow(color: cur ? col(k) : .clear, radius: 6)
+        }.buttonStyle(.plain).focusable(false)
+    }
+    /// 部屋の並び：x・y・z・w の順に ＋・−
+    var order: [Int] { (0..<4).flatMap { a in [OrigamiState.roomIndex(a, 1), OrigamiState.roomIndex(a, -1)] } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Btn("🚪 部屋とドア", on: st.roomOn) { st.roomOn.toggle() }
+                .help("超立方体の 8 つの胞を部屋に。今いる部屋が光り、6 つの面がとなりの部屋へのドアになる（ドアの色＝その先の部屋の色）。ドアをクリックすると 90° 回って、となりの部屋へ")
+            if st.roomOn && !st.dim5 {
+                Btn("🤿 ダイブ", on: st.diveOn) { st.diveOn.toggle() }
+                    .help("今いる部屋の中に入る。W A S D で歩く・Q E で下・上・矢印かドラッグで見回す・⇧ で速く・Esc で出る。壁はどこからでも通りぬけられて、となりの部屋へ（90° 折れる）")
+                if st.diveOn {
+                    Btn(st.dive4D ? "🔭 4D の遠近" : "👁 中の目", on: st.dive4D) { st.dive4D.toggle() }
+                        .help("👁 中の目：住人が本当に見る景色（光の道が壁で折れて、同じ 8 部屋が何度も見える）。🔭 4D の遠近：超立方体の正面図の中に入って見る（今いる部屋は本当の形、まわりに台形の 6 部屋、外を包むのが向かい合う胞、あいだに内接球）。V キーでも切りかえ")
+                    Text("\(label(st.room)) の部屋の中・通った壁 \(st.diveCrossed) 枚\nW A S D 歩く・Q E 下 上・矢印／ドラッグ 見回す・⇧ 速く・V 見え方・Esc 出る")
+                        .font(.system(size: 10)).foregroundStyle(UIC.text).fixedSize()
+                }
+                HStack(spacing: 4) {
+                    Text("部屋").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                    ForEach(order, id: \.self) { k in chip(k, cur: k == st.room) { st.roomPick(k) }.help("\(label(k)) の部屋にいることにする（回さない）") }
+                }
+                if st.room >= 0 {
+                    let ra = OrigamiState.roomAxis(st.room).0
+                    HStack(spacing: 4) {
+                        Text("ドア").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                        ForEach(order.filter { OrigamiState.roomAxis($0).0 != ra }, id: \.self) { k in chip(k, cur: false) { st.roomGo(k) }.help("\(label(k)) の部屋へのドアを通る（90° 回る）") }
+                    }
+                    Text("反対側の \(label(OrigamiState.roomIndex(ra, -OrigamiState.roomAxis(st.room).1))) の部屋はとなりではない").font(.system(size: 10)).foregroundStyle(UIC.sub)
+                }
+            }
+        }
+        .padding(8).background(Color.black.opacity(st.roomOn ? 0.55 : 0), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
 /// 名前・値・つまみの 1 行
 struct Row<C: View>: View {
     let name: String, value: String, content: C
@@ -1690,31 +1870,51 @@ struct Row<C: View>: View {
 ///   単位（% ° 秒 × 画素 升）はあってもなくてもよい。範囲の外は端にそろえる。scale：見せる数字＝値×scale（% の時は 100）
 struct NumField: View {
     @Binding var v: Double
-    let range: ClosedRange<Double>, fmt: String, scale: Double
+    let range: ClosedRange<Double>, fmt: String, scale: Double, fine: Bool, mark: Bool
     @State private var text = ""
+    @State private var editStart = ""                                  // 打ちはじめた時の数字（そのまま決めたら何も変えない）
     @FocusState private var focused: Bool
-    init(_ v: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String, scale: Double = 1) { _v = v; self.range = range; self.fmt = fmt; self.scale = scale }
-    var shown: String { String(format: fmt, v * scale) }
+    /// fine：整数の書式（%.0f）でも、小数がある時は 2 けたまで見せる（35.2644° は +35.26°。打った値は何けたでもそのまま中に残る。2026-12-11）
+    /// mark：大事な角度（AngleSnap）にぴったりの時、数字を金色に
+    init(_ v: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String, scale: Double = 1, fine: Bool = false, mark: Bool = false) { _v = v; self.range = range; self.fmt = fmt; self.scale = scale; self.fine = fine; self.mark = mark }
+    var shown: String {
+        let x = v * scale
+        if fine && fmt.contains(".0f") && abs(x - x.rounded()) > 0.005 { return Self.trimZeros(String(format: fmt.replacingOccurrences(of: ".0f", with: ".2f"), x)) }
+        return String(format: fmt, x)
+    }
+    /// 打ちはじめの数字：丸めずに中の本当の値（小数 4 けたまで。前は表示の丸めた数字から始めて、そのまま決めると小数が消えた）
+    var precise: String { Self.trimZeros(String(format: "%.4f", v * scale)) }
     var body: some View {
         TextField("", text: $text)
             .textFieldStyle(.plain).multilineTextAlignment(.trailing)
-            .font(.system(size: 11).monospacedDigit()).foregroundStyle(focused ? UIC.text : UIC.sub)
+            .font(.system(size: 11).monospacedDigit()).foregroundStyle(focused ? UIC.text : mark ? AngleSnap.gold : UIC.sub)
             .frame(width: 62)
             .padding(.horizontal, 3).padding(.vertical, 1)
             .background(RoundedRectangle(cornerRadius: 4).fill(focused ? Color.white.opacity(0.10) : Color.white.opacity(0.03)))
             .focused($focused)
             .onAppear { text = shown }
             .onChange(of: v) { _, _ in if !focused { text = shown } }
-            .onChange(of: focused) { _, f in if f { text = Self.number(shown) } else { commit() } }
+            .onChange(of: focused) { _, f in if f { text = precise; editStart = text } else { commit() } }
             .onSubmit { commit(); focused = false }
             .help("クリックして数字を打てる（Enter で決定）")
     }
     /// 単位をはずした数字だけ（打ちやすいように）
     static func number(_ s: String) -> String { String(s.filter { "0123456789.-+".contains($0) }) }
+    /// 小数の終わりの 0 をとる（"+35.20°" → "+35.2°"、"35.0000" → "35"）
+    static func trimZeros(_ s: String) -> String {
+        guard let dot = s.firstIndex(of: ".") else { return s }
+        var end = s.index(after: dot)
+        while end < s.endIndex, s[end].isNumber { end = s.index(after: end) }
+        var cut = end
+        while cut > s.index(after: dot), s[s.index(before: cut)] == "0" { cut = s.index(before: cut) }
+        if cut == s.index(after: dot) { cut = dot }
+        return String(s[..<cut]) + String(s[end...])
+    }
     func commit() {
+        defer { text = shown }
+        if text == editStart { return }                                 // 打ちかえていなければ、値はそのまま（丸めて上書きしない）
         let t = Self.number(text).replacingOccurrences(of: "+", with: "")
         if let x = Double(t), x.isFinite { v = min(range.upperBound, max(range.lowerBound, x / scale)) }
-        text = shown
     }
 }
 /// プリセットの行の小さな道具：編集・ロック・上下・消す（ロック中は消せない）
@@ -1806,21 +2006,94 @@ struct AngleRow: View {
     let name: String; @Binding var a: Double; @Binding var spin: Bool
     init(_ name: String, _ a: Binding<Double>, spin: Binding<Bool>) { self.name = name; _a = a; _spin = spin }
     var deg: Binding<Double> {
-        Binding(get: { var x = (a * 180 / .pi + 180).truncatingRemainder(dividingBy: 360); if x < 0 { x += 360 }; return x - 180 }, set: { a = $0 * .pi / 180 })
+        Binding(get: { var x = (a * 180 / .pi + 180).truncatingRemainder(dividingBy: 360); if x < 0 { x += 360 }; return x - 180 }, set: { a = AngleSnap.snap($0, reach: 0.005) * .pi / 180 })   // 見えている 2 けた（35.26）を打っても、本当の 35.2644° に
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 axText(name).font(.system(size: 11, weight: .semibold))
                 Spacer()
-                NumField(deg, -180...180, "%+.0f°")
+                NumField(deg, -180...180, "%+.0f°", fine: true, mark: AngleSnap.isKey(deg.wrappedValue))
                 // ↺ と ▶ は Tab で止まらない（Tab は角度の数字の欄を順に移る）
                 Button { a = 0 } label: { Image(systemName: "arrow.counterclockwise") }.buttonStyle(.plain).focusable(false).foregroundStyle(UIC.sub).help("0 に戻す")
                 Button { spin.toggle() } label: { Image(systemName: spin ? "pause.circle.fill" : "play.circle") }.buttonStyle(.plain).focusable(false)
                     .foregroundStyle(spin ? UIC.cyan : UIC.sub).help("この面を回し続ける")
             }
-            Slider(value: deg, in: -180...180).focusable(false)
+            AngleBar(value: deg)
         }
+    }
+}
+/// 大事な角度（度）：等角図などで形がそろう角度。スライダーを動かすと吸いつき、矢印キーでも止まる（2026-12-11）
+///   0・90・180：軸の入れかえ　45：面から　35.2644（asin 1/√3）：辺から・立方体の等角図　30（asin 1/2）：頂点から（超立方体の等角図）
+///   54.7356（90−35.26）：立方体の対角線と軸　60：超立方体の対角線と軸　26.5651（atan 1/2）：5 次元の等角図の 4 段目　63.4349（90−26.57）
+///   それぞれ 180 からの反対側とマイナスも
+enum AngleSnap {
+    static let base: [Double] = [0, 26.565051177077990, 30, 35.264389682754654, 45, 54.735610317245346, 60, 63.434948822922010, 90]
+    static let all: [Double] = {
+        var s = Set<Double>()
+        for b in base { for v in [b, 180 - b] { s.insert(v); s.insert(-v) } }
+        return s.sorted()
+    }()
+    static let gold = Color(red: 1.0, green: 0.8, blue: 0.35)
+    /// いちばん近い大事な角度へ（reach 度より遠ければ、そのまま）
+    static func snap(_ d: Double, reach: Double) -> Double {
+        if let k = all.min(by: { abs($0 - d) < abs($1 - d) }), abs(k - d) <= reach { return k }
+        return d
+    }
+    static func isKey(_ d: Double) -> Bool { all.contains { abs($0 - d) < 1e-6 } }
+    /// 矢印キー 1 回：step 刻みの次の目もりへ。stopAtKey の時、間に大事な角度があれば先にそこで止まる（35 → 35.26 → 36）
+    static func nudge(_ d: Double, up: Bool, step: Double, stopAtKey: Bool) -> Double {
+        var t = up ? (floor(d / step + 1e-9) + 1) * step : (ceil(d / step - 1e-9) - 1) * step
+        if stopAtKey {
+            let mid = all.filter { up ? ($0 > d + 1e-9 && $0 < t - 1e-9) : ($0 < d - 1e-9 && $0 > t + 1e-9) }
+            if let k = up ? mid.min() : mid.max() { t = k }
+        }
+        return min(180, max(-180, t))
+    }
+}
+/// 角度のスライダー：細い線の上を「｜」の棒のつまみが動く（球面さんぽの HLBarSlider と同じ形）。
+///   ドラッグすると大事な角度に吸いつく。押すとフォーカスが来て、矢印キーで動かせる（← → ↑ ↓ 1°・Shift 10°・Option 0.1°）
+struct AngleBar: View {
+    @Binding var value: Double
+    let lo = -180.0, hi = 180.0
+    @FocusState private var focused: Bool
+    /// 矢印キーを使っている間は、ショートカットに矢印を取られないように（OrigamiView のキーの見張り）
+    static var keyFocus = false
+    var body: some View {
+        GeometryReader { g in
+            let w = max(1, g.size.width - 6), span = hi - lo
+            let t = CGFloat(min(1, max(0, (value - lo) / span))), x = 3 + t * w
+            let z = 3 + CGFloat(-lo / span) * w
+            let key = AngleSnap.isKey(value)
+            let blue = Color(red: 0.36, green: 0.62, blue: 1)
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(Color.white.opacity(0.16)).frame(width: w, height: 2).offset(x: 3, y: 7)
+                Capsule().fill(blue).frame(width: max(0, abs(x - z)), height: 2).offset(x: min(x, z), y: 7)
+                Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1, height: 6).offset(x: z - 0.5, y: 5)
+                RoundedRectangle(cornerRadius: 1).fill(focused ? UIC.cyan : key ? AngleSnap.gold : Color.white).frame(width: 3, height: 14)
+                    .shadow(color: .black.opacity(0.5), radius: 1).offset(x: x - 1.5, y: 1)
+            }
+            .frame(width: g.size.width, height: 16, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                if !focused { focused = true }
+                let raw = lo + span * Double(min(1, max(0, (v.location.x - 3) / w)))
+                // 吸いつく幅：0.4° か、1 ピクセルぶんの角度の 0.6 倍の大きいほう（ピクセルの飛びで通りすぎないように）。
+                //   大事な角度に吸いつかない所は 1° きざみ（マウスだと 1 ピクセル＝約 1.24° で、半端な小数が出て見にくかった。2026-12-11）
+                let k = AngleSnap.snap(raw, reach: max(0.4, 0.6 * span / Double(w)))
+                value = AngleSnap.isKey(k) ? k : raw.rounded()
+            })
+        }
+        .frame(height: 16)
+        .focusable().focused($focused).focusEffectDisabled()
+        .onChange(of: focused) { _, f in Self.keyFocus = f }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { p in
+            let up = p.key == .rightArrow || p.key == .upArrow
+            let shift = p.modifiers.contains(.shift), opt = p.modifiers.contains(.option)
+            value = AngleSnap.nudge(value, up: up, step: shift ? 10 : opt ? 0.1 : 1, stopAtKey: !shift)
+            return .handled
+        }
+        .help("ドラッグすると大事な角度（45°・35.26°・30° など）に吸いつく。押したあと矢印キーで 1° ずつ（Shift 10°・Option 0.1°）")
     }
 }
 
@@ -1905,17 +2178,19 @@ struct AxisLenCard: View {
             let _ = { AxisLenCard.last = vs.map { Int(($0 * 100).rounded()) } }()
             VStack(alignment: .leading, spacing: 3) {
                 Text(mapOn ? "3D に出ている軸の長さ（奥を出す）" : "3D に出ている軸の長さ").font(.system(size: 10, weight: .bold)).foregroundStyle(UIC.text)
-                AxisLenRow(name: Glass.axisNames[0], col: st.axisColorUI(0, 4), v: vs[0], top: top)
-                AxisLenRow(name: Glass.axisNames[1], col: st.axisColorUI(1, 4), v: vs[1], top: top)
-                AxisLenRow(name: Glass.axisNames[2], col: st.axisColorUI(2, 4), v: vs[2], top: top)
-                AxisLenRow(name: Glass.axisNames[3], col: st.axisColorUI(3, 4), v: vs[3], top: top)
-                if st.waterGradOn { WaterGradRow(g: st.waterGrad(4)) }       // 手前と奥の色の水：どの胞の色から どの胞の色へか
+                // 行をクリックすると、その軸を選ぶ（超立方体の窓の、軸の先のクリックと同じ。真ん中につぶれた軸もここなら選べる。2026-12-11）
+                let hot = st.dim5 ? [] : st.axHot, pick = !st.dim5
+                AxisLenRow(name: Glass.axisNames[0], col: st.axisColorUI(0, 4), v: vs[0], top: top, hot: hot.contains(0)).onTapGesture { if pick { st.axClick(0) } }
+                AxisLenRow(name: Glass.axisNames[1], col: st.axisColorUI(1, 4), v: vs[1], top: top, hot: hot.contains(1)).onTapGesture { if pick { st.axClick(1) } }
+                AxisLenRow(name: Glass.axisNames[2], col: st.axisColorUI(2, 4), v: vs[2], top: top, hot: hot.contains(2)).onTapGesture { if pick { st.axClick(2) } }
+                AxisLenRow(name: Glass.axisNames[3], col: st.axisColorUI(3, 4), v: vs[3], top: top, hot: hot.contains(3)).onTapGesture { if pick { st.axClick(3) } }
+                if st.waterGradOn { WaterGradRow(g: st.waterGrad(4)).allowsHitTesting(false) }       // 手前と奥の色の水：どの胞の色から どの胞の色へか
             }
             .padding(.horizontal, 9).padding(.vertical, 6)
             .background(UIC.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(UIC.line))
         }
-        .allowsHitTesting(false)
+        .help("行をクリックすると、その軸を選ぶ（2 本選ぶと、その 2 本の面で回す）")
     }
 }
 
@@ -1941,7 +2216,15 @@ struct WaterGradRow: View {
 struct AxisLenRow: View {
     let name: String, col: Color, v: Double
     var top = 1.0                                                          // 100% をこえる軸がある時（奥を出す）：棒はいちばん長い軸で 64 にして、100% の所に目盛り
+    var hot = false                                                        // 選んだ軸・回している軸：蛍光のように光らせる
     var body: some View {
+        row.padding(.horizontal, 3).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4).fill(hot ? col.opacity(0.22) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(hot ? col : Color.clear, lineWidth: 1))
+            .shadow(color: hot ? col.opacity(0.9) : .clear, radius: hot ? 4 : 0)
+            .contentShape(Rectangle())
+    }
+    var row: some View {
         HStack(spacing: 5) {
             Text(name).font(.custom("KaTeX_Math-Italic", size: 12)).foregroundStyle(col).frame(width: 10)
             ZStack(alignment: .leading) {
