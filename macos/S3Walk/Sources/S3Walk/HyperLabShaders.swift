@@ -209,7 +209,16 @@ inline bool cellIn(const device float4* base, uint o0, uint ci, uint cj, uint S,
 // えぐる形の中の座標：球なら (p − 中心)／半径、だ円体なら 軸ごとの内積（|q| ＝ 1 がえぐる面）
 inline float3 ellQ(float3 p, constant U& u) {
     float3 d = p - u.cutN.xyz;
-    if (u.ellX.w < 0.5) return d / max(u.cutN.w, 1e-6);
+    if (u.ellX.w < 0.5) {
+        float3 q = d / max(u.cutN.w, 1e-6);
+        // 球＋円柱（cut.y の印 64。自分地図のえぐり）：球の真ん中から目の方へ、同じ半径の円柱をのばす（底が丸い弾丸の形。目から見ると丸い窓）
+        if ((int(floor(u.cut.y + 1e-3)) & 64) != 0) {
+            float3 a = u.eye.xyz - u.cutN.xyz;
+            float la = length(a);
+            if (la > 1e-6) { a /= la; float t = dot(q, a); if (t > 0.0) q -= a * t; }
+        }
+        return q;
+    }
     return float3(dot(d, u.ellX.xyz), dot(d, u.ellY.xyz), dot(d, u.ellZ.xyz));
 }
 // えぐりまくる：残した穴 i の中の座標（|q| ＝ 1 がえぐる面）と、どれかの穴の中か
@@ -653,10 +662,16 @@ inline void hshade(uint vid, const device float4* base, constant HR& h, const de
 }
 vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]],
                const device float4* lc [[buffer(3)]], const device uint* idx [[buffer(4)]], constant float4& k [[buffer(5)]]) {
-    float3 Pa, Pb; float4 cA, cB; float pa, pb, ba, bb;
     uint ia = idx[iid * 2], ib = idx[iid * 2 + 1];
-    hshade(ia, base, h, lc, Pa, cA, pa, ba); hshade(ib, base, h, lc, Pb, cB, pb, bb);
-    float2 qa = cutPH(base[ia], u, h), qb = cutPH(base[ib], u, h);   // 断面カットの芯の面のまわりの角度（殻と同じ）
+    // 線の 6 つの点は、どれも片方のはし（自分のはし）の色・太さ・角度しか使わない（wideLine）。
+    //   重い色の計算（hshade）は自分のはしだけにして、反対のはしは場所（向きと長さを決める）だけ求める。結果は前と同じで、計算はほぼ半分
+    bool atB = vid == 2 || vid == 3 || vid == 5;                        // wideLine の corner ≥ 2 と同じ
+    uint io = atB ? ib : ia;
+    float3 Po; float4 co; float po, bo;
+    hshade(io, base, h, lc, Po, co, po, bo);
+    float3 Pa = atB ? hprojC(base[ia], h) : Po, Pb = atB ? Po : hprojC(base[ib], h);
+    float4 cA = co, cB = co; float ba = bo, bb = bo;
+    float2 qo = cutPH(base[io], u, h), qa = qo, qb = qo;                  // 断面カットの芯の面のまわりの角度（殻と同じ。自分のはしだけ使う）
     if (h.n.w > 0.0 && holeRad(Pa, h) < 0.42 * h.n.w + 0.35) {           // 自分のまわりの穴：両側の升が抜ける線だけを抜く（穴のふちの線は残る）
         uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, S = uint(h.ey.w), o0 = (ia / per) * per, a = ia % per, c = ib % per, i0 = a / M1, j0 = a % M1, i1 = c / M1, j1 = c % M1;
         uint ci = min(min(i0, i1) - min(i0, i1) % S, M - S), cj = min(min(j0, j1) - min(j0, j1) % S, M - S);
@@ -1160,10 +1175,11 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
         if (front != (s.k.y > 0.5)) discard_fragment();
         if (!shown) discard_fragment();
         // 網目の線（宇宙のままと同じ。画素あたりの変化は分かれ道の外で）
-        float3 du = p4.xyz; float lu = max(length(du), 1e-6);
+        float3 du = p4.xyz; if (s.k.z < 0.0) du = float3(du.x, du.z, -du.y);   // k.z が負：網目の極を z に（殻の網目と同じ入れかえを戻す）
+        float lu = max(length(du), 1e-6);
         float thu = acos(clamp(du.y / lu, -1.0, 1.0)), phu = atan2(du.z, -du.x);
         if (phu < 0.0) phu += 2.0 * M_PI_F;
-        float M0 = max(s.k.z, 1.0), ga = thu / M_PI_F * M0, gb = phu / (2.0 * M_PI_F) * M0, gc = ga - gb;
+        float M0 = max(abs(s.k.z), 1.0), ga = thu / M_PI_F * M0, gb = phu / (2.0 * M_PI_F) * M0, gc = ga - gb;
         float far = (1.0 - smoothstep(0.05, 0.25, sin(thu))) * 99.0;
         float fga = max(fwidth(ga), 1e-4), fgb = max(fwidth(gb), 1e-4);
         float da = abs(fract(ga + 0.5) - 0.5) / fga, db = abs(fract(gb + 0.5) - 0.5) / fgb + far;
@@ -1223,10 +1239,11 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
         if (!shown) discard_fragment();
         // 網目の線（どの面の網目も、画素あたりの変化は分かれ道の外で求める）
         // 緯度の殻の網目（buildRight と同じ）：緯線 θ ＝ i/M0·π、経線 φ ＝ j/M0·2π、升目の斜め（緯線の番号 − 経線の番号 ＝ 整数）
-        float3 du = p4.xyz; float lu = max(length(du), 1e-6);
+        float3 du = p4.xyz; if (s.k.z < 0.0) du = float3(du.x, du.z, -du.y);   // k.z が負：網目の極を z に（殻の網目と同じ入れかえを戻す）
+        float lu = max(length(du), 1e-6);
         float thu = acos(clamp(du.y / lu, -1.0, 1.0)), phu = atan2(du.z, -du.x);
         if (phu < 0.0) phu += 2.0 * M_PI_F;
-        float M0 = max(s.k.z, 1.0), ga = thu / M_PI_F * M0, gb = phu / (2.0 * M_PI_F) * M0, gc = ga - gb;
+        float M0 = max(abs(s.k.z), 1.0), ga = thu / M_PI_F * M0, gb = phu / (2.0 * M_PI_F) * M0, gc = ga - gb;
         float far = (1.0 - smoothstep(0.05, 0.25, sin(thu))) * 99.0;      // 極の近くは経線と斜めが集まるので数えない
         float da = abs(fract(ga + 0.5) - 0.5) / max(fwidth(ga), 1e-4);
         float db = abs(fract(gb + 0.5) - 0.5) / max(fwidth(gb), 1e-4) + far;
@@ -1408,9 +1425,10 @@ inline float4 sliceShade(float4 p4, O in, constant U& u, constant SL& s, const d
         if (front != (s.k.y > 0.5)) discard_fragment();
         if (!shown) discard_fragment();
         // 枠：殻と殻のさかい（t が半端）と、殻の網目の続き（その点の x・y・z の向きの経度・緯度。SphereGeometry：x ＝ −cosφ·sinθ、y ＝ cosθ、z ＝ sinφ·sinθ）
-        float3 du = p4.xyz; float lu = max(length(du), 1e-6);
+        float3 du = p4.xyz; if (s.k.z < 0.0) du = float3(du.x, du.z, -du.y);   // k.z が負：網目の極を z に（殻の網目と同じ入れかえを戻す）
+        float lu = max(length(du), 1e-6);
         float thu = acos(clamp(du.y / lu, -1.0, 1.0)), phu = atan2(du.z, -du.x);
-        float gx = (phu / (2.0 * M_PI_F) + 0.5) * s.k.z, gy = thu / M_PI_F * s.k.w;
+        float gx = (phu / (2.0 * M_PI_F) + 0.5) * abs(s.k.z), gy = thu / M_PI_F * s.k.w;
         float lx = abs(fract(gx + 0.5) - 0.5) / max(fwidth(gx), 1e-4), ly = abs(fract(gy + 0.5) - 0.5) / max(fwidth(gy), 1e-4);
         float lt = (0.5 - abs(fract(t) - 0.5)) / max(ftw, 1e-4);       // 殻と殻のさかい（t ＝ i ＋ 0.5）までの画素
         float sinu = sin(thu);

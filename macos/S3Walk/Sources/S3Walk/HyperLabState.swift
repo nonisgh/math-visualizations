@@ -90,6 +90,7 @@ final class HyperLabState: ObservableObject {
     var rightHover = -1                                              // 右の超球で指している札の軸（0 x・1 y・2 z・3 w、−1 なし）。左の対応する札も光らせる
     // 右の札で w と入れかえる：押した軸 k へ W-k を ＋90°（アナが +k の所へ）。もう一度押すと戻す。ほかの札を押すと、前を戻してから入れかえる
     //   x・y は全体の W-X・W-Y（左の球も一緒に倒れる）。z は右だけ（アナロジーを捨てる見せ方。左の縦の札が z(w) → z）
+    var swapLast = -1                                                 // 最後に押した x・y・z の札（w の札で、その組み合わせの回転を続ける）
     var swapAxis = -1, swapKeep = 0.0                                // 入れかえ中の軸（x・y の時は押す前の角度、度）
     struct SwapTween { var axis: Int; var from: Double; var to: Double; var t0: Double }
     var swapTw: [SwapTween] = []
@@ -100,6 +101,7 @@ final class HyperLabState: ObservableObject {
         //   z も x・y と同じく 全体の Z-W を ＋90°（wzDeg。アナ極を z の先へ。左の 3D 球もいっしょに回る：アナロジーを入れていれば縦に潰れ、切っていれば w が消える）。
         //   左の表示の形（札の名前・⇧ で潰す軸）は 3D球アナロジーのトグルだけが切りかえる（前は z の札がトグルと同じ wHide も切りかえていた。2026-12-15）
         let prev = swapAxis
+        swapLast = k
         if prev >= 0 {                                                   // 前の入れかえを戻す
             swapTween(prev, swapKeep)
             swapAxis = -1
@@ -108,6 +110,16 @@ final class HyperLabState: ObservableObject {
             swapAxis = k
             swapKeep = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg; swapTween(k, 90)
         }
+        bump()
+    }
+    /// w の札：直前に組み合わせた軸（x・y・z）との回転を、さらに ＋90° 続ける（z で 90° のあと w で 180°・270°・360°）。その軸の札で元の角度に戻る
+    func pressRightW() {
+        let k = swapAxis >= 0 ? swapAxis : swapLast
+        guard (0...2).contains(k), k != 2 || zSwapOK else { return }
+        let now: Double = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg
+        let cur: Double = swapTw.last(where: { $0.axis == k })?.to ?? now   // 回っている途中なら、行き先から続ける
+        if swapAxis < 0 { swapAxis = k; swapKeep = now }
+        swapTween(k, remainder(cur + 90, 360))
         bump()
     }
     func swapTween(_ k: Int, _ to: Double) {
@@ -386,7 +398,17 @@ final class HyperLabState: ObservableObject {
     @Published var gcAz = 45.0
     @Published var gcEl = 45.0
     @Published var gcShow = false
-    @Published var gcUp = 3                                           // 大円・線に見せる時に 画面の上にする軸（0 x・1 y・2 z・3 w）
+    @Published var gcFade = true                                      // 大円に見せる・線に見せる の金の線を、3 秒たったら消して いつもの予定の道と矢印に
+    var gcRunPrev = false                                             // 前のコマで さんぽが走っていたか（走り出した時に金の線を消す）
+    var gcShowT0: Double = -1                                          // 金の線を出した時刻（消すまで数える。−1 は出しっぱなし）
+    var gcAutoLast: (a: SIMD4<Double>, b: SIMD4<Double>)? = nil        // 自動で最後に見せた大円（同じ大円の上にいる間は、道をオフにしても出し直さない）
+    @Published var naviCarve = false                                  // 自分地図：手前から自分（真ん中）まで 球でえぐる
+    @Published var naviCarveR = 1.0                                   // そのえぐる球の半径（地図の玉の半径に対して。大きいほど平らに近い）
+    @Published var naviCarveEdge = 1                                  // ふち：0 なし・1 リボン
+    @Published var naviCarveBowl = true                               // 穴から見える殻の内側を おわんの色に
+    @Published var naviCarveCyl = true                                // えぐる形：true 球＋円柱（球の真ん中から目の方へ同じ半径の円柱。手前が全部抜ける）・false 球だけ
+    @Published var gridPoleZ = false                                  // 球殻の網目の極を z（天・地）に。切ると y（北・南。ウェブ版の SphereGeometry と同じ）。さんぽの景色の網目もそろえる
+    @Published var gcUp = 3                                           // 大円・線に見せる時に 画面の上にする軸（0 x・1 y・2 z・3 w・4 ふだん：x 右・z 手前・上は y か w）
     @Published var gcBack = false                                     //   裏から見る（左右が鏡のように入れかわる）
     var gcLastKind = 0                                                 // 最後に押した見せ方（0 なし・1 大円・小円に見せる・2 線に見せる）
     /// 隕石を落とす：クレーター（3D でえぐる）を、隕石が飛んできてぶつかった所に作る。向き（3D の絵の中の単位ベクトル）・落とした時刻。
@@ -551,6 +573,7 @@ final class HyperLabState: ObservableObject {
     }
     /// 「上にする軸」（gcUp：0 x・1 y・2 z・3 w）が、カメラ（向き n の側から見る。上は y）の画面で どれだけ上を向くか
     func gcUpScore(_ g: SIMD4<Double>, _ n: SIMD3<Double>) -> Double {
+        if gcUp == 4 { return gcHomeScore(g, n) }
         var e = SIMD4<Double>(0, 0, 0, 0); e[max(0, min(3, gcUp))] = 1
         let v4: SIMD4<Double> = rot4(e, g), v = SIMD3<Double>(v4.x, v4.y, v4.z)
         var up: SIMD3<Double> = SIMD3<Double>(0, 1, 0) - n * n.y
@@ -558,6 +581,17 @@ final class HyperLabState: ObservableObject {
         up = simd_normalize(up)
         let vs: SIMD3<Double> = v - n * simd_dot(v, n)
         return simd_dot(vs, up)
+    }
+    /// 「ふだん」：軸の矢印を できるだけ ふだんの形に（x は右・z は手前・上は y か w の上を向けやすい方）。円の見え方は変えず、残りの向きの選び方だけ
+    func gcHomeScore(_ g: SIMD4<Double>, _ n: SIMD3<Double>) -> Double {
+        var up: SIMD3<Double> = SIMD3<Double>(0, 1, 0) - n * n.y
+        guard simd_length(up) > 1e-6 else { return -9 }
+        up = simd_normalize(up)
+        let right: SIMD3<Double> = simd_cross(up, n)
+        func ax(_ k: Int) -> SIMD3<Double> { var e = SIMD4<Double>(0, 0, 0, 0); e[k] = 1; let v4: SIMD4<Double> = rot4(e, g); return SIMD3<Double>(v4.x, v4.y, v4.z) }
+        let vx: SIMD3<Double> = ax(0), vy: SIMD3<Double> = ax(1), vz: SIMD3<Double> = ax(2), vw: SIMD3<Double> = ax(3)
+        let upBest: Double = max(simd_dot(vy, up), simd_dot(vw, up))
+        return (1.5 * upBest + simd_dot(vx, right) + 0.6 * simd_dot(vz, n)) / 3.1
     }
     /// 今の道（球面さんぽで歩いている道）が大円かどうか：今いる所と進む向きの面から、跡と先の道がはなれていないか。
     ///   大円なら その面（進む向き つき）。短すぎて分からない時・曲がっている時は nil。note はパネルに出す文
@@ -607,8 +641,9 @@ final class HyperLabState: ObservableObject {
             else { note += String(format: "　アナから %.0f° 離れて通る：方位 %+.0f°・仰角 %+.0f°・離す向き %.0f°", g.off, g.az, g.el, g.offDir) }
             if gcAuto && gcTw == nil {
                 let shown = gcPlane ?? gcAnaPlane()
-                if !(gcShow && same(p, shown)) {
-                    if let c = gcCand, same(p, c) { gcCand = nil; gcFromPlane(p) } else { gcCand = p }
+                if gcShow && same(p, shown) { gcAutoLast = p; gcCand = nil }
+                else if !(gcAutoLast.map { same(p, $0) } ?? false) {         // 別の大円に変わった時だけ（道をオフにした・3 秒で消えた時に 出し直さない）
+                    if let c = gcCand, same(p, c) { gcCand = nil; gcAutoLast = p; gcFromPlane(p) } else { gcCand = p }
                 }
             }
         } else { gcCand = nil }
@@ -623,7 +658,7 @@ final class HyperLabState: ObservableObject {
     }
     func gcGo(instant: Bool = false) {
         extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3   // 4D 変身で積んだ回転は外す（角度だけで決まるように）
-        gcShow = true; gcCoverReset(); gcLastKind = 1
+        gcShow = true; gcCoverReset(); gcLastKind = 1; gcShowT0 = gcFade ? CACurrentMediaTime() : -1
         let to = gcTarget()
         gcLast = to
         if instant { gcTw = nil; gcSet(to) } else { gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime()) }
@@ -644,7 +679,7 @@ final class HyperLabState: ObservableObject {
             if g.isGreat { gcPlaneSet((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s }
         } else if let p = gcDetect().plane { gcPlaneSet(p) }
         extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3
-        gcShow = true; gcCoverReset(); gcLastKind = 2
+        gcShow = true; gcCoverReset(); gcLastKind = 2; gcShowT0 = gcFade ? CACurrentMediaTime() : -1
         let to = gcLineTarget(gcRingNow())
         gcLast = to
         gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime())
@@ -709,6 +744,27 @@ final class HyperLabState: ObservableObject {
         let pl = gcPlane ?? gcAnaPlane()
         return RingS3(c: .zero, e1: pl.a, e2: pl.b, rho: 1)
     }
+    /// 今の円（大円に見せる・線に見せると同じ円）を、さんぽの道にする：大円は出発点から 90° おきの 4 点、小円は 22.5° おきの 16 点、
+    ///   最後に ① へ戻る点を足して 1 周（素通りで歩くので、点の間は大円の弧＝円の上をぐるっと回る）。保存はしない（gcSaveRoute）
+    func gcRoute() -> CustomRoute {
+        let rg = gcRingNow(), great: Bool = rg.isGreat, n: Int = great ? 4 : 16
+        let t0: Double = great && gcSmall == nil ? gcStartDeg * .pi / 180 : 0
+        var pts: [RoutePoint] = []
+        for i in 0...n {
+            let t: Double = t0 + Double(i % n) / Double(n) * 2 * .pi
+            let p: SIMD4<Double> = simd_normalize(rg.point(t))
+            pts.append(RoutePoint(p: [p.x, p.y, p.z, p.w], name: RouteStore.nums[i % n]))
+        }
+        let name: String = great ? String(format: "大円（方位 %+.0f°・仰角 %+.0f°・アナから %.0f°）", remainder(gcAz, 360), gcEl, gcOff)
+                                 : String(format: "小円（大きさ ×%.2f・曲がる向き %.0f°）", rg.rho, circTurn)
+        return CustomRoute(name: name, pts: pts, flow: true)
+    }
+    /// 今の円を、さんぽの道のプリセットとして保存して選ぶ（同じ名前があれば入れかえ）。あとは「歩く」「最初から」・セットでつなぐ のいつもの道
+    func gcSaveRoute() {
+        let saved = RouteStore.shared.saveAs(gcRoute().name, gcRoute())
+        if let r = HyperLabState.walkRendererGet?() { r.pickRoute(saved); r.say?("「\(saved.name)」を道として保存した") }
+        bump()
+    }
     func gcCoverReset() { gcCover = Array(repeating: -1, count: 240); gcCoverLast = nil }
     /// 大円の上の出発点と 進む向き
     func gcStartPoint() -> (p: SIMD4<Double>, f: SIMD4<Double>) {
@@ -720,7 +776,7 @@ final class HyperLabState: ObservableObject {
         guard let r = HyperLabState.walkRendererGet?() else { return }
         let s = gcStartPoint()
         r.takeOff(p: s.p, f: s.f, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 座標から出発：入れた座標の点から、方位・仰角の赤道の点へ向かう大円を まっすぐ。その大円を金の線に（見る角度は変えない）
@@ -731,7 +787,7 @@ final class HyperLabState: ObservableObject {
         let P = SIMD4<Double>(p[0], p[1], p[2], p[3]), F = SIMD4<Double>(f[0], f[1], f[2], f[3])
         gcPlane = (P, F); gcStartDeg = 0
         r.takeOff(p: P, f: F, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 真ん中から出発：絵の真ん中（手前）に見えている点から、画面の上の向きへ。その大円を金の線にして（見る角度は変えない）、出発点は 0°
@@ -741,7 +797,7 @@ final class HyperLabState: ObservableObject {
         let g = Self.gcParams((c.p, c.f), keepDir: gcOffDir)
         gcAz = g.az; gcEl = g.el; gcOff = g.off; gcOffDir = g.offDir; gcStartDeg = 0
         r.takeOff(p: c.p, f: c.f, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 毎コマ：さんぽが大円の上を進んだら、通った所に時刻を付ける（大円からはずれている間は 付けない。金の線は消さない）
@@ -1269,6 +1325,8 @@ final class HyperLabState: ObservableObject {
     @Published var heavy = false                                      // ヘビーモード：色はそのままで、ダイブの殻を細かく描く（網目 2 倍・地平線のふちを画素ごとに・画質を下げない）
     @Published var hyperQ = 0                                         // 超球の窓の静かさ：0 さんぽに合わせる（さんぽの静かモードの時だけ静か）・1 いつも静か・2 いつも高画質
     @Published var wipeLow = true                                     // さんぽの景色の画面（ワイプ）を低負荷で：画素は半分（1 秒 60 コマ）
+    @Published var wipeAuto = true                                    // さんぽの景色の画面：重い時だけ自動で粗く（コマ数を守る。止まると細かく戻る）
+    @Published var mapHalf = false                                    // 重い時、おだやかな間は 地図（自分地図・下の地図）を 1 コマおきに描く（見せ場は毎コマ）。初めは切（地図のなめらかさは大事、と言われた）
     @Published var walkPanelOn = false                                // さんぽの設定（さんぽのパネルを全部）を、この窓に浮かべる
     @Published var walkPanelSel = 1                                   // 開いているさんぽのパネル（ふだん「決まった道」）
     @Published var walkMenu = true                                    // さんぽメニュー（この窓に浮かぶ、さんぽの操作の小窓）を出す
@@ -1734,6 +1792,20 @@ final class HyperLabState: ObservableObject {
     static var viewAction: ((String) -> Void)? = nil
     /// さんぽの景色の画面（ワイプ）を低負荷で描く（WalkWipe が読む）
     static var wipeLow = true
+    /// さんぽの景色の画面の細かさの自動（WalkWipe が読む。持ち主の画面が、コマ数が届かない時に下げる）：1 そのまま 〜 0.5
+    static var sceneK = 1.0
+    /// 地図を 1 コマおきに描くのは この時刻まで（持ち主の画面が、コマ数が届かない時に 30 秒先へのばす。届いている時は 30 秒後に毎コマへ戻して試す）
+    static var mapHalfUntil = 0.0
+    /// 地図のこのコマを描かずに飛ばすか：入れていて・重くて・おだやかで・1 つおきの番で・前に描いてから 0.1 秒たっていない時だけ
+    static func mapSkipNow(on: Bool, heavy: Bool, calm: Bool, odd: Bool, since: Double) -> Bool { on && heavy && calm && odd && since < 0.1 }
+    static var sceneCap = 1.0                                          // 上げる時の上限（下げた直後の値の少し下。30 秒で忘れる）
+    static var sceneCapT = 0.0
+    static var sceneDrawT = 0.0                                        // 景色の画面が、動きながら最後に描いた時刻（描いていない間は細かさを変えない）
+    /// 景色の細かさを 1 段動かす：遅い時は 0.8 倍（0.5 まで）にして、その時の値の少し下を上限に覚える。余裕がある時は 1.1 倍（上限と 1 まで）
+    static func sceneKStep(_ k: Double, cap: Double, slow: Bool) -> (k: Double, cap: Double) {
+        if slow { return (max(0.5, k * 0.8), max(0.5, k * 0.95)) }
+        return (min(1, cap, k * 1.1), cap)
+    }
     static var quietNow = false                                        // 今、超球の窓を静かに描くか（hyperQ とさんぽの静かモードから。持ち主の画面が毎コマ決める）
     /// 英語モード（ワイプの極の名前も。WalkWipe が読む）
     static var poleENNow = false
@@ -1819,7 +1891,7 @@ final class HyperLabState: ObservableObject {
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
         .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .b("wedgeOnly", \.wedgeOnly), .i("wedgeLook", \.wedgeLook), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
         .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .b("cutFaceNone", \.cutFaceNone), .b("wedgeFaceNone", \.wedgeFaceNone), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
-        .b("axThin", \.axThin), .i("gcUp", \.gcUp), .b("gcBack", \.gcBack), .b("wedgeInner", \.wedgeInner), .b("carveMany", \.carveMany), .b("muteAll", \.muteAll), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .b("diveSpace", \.diveSpace), .b("diveSpaceMap", \.diveSpaceMap), .b("cutFollow", \.cutFollow), .d("moonPhase", \.moonPhase), .i("moonAxis", \.moonAxis), .i("moonRef", \.moonRef), .b("moon3D", \.moon3D), .b("moonLight", \.moonLight), .b("moonCarve", \.moonCarve), .d("moonCarveR", \.moonCarveR), .b("moonCarveGlow", \.moonCarveGlow), .d("moonCore", \.moonCore), .i("moonSect", \.moonSect), .i("moonEdge", \.moonEdge), .b("moonInner", \.moonInner), .d("moonEllA", \.moonEllA), .d("moonEllB", \.moonEllB), .d("moonEllC", \.moonEllC), .d("gcAz", \.gcAz), .d("gcEl", \.gcEl), .d("gcOff", \.gcOff), .d("circSize", \.circSize), .d("circTurn", \.circTurn), .d("gcOffDir", \.gcOffDir), .b("gcShow", \.gcShow), .b("gcAuto", \.gcAuto), .b("moonSectGap", \.moonSectGap), .b("moonCarve4D", \.moonCarve4D), .d("moonCarveW", \.moonCarveW), .d("moonHard", \.moonHard), .d("moonTone", \.moonTone), .b("moonGray", \.moonGray), .d("moonAz", \.moonAz), .d("moonEl", \.moonEl), .d("moonSpeed", \.moonSpeed), .b("moonShadow", \.moonShadow), .b("moonSee", \.moonSee), .b("moonRing", \.moonRing), .d("starsPct", \.starsPct),
+        .b("axThin", \.axThin), .i("gcUp", \.gcUp), .b("gcBack", \.gcBack), .b("wedgeInner", \.wedgeInner), .b("carveMany", \.carveMany), .b("muteAll", \.muteAll), .b("gcFade", \.gcFade), .b("gridPoleZ", \.gridPoleZ), .b("naviCarve", \.naviCarve), .d("naviCarveR", \.naviCarveR), .i("naviCarveEdge", \.naviCarveEdge), .b("naviCarveBowl", \.naviCarveBowl), .b("naviCarveCyl", \.naviCarveCyl), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .b("diveSpace", \.diveSpace), .b("diveSpaceMap", \.diveSpaceMap), .b("cutFollow", \.cutFollow), .d("moonPhase", \.moonPhase), .i("moonAxis", \.moonAxis), .i("moonRef", \.moonRef), .b("moon3D", \.moon3D), .b("moonLight", \.moonLight), .b("moonCarve", \.moonCarve), .d("moonCarveR", \.moonCarveR), .b("moonCarveGlow", \.moonCarveGlow), .d("moonCore", \.moonCore), .i("moonSect", \.moonSect), .i("moonEdge", \.moonEdge), .b("moonInner", \.moonInner), .d("moonEllA", \.moonEllA), .d("moonEllB", \.moonEllB), .d("moonEllC", \.moonEllC), .d("gcAz", \.gcAz), .d("gcEl", \.gcEl), .d("gcOff", \.gcOff), .d("circSize", \.circSize), .d("circTurn", \.circTurn), .d("gcOffDir", \.gcOffDir), .b("gcShow", \.gcShow), .b("gcAuto", \.gcAuto), .b("moonSectGap", \.moonSectGap), .b("moonCarve4D", \.moonCarve4D), .d("moonCarveW", \.moonCarveW), .d("moonHard", \.moonHard), .d("moonTone", \.moonTone), .b("moonGray", \.moonGray), .d("moonAz", \.moonAz), .d("moonEl", \.moonEl), .d("moonSpeed", \.moonSpeed), .b("moonShadow", \.moonShadow), .b("moonSee", \.moonSee), .b("moonRing", \.moonRing), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
         .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .b("followOrbit", \.followOrbit), .d("followOrbitDeg", \.followOrbitDeg), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
@@ -1832,7 +1904,7 @@ final class HyperLabState: ObservableObject {
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),
         .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("s2Map", \.s2Map), .d("s2Near", \.s2Near), .b("s2Link", \.s2Link), .b("s2Flat", \.s2Flat), .b("s3Flat", \.s3Flat), .i("s3Cuts", \.s3Cuts), .b("glareAuto2", \.glareAuto),
         .b("shutWalk", \.shutWalk), .b("hideWalkWin", \.hideWalkWin), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
-        .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
+        .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .b("wipeAuto", \.wipeAuto), .b("mapHalf", \.mapHalf), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),
         .i("showMode", \.showMode), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),
         .d("splitY", \.splitY), .d("splitYDive", \.splitYDive), .b("hideIdleWalk", \.hideIdleWalk), .b("idleSway", \.idleSway), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),

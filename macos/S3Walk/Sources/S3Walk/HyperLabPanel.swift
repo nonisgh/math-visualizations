@@ -55,14 +55,25 @@ extension HyperLabView {
                     .help("アナから どちらへ離すか：0° 進む向きの左（水平）・90° 上・180° 右・270° 下")
                 // 見せ方
                 HLBreak()
-                    Toggle("道", isOn: Binding(get: { st.gcShow }, set: { st.gcShow = $0; st.bump() })).hlToggle()
+                    Toggle("道", isOn: Binding(get: { st.gcShow }, set: { st.gcShow = $0; st.gcShowT0 = -1; st.bump() })).hlToggle()
                         .help("今の円（大円、小円で出発した時は その小円）を金色の線で出す。さんぽが通った所から消えていく")
+                    Toggle("3 秒で消す", isOn: Binding(get: { st.gcFade }, set: { st.gcFade = $0; if !$0 { st.gcShowT0 = -1 }; st.bump() })).hlToggle()
+                        .help("「大円に見せる」「線に見せる」で出す金の線を、3 秒たったら ふわっと消して、いつもの予定の道と矢印だけにする（「道」を自分でオンにした時と、出発した時は 出しっぱなし）")
                     Button(st.gcSmall != nil ? "小円に見せる" : "大円に見せる") { st.gcShowNow() }
                         .help("今さんぽが走っている円（なければ 今まっすぐ歩いている大円、それもなければ 上の数字の大円）を見せる。大円は 外の球面いっぱいの円に、小円は 円の面を正面に向けて まん丸の輪に")
                     Button("線に見せる") { st.gcLineNow() }
                         .help("今の円（今走っている円、なければ 今まっすぐ歩いている大円、それもなければ 数字の大円）を 真横から見て まっすぐな線に見せる。大円は真ん中を通る線、小円は ずれた線。円の平面が 4D の目を通る角度へ回す")
-                    Picker("", selection: Binding(get: { st.gcUp }, set: { st.gcUp = $0; st.gcRedo() })) { Text("w↑").tag(3); Text("x↑").tag(0); Text("y↑").tag(1); Text("z↑").tag(2) }
-                        .pickerStyle(.segmented).hlw(170).labelsHidden()
+                    HStack(spacing: 3) {                                     // 画面の上へ向ける軸：文字は軸の色
+                        ForEach([(3, "w↑"), (0, "x↑"), (1, "y↑"), (2, "z↑"), (4, "ふだん")], id: \.0) { k, n in
+                            let c: SIMD3<Float> = k < 4 ? HyperLabRenderer.axisCol[k] : SIMD3<Float>(0.92, 0.92, 0.92), on = st.gcUp == k
+                            Button { st.gcUp = k; st.gcRedo() } label: {
+                                Text(n).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
+                                    .frame(width: k < 4 ? 34 : 46, height: 20).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
+                                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(on ? 0.55 : 0.12), lineWidth: 1))
+                            }.buttonStyle(.plain)
+                            .help(k < 4 ? "この軸を画面の上へ向ける" : "ふだん：軸の矢印を できるだけ ふだんの形に（x は右・z は手前・上は y か w）。円・線の見え方はそのまま")
+                        }
+                    }
                         .help("大円に見せる・線に見せる 時に、画面の上へ向ける軸。同じ円・同じ線のまま、残りの 3D の向きだけを変える（軸が奥を向いている時は 上にしきれないこともある）")
                     Toggle("裏から", isOn: Binding(get: { st.gcBack }, set: { st.gcBack = $0; st.gcRedo() })).hlToggle()
                         .help("反対の側から見る（左右が鏡のように入れかわる）。断面で切った側が手前に来た時などに")
@@ -84,6 +95,8 @@ extension HyperLabView {
                         .help("大円の上の、出発する所（0° は 大円のいちばんアナに近い所。アナを通る大円ならアナ）。金の小さな輪が目印")
                     Button("ここから出発") { st.gcTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
                         .help("さんぽを 金の輪の所へ置いて、大円にそって（小円の大きさ ＜ 1 なら 小円で）自動で走らせる（跡は消す。Y でやめる）")
+                    Button("道として保存") { st.gcSaveRoute() }
+                        .help("今の円（「大円に見せる」と同じ円。小円で走っている時は その小円）を、さんぽの道のプリセットに保存して選ぶ。大円は 90° おきの 4 点、小円は 16 点で 1 周。さんぽメニューの「道」から呼び出せて、道の設定の「セット」で ほかの道とつなげる")
                     Button("真ん中から出発") { st.gcCenterTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
                         .help("絵の真ん中（手前）に見えている点から、画面の上の向きへ 自動で走る（例：W-Y 90° なら 南極 (0, −1, 0, 0)）。見る角度は そのまま")
                 HLBreak()
@@ -385,7 +398,7 @@ extension HyperLabView {
                                 Text("線なし").tag(0); Text("光る線").tag(1); Text("ネオン").tag(2); Text("ビーズ").tag(3); Text("リボン").tag(4); Text("スペースリボン").tag(5) }
                                 .pickerStyle(.segmented).hlw(400).labelsHidden().disabled(st.coordModel == 6)
                                 .help("クレーター（えぐった所）で殻が切れたふちを、いつもの切り口の見た目で描く。光る線・ネオン・ビーズは殻ごとのふちの輪、リボンはふちのすぐそばの殻を その殻の色の濃い帯に")
-                            Toggle("穴から殻の内側を見せる", isOn: Binding(get: { st.moonInner }, set: { st.moonInner = $0; st.bump() })).hlToggle()
+                            Toggle("ミラーボール（推奨）", isOn: Binding(get: { st.moonInner }, set: { st.moonInner = $0; st.bump() })).hlToggle()
                                 .help("クレーターの穴ごしに見える殻を濃くして、空洞の殻の内側の壁（おわんの内側）が奥に見えるように。切：穴のまわりと同じすりガラス")
                         }
                         if !st.moonCarve4D {
@@ -479,7 +492,7 @@ extension HyperLabView {
                 HLLine {
                     Toggle("ミラーボール", isOn: Binding(get: { st.wedgeInner }, set: { st.wedgeInner = $0; st.cutOn = true; st.bump() })).hlToggle()
                         .disabled(!(st.cutRef == 0 || st.cutRef == 3))
-                        .help("球でえぐるの「穴から殻の内側を見せる」と同じ見せ方：切れ目ごしに見える殻を濃く、殻の内側は おわんの内側の色に。切り口の面「なし」と合わせると えぐるモードに近い。画面に固定・3D のくし切りだけ")
+                        .help("球でえぐるの「ミラーボール」（穴から殻の内側を見せる）と同じ見せ方：切れ目ごしに見える殻を濃く、殻の内側は おわんの内側の色に。切り口の面「なし」と合わせると えぐるモードに近い。画面に固定・3D のくし切りだけ")
                 }
             }
             if st.cutKind == 3 && !st.moonCarve {                         // 三日月切り：2 枚の境目に、くし切りと同じ切り口の見た目
@@ -536,6 +549,18 @@ extension HyperLabView {
                     .pickerStyle(.segmented).hlw(190).labelsHidden().disabled(!st.knifeOn)
                     .help("引いて広げる：押した所からドラッグした所までが切れていく。付いてくる：開き具合ぶんの切り欠きがナイフと一緒に動く")
             }
+            HLRow(title: "自分地図") {                                   // ダイブの自分地図だけを、手前から自分まで 球でえぐる（右の大きな絵は切らない）
+                Toggle("えぐる 👁", isOn: Binding(get: { st.naviCarve }, set: { st.naviCarve = $0; st.bump() })).hlToggle()
+                    .help("自分地図を、手前から自分（真ん中）まで 球でえぐって中をのぞく（自分地図の右下の目のボタンと同じ）")
+                Picker("", selection: Binding(get: { st.naviCarveCyl }, set: { st.naviCarveCyl = $0; st.bump() })) { Text("球＋円柱").tag(true); Text("球だけ").tag(false) }
+                    .pickerStyle(.segmented).hlw(150).labelsHidden().help("えぐる形。球＋円柱：自分に接する球から、手前（カメラの方）へ同じ半径の円柱をのばす（手前が全部抜けて、丸い窓から自分が見える）。球だけ：球の中だけ")
+                slider("半径", Binding(get: { min(1, st.naviCarveR) }, set: { st.naviCarveR = $0; st.bump() }), 0.05, 1, fmt: "×%.2f").hlw(170)
+                    .help("えぐる球の半径（地図の玉の半径を 1 として）。球のいちばん奥が いつも自分にちょうど接する。小さいと細い穴、1 で玉と同じ大きさ、大きいほど平らに近い（真ん中で平らに切る）")
+                Picker("", selection: Binding(get: { st.naviCarveEdge }, set: { st.naviCarveEdge = $0; st.bump() })) { Text("ふちなし").tag(0); Text("リボン").tag(1) }
+                    .pickerStyle(.segmented).hlw(140).labelsHidden().help("えぐった穴のふち：リボン＝ふちのすぐ外の殻を 濃い帯に")
+                Toggle("おわんの色", isOn: Binding(get: { st.naviCarveBowl }, set: { st.naviCarveBowl = $0; st.bump() })).hlToggle()
+                    .help("穴から見える殻の内側を、おわんのように少し暗い色に（球でえぐるのミラーボールと同じ）")
+            }
         }
     }
     /// 球層：形（緯度・経度…）・色・層数・座標軸（光・線・宇宙は設定へ）
@@ -547,6 +572,8 @@ extension HyperLabView {
                 Picker("", selection: Binding(get: { st.coordModel }, set: { st.coordModel = $0; st.bump() })) { Text("緯度").tag(0); Text("経度β").tag(1); Text("両方β").tag(2); Text("円錐β").tag(3); Text("全部β").tag(4); Text("120胞体").tag(5); Text("なめらか").tag(6) }
                     .hlSeg(410).labelsHidden()
                     .help("超球の座標の面：緯度（w 一定の殻。今まで通り）・経度（アナ極・カタ極を通る大きな球面）・両方（地球儀の格子）・円錐（xyz での極角が一定の面）・全部（座標の 3 つの家族）・正 120 胞体（正十二面体 120 個で超球面を埋める。左は五角形 12 枚の球面の正十二面体）・なめらか（境目なし。層の数を ∞ にした球面で、線も帯もなく色だけ。4 本の軸の色を座標の 2 乗でまぜ、＋の側はあざやか、−の側はくすんだ色。切ると色がなめらかに変わる球。切り口の見た目は選べず、宇宙モードでは光るガスの膜になる）。左の球も一緒に切りかわる")
+                Toggle("極を z に", isOn: Binding(get: { st.gridPoleZ }, set: { v in st.gridPoleZ = v; HyperLabState.walkRendererGet?()?.set.gridPoleY = !v; st.bump() })).hlToggle()
+                    .help("球殻の網目の極（緯線の集まる所）を z（天・地）に。切ると y（北・南）。さんぽの景色の網目（網目の極を y に）もそろえる")
                 if st.coordModel == 5 {
                     Toggle("輪ごとの色", isOn: Binding(get: { st.c120Ring }, set: { st.c120Ring = $0; st.bump() }))
                         .help("10 部屋が 1 本の輪につながり、12 本の輪で超球面を埋めつくす（ホップ束）。輪ごとに色を変え、輪の芯の大円も描く。切ると高さ w の虹色")
@@ -706,6 +733,8 @@ extension HyperLabView {
                     Picker("", selection: $st.wipeLow) { Text("低負荷").tag(true); Text("きれい").tag(false) }
                         .pickerStyle(.segmented).hlw(120).labelsHidden().disabled(!st.walkView)
                         .help("さんぽの景色の画面（ワイプ）の描き方。低負荷：画素は半分（超球の方に力を回す）。きれい：画面の細かさ。どちらも 1 秒 60 コマ")
+                    Toggle("重い時は粗く", isOn: $st.wipeAuto).hlToggle()
+                        .help("入：コマ数が届かない時だけ、動いている間のさんぽの景色・ダイブ画面を自動で粗く描く（半分まで。超球の画質とコマ数を守る）。止まると元の細かさに戻る。切：いつも上の選択のまま")
                     Picker("", selection: $st.lowView) { Text("さんぽの景色").tag(0); Text("ダイブ画面").tag(1); Text("両方").tag(2) }
                         .pickerStyle(.segmented).hlw(240).labelsHidden().disabled(!st.walkView)
                         .help("ダイブしていない間に出す画面。ダイブ画面：景色の場所にダイブの絵を出す。両方：上にダイブ画面、下にさんぽの景色（3D の球はその間消える。超球の窓のレイアウトの動画にも入る）。どちらも少し重くなる。ダイブ中は今まで通り")
@@ -889,6 +918,8 @@ extension HyperLabView {
                 Picker("画質", selection: $st.quality) { Text("自動").tag(0); Text("高").tag(1); Text("中").tag(2); Text("低").tag(3) }
                     .pickerStyle(.segmented).hlw(190).font(.caption)
                     .help("描く画素の数。自動：コマ数が目標に届かない時は下げ、余裕が戻ったら上げる（なめらかさ優先）")
+                Toggle("地図は 1 コマおき", isOn: $st.mapHalf).hlToggle()
+                    .help("入：コマ数が届かない時、おだやかな間は 自分地図・下の地図を 1 コマおきに描く（そのぶん大きな画面が速くなる）。赤玉・紫玉の交差などの見せ場と、手で回している間は毎コマ。切：いつも毎コマ")
                 Toggle("省電力", isOn: $st.adaptive).hlToggle()
                     .help("止まっている間は 1 秒 10 コマに落とし、動かすとすぐ画面のいちばん速いコマ数に戻す（iPhone の ProMotion のように）")
                 Toggle("前の窓だけ描く（自動）", isOn: $st.shutAuto).hlToggle()

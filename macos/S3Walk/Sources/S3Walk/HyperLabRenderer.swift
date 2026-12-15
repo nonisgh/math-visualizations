@@ -10,6 +10,19 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 全体像（ダイブ中に 3D の球の場所へ出す、ダイブしていない超球）：ダイブは見ない
     var overview = false
     var diveWipe = false                                              // ダイブ画面の窓：本体がダイブしていない間も、ダイブの絵を描く（音・記録はしない）
+    var wipePos = SIMD4<Double>(repeating: 0)                         // ダイブ画面の窓の細かさの自動：前のコマの歩いている場所
+    var wipeMoveT = 0.0                                               // 場所が最後に動いた時刻（0.5 秒止まったら細かく戻す）
+    var mapOdd = false                                                // 地図の 1 コマおき：1 つおきの番
+    var mapDrawT = 0.0                                                // 地図を最後に描いた時刻
+    var mapSize = CGSize.zero                                         // その時の大きさ（大きさが変わったら毎コマ）
+    /// 地図がおだやかか：見せ場（赤玉・紫玉の交差で大きくなる・透ける・くさびや切り口が開く）・手で回している間・ダイブや窓の切りかえの間は false
+    var mapCalm: Bool {
+        if st.splitP > 0 || st.ovDragging || st.naviDragging || st.paneBusy || st.diveT != (st.diveOn ? 1 : 0) { return false }
+        let t = CACurrentMediaTime()
+        if t - st.ovDragT < 1 || t - st.naviDragT < 1 { return false }
+        if ovMotion { return ovWedgeT < 0 && ovCutK < 0.01 && ovBall < 0.02 }
+        return naviBall < 0.02
+    }
     var wipeFirst = false                                             // ダイブ画面の窓を、三人称の設定によらず一人称で描く
     var wipeMain = false                                              // 「両方」のダイブ画面：3D の球がなくなるので、代わりに受け持つ
     var ovMotion = false                                              // 全体像のうち、Y-W 地図（球層を横から見る）。ふつうの全体像は自分地図
@@ -949,6 +962,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             for (k, list) in fams { for (r, w, _) in list { for i in 0...M { let th = Double(i) / Double(M) * .pi; for j in 0...M {
                 let ph = Double(j) / Double(M) * 2 * .pi
                 var v = SIMD4<Float>(Float(-r * sin(th) * cos(ph)), Float(r * cos(th)), Float(r * sin(th) * sin(ph)), Float(w))
+                if st.gridPoleZ { v = SIMD4<Float>(v.x, -v.z, v.y, v.w) }   // 極を z に：網目の y を z へ（切り口の網目のシェーダーも同じ入れかえ）
                 if k != 3 { let s = v[k]; v[k] = v[3]; v[3] = s }            // 軸 k ＝ 一定の殻（w と入れかえる）
                 base.append(v)
             } } } }
@@ -1320,7 +1334,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let proxy = VideoExport.shared.proxyNow, frozen = (proxy || HyperLabState.paneFreezeNow) && (side == .left || overview || diveWipe)   // プロキシ・左が黒い間：小さい画面は止める（プロキシは大きな画面も粗く）
         if proxy { if Self.keepK == nil { Self.keepK = HyperLabState.renderK }; HyperLabState.renderK = Self.proxyK }
         else if let k = Self.keepK { HyperLabState.renderK = k; Self.keepK = nil }   // 走り終わったら、すぐ元の細かさへ
-        let wipeK = diveWipe && st.wipeLow ? 0.71 : 1                    // 左下のダイブ画面の低負荷：画素は半分（線の太さはそのまま）
+        // 左下のダイブ画面の細かさの自動：歩いている間だけ、持ち主が決めた細かさ（sceneK）で。0.5 秒止まったら元の細かさへ
+        var wipeAutoK = 1.0
+        if diveWipe {
+            if let src = wsrc { let wp = src().pos; if simd_length_squared(wp - wipePos) > 1e-14 { wipePos = wp; wipeMoveT = now } }
+            if now - wipeMoveT <= 0.5 { HyperLabState.sceneDrawT = now; wipeAutoK = HyperLabState.sceneK }
+        }
+        let wipeK = diveWipe ? max(0.5, (st.wipeLow ? 0.71 : 1) * wipeAutoK) : 1   // 左下のダイブ画面の低負荷：画素は半分（線の太さはそのまま）
         if diveWipe { renderKOverride = HyperLabState.renderK * wipeK }
         if !frozen { Self.fit(view, extra: wipeK) }
         if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()); fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps・GPU %.1f＋%.1f ms・画質 %.0f%%", f, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
@@ -1337,6 +1357,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             return
         }
         offShown = false
+        // 地図（自分地図・下の地図）：重い時、おだやかな間は 1 コマおきに描く（小さい窓なので気づきにくい。見せ場は毎コマ）
+        if overview && !mapOnly {
+            let sameSize = view.drawableSize == mapSize
+            if sameSize { mapOdd.toggle() } else { mapOdd = false }
+            if HyperLabState.mapSkipNow(on: st.mapHalf, heavy: now < HyperLabState.mapHalfUntil, calm: mapCalm, odd: mapOdd, since: now - mapDrawT) { return }
+            mapDrawT = now; mapSize = view.drawableSize
+        }
         if side == .left {
             guard let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
             renderLeft(cb, into: dr.texture); timeGPU(cb); cb.present(dr); cb.commit(); return
@@ -1507,6 +1534,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   届かない時は、まず画質を下げ、それでも届かなければ画面の半分（一定の間隔）にする
         if owner { HyperLabState.walkBigShown = s.diveFade > 0.99 }
         if s.quality != 0 { HyperLabState.renderK = [1.0, 1.0, 0.75, 0.6][s.quality] }
+        if owner && !s.wipeAuto && HyperLabState.sceneK != 1 { HyperLabState.sceneK = 1 }   // 景色の細かさの自動を切ったら、すぐ元の細かさへ
         // さんぽの静かモード（ファンを回さない）の時は、超球の窓も静かに：コマ数だけ、画面の速さを割り切れる 45 以上のいちばん遅い速さへ（144Hz → 48）。
         //   描く画素は減らさない（減らして引き伸ばすと、細い線と小さな星がにじんで、透けたように色が薄く見える）
         let quiet = s.hyperQ == 1 || (s.hyperQ == 0 && (HyperLabState.walkRendererGet?()?.set.quiet ?? false))
@@ -1528,21 +1556,34 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             // 0.5 秒ごとに数える（ダイブは 3 秒ほどなので、画質はすぐ下げる。上げるのはゆっくり＝ 2.5 秒続けて余裕がある時）
             if pT >= 0.5 {
                 let got = Double(pN) / pT; pN = 0; pT = 0
+                if owner && got < Double(moveFPS) * 0.9 { HyperLabState.mapHalfUntil = CACurrentMediaTime() + 30 }   // 届かない間は、地図を 1 コマおきに
                 if got < Double(moveFPS) * 0.82 { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
                 let lv = maxFPS / max(1, moveFPS), auto = s.quality == 0 && owner
                 let autoFill = owner && s.fillAuto && (s.fillOn || s.expandOn)   // 内側の球層の自動（VBR）
+                // さんぽの景色の画面（ワイプ・ダイブで重ねる景色）の細かさの自動：景色が動きながら描かれている間だけ
+                let nowS = CACurrentMediaTime()
+                let sceneOn = owner && s.wipeAuto && nowS - HyperLabState.sceneDrawT < 0.6
                 if slowS >= 2 {
                     slowS = 0
                     // 足りない時は、内側の球層の自動なら、まず内側の球層を 1 枚減らす（コマ数・画質は守る）。
                     //   次にコマ数を落として画質を守る（粗密・道を全部などで重い時も、絵はきれいなまま）。
                     //   コマ数がもう半分（60Hz なら 30）まで落ちていたら、自動の時だけ画質を 75% まで（それより下げると細い線がぼやけて混ざり、色がくすんで見える）
+                    //   景色の画面が出ている時は、コマ数・超球の画質より先に、景色の細かさを下げる（動いている景色は、少し粗くても気づきにくい）
                     if autoFill && s.fillLayers > 1 { s.fillLayers -= 1 }
+                    else if sceneOn && HyperLabState.sceneK > 0.501 {
+                        let ns = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: 1, slow: true)
+                        HyperLabState.sceneK = ns.k; HyperLabState.sceneCap = ns.cap; HyperLabState.sceneCapT = nowS
+                    }
                     else if moveFPS > maxFPS / 2 { moveFPS = maxFPS / (lv + 1); view.preferredFramesPerSecond = moveFPS }
                     else if auto && !s.heavy && HyperLabState.renderK > 0.76 { HyperLabState.renderK = max(0.75, HyperLabState.renderK - 0.125) }
                 } else if fastS >= 2 && (s.diveT == 0 || s.diveT == 1) {     // 余裕が 1 秒続いたら戻す（画質を先に、次にコマ数）
                     fastS = 0
                     if auto && HyperLabState.renderK < kMax - 0.001 { HyperLabState.renderK = min(kMax, HyperLabState.renderK + 0.125) }
                     else if lv > 1 && maxFPS / (lv - 1) <= top { moveFPS = maxFPS / (lv - 1); view.preferredFramesPerSecond = moveFPS }
+                    // 景色の細かさは、超球の画質とコマ数が戻ってから少しずつ（下げた時の値の少し下まで。30 秒たったら、また 1 まで試す）
+                    else if sceneOn && HyperLabState.sceneK < min(1, nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap) - 0.001 {
+                        HyperLabState.sceneK = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap, slow: false).k
+                    }
                     // コマ数・画質がいっぱいに戻ってから、GPU に 4 割の余裕があれば内側の球層を 1 枚増やす（上限は R ＝ 1 の層の数）
                     else if autoFill && s.fillLayers < max(2, s.layers) && s.gpuL + s.gpuR < 1000 / Double(top) * 0.6 { s.fillLayers += 1 }
                 }
@@ -1607,7 +1648,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             st.planeN = simd_normalize(Bv)                                // 平面のポリゴンカット：手前を向いた平面（そのあとは超球の座標に固定）
         }
         let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.p3 && st.extraR != matrix_identity_double4x4 ? String(format: "eR%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,", st.extraR[0][1], st.extraR[0][2], st.extraR[0][3], st.extraR[1][2], st.extraR[1][3], st.extraR[2][3]) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "")
-        let key = (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
+        let key = (st.gridPoleZ ? "pz," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
             if side == .left { buildLeft() } else { buildRight() }
@@ -1802,6 +1843,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     let rbz = Float(ballRadius3D()); ug.mcN.z = rbz; ul.mcN.z = rbz   // 反転の時の「玉の中」の半径（シェーダーの穴から殻の内側）   // えぐりまくる：残した穴
                 }   // 球でえぐる：えぐる球   // cut.z：1 3D の太陽（見える側は 3D のカメラの向き）
             }
+            if overview && st.naviCarve, let w = wsrc?(), let cc = Self.naviCarveBall(me: walkPlace(w.pos).0, eye: camBasis().0, r: min(1, st.naviCarveR) * ballRadius3D()) {
+                // 自分地図のえぐり：球のいちばん奥が 自分（地図の真ん中）にちょうど接するように、目の側へ置いた球で 手前をえぐる（球でえぐると同じシェーダー）
+                let rr: Double = min(1, st.naviCarveR) * ballRadius3D(), fl: Int = (st.naviCarveEdge == 1 ? 16 : 0) + (st.naviCarveBowl ? 32 : 0) + (st.naviCarveCyl ? 64 : 0)
+                let c = SIMD4<Float>(8, Float(fl), 2, 0); ug.cut = c; ul.cut = c
+                let n = SIMD4<Float>(Float(cc.x), Float(cc.y), Float(cc.z), Float(rr)); ug.cutN = n; ul.cutN = n
+                ug.ellX = .zero; ul.ellX = .zero; ug.mcN = .zero; ul.mcN = .zero
+            }
             let shift = pullShift()                                      // 分ける：くさびの 1 切れ・ばっさりの反対の半分をずらす量
             if mainPane && !(st.cutOn && st.cutKind == 2 && st.cut4Keep == 0) { HyperLabState.sliceAxisHit = [:]; HyperLabState.sliceCenterHit = nil }   // 切り口だけでない時は、切り口の軸の名前は押せない
             if st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 && dvT == 0 {   // 4D で切る：超平面 w′ ＝ 一定の切り口だけ（殻・軸・跡は出さない）
@@ -1988,9 +2036,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     return best
                 }
                 // W 消失地図で手前を切った時は、お椀の内側を見ることになるので、外の殻（いちばん奥）から順に重ねる
-                let bowl = (overview && st.ovView == 3 && max(ovCutK, ovWedgeK) > 0.3) || (!overview && cutFacesViewer())   // 大きな超球の断面カットで手前を切った時も同じ
+                let bowl = (overview && st.ovView == 3 && max(ovCutK, ovWedgeK) > 0.3) || (!overview && cutFacesViewer()) || (overview && st.naviCarve)   // 大きな超球の断面カットで手前を切った時も同じ。自分地図のえぐりも
                 let inner = shellRanges.map({ ($0, gap($0)) }).sorted(by: { $0.1 > $1.1 }).map({ $0.0 })   // 内から外へ（手前の半分の奥行きの順）
-                if bowl && !overview {
+                if bowl && !overview {                                   // 自分地図のえぐりは 半分ずつに分けない（2 回描くと自分地図が 2 倍重い）
                     // 切り口がこちらを向いている時、殻を丸ごと並べると、外の殻の切っていない手前の部分が内の殻の下に埋まる（切っていない所なのに中が透けて見える）。
                     //   殻を奥の半分と手前の半分に分けて、奥は外から内へ、手前は内から外へ重ねる（本当の奥行きの順）
                     func half(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>), _ mode: Float) {
@@ -2001,7 +2049,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     for r in inner { half(r, 2) }
                     ug.hb = .zero; ul.hb = .zero
                 } else {
-                    for r in bowl ? inner.reversed() : inner { drawFaces(r); drawWires(r) }
+                    // 自分地図のえぐりは、ふだんの地図と同じ 内から外への順（外から内へにすると、えぐっていない所まで色の重なりが変わって のっぺり見える）
+                    let outFirst = bowl && !(overview && st.naviCarve)
+                    for r in outFirst ? inner.reversed() : inner { drawFaces(r); drawWires(r) }
                 }
             }
             }
@@ -2178,6 +2228,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let hid = simd_dot(hh, SIMD3(c.x, c.y, c.z))
         let pl = toL3(v) * leftPerspS(hid * Self.R) + hint3Dir() * (hid * hintShift())
         return pl
+    }
+    /// 自分地図のえぐる球の中心：いちばん奥が自分（me）にちょうど接するように、目の側へ半径ぶん出した所
+    static func naviCarveBall(me: SIMD3<Double>, eye: SIMD3<Double>, r: Double) -> SIMD3<Double>? {
+        let d: SIMD3<Double> = eye - me
+        guard simd_length(d) > 1e-9, r > 0 else { return nil }
+        return me + simd_normalize(d) * r
     }
     func walkPlace(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) {
         let R = Self.R, camW = side == .right ? effCamW : st.camW

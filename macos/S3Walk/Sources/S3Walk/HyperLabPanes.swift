@@ -8,6 +8,7 @@ import CoreVideo
 ///   さんぽの窓が新しいコマを描いた時（frameCount が進んだ時）か、大きさが変わった時だけ描き直す（止まっている間は休む）
 final class WalkWipe: NSObject, MTKViewDelegate {
     private var lastFrame = -1, lastSize = CGSize.zero, sizeT = 0.0, offShown = false
+    private var seenFrame = -1, moveT = 0.0                           // 細かさの自動：さんぽのコマが最後に進んだ時刻（止まったら細かく戻す）
     let big: Bool                                                    // ダイブで右に重ねる大きな画面か（小さい方は、その間は休む）
     #if os(macOS)
     weak var overlay: PoleOverlay?                                    // 景色の上の極（色の点と名前。さんぽの窓と同じ）
@@ -30,7 +31,12 @@ final class WalkWipe: NSObject, MTKViewDelegate {
         }
         if offShown { offShown = false; lastFrame = -1 }                  // 戻った：すぐ描き直す
         let low = HyperLabState.wipeLow && !big                         // 低負荷：画素は半分・1 秒 60 コマ（右に重ねる大きな画面はそのまま）
-        HyperLabRenderer.fit(view, extra: low ? 0.5 : 1)
+        // 細かさの自動：動いている間だけ、持ち主が決めた細かさ（sceneK）で。0.5 秒止まったら元の細かさで描き直す
+        let nowK = CACurrentMediaTime()
+        if r.frameCount != seenFrame { seenFrame = r.frameCount; moveT = nowK }
+        let moving = nowK - moveT <= 0.5
+        let autoK: Double = moving ? HyperLabState.sceneK : 1
+        HyperLabRenderer.fit(view, extra: max(0.5, (low ? 0.5 : 1) * autoK))
         // 静かモードの時は 30 コマ（画面の速さを割り切れる 30 以上のいちばん遅い速さ）
         let hz = max(60, view.window.flatMap { w -> Int? in
             #if os(macOS)
@@ -48,6 +54,7 @@ final class WalkWipe: NSObject, MTKViewDelegate {
         if (r.frameCount == lastFrame && sz == lastSize && now - sizeT > 0.6) || VideoExport.shared.proxyNow || HyperLabState.paneFreezeNow { return }
         guard sz.width >= 8, sz.height >= 8, let rpd = view.currentRenderPassDescriptor, let d = view.currentDrawable, let cb = r.queue.makeCommandBuffer() else { return }
         lastFrame = r.frameCount; lastSize = sz
+        if moving { HyperLabState.sceneDrawT = nowK }
         r.encode(cb, rpd, view.colorPixelFormat, Int(sz.width), Int(sz.height))
         cb.present(d); cb.commit()
         var ls = r.poleLabels(aspect: Double(sz.width / max(1, sz.height)))   // 描いた時だけ（景色が変わった時）

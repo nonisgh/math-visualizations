@@ -863,6 +863,23 @@ extension HyperLabView {
             shot(HyperLabView(st: st).panelTab3.environment(\.hlVertical, false).controlSize(.small).font(.caption).padding(10)
                     .frame(width: 620, alignment: .leading).background(Color(red: 0.05, green: 0.08, blue: 0.14)), CGSize(width: 620, height: 130), "cut_" + c.replacingOccurrences(of: ",", with: "_"))
         }
+        // さんぽの「決まった道」パネルを開いた形で（ふつうの幅と、右に詰めた幅）
+        if ProcessInfo.processInfo.environment["S3_PATHPNG"] != nil {
+            let pm = AppModel(), bg = Color(red: 0.05, green: 0.08, blue: 0.14)
+            CustomRoutePanel.forceOpen = ProcessInfo.processInfo.environment["S3_PATHPNG"] == "open"
+            if ProcessInfo.processInfo.environment["S3_PATHPNG"] == "parts" {   // はみ出しを探す：まとまりごとに写す
+                let cp = CustomRoutePanel(model: pm)
+                let parts: [(String, AnyView)] = [("card", AnyView(cp.currentCard)), ("preset", AnyView(cp.presetSection)), ("saved", AnyView(cp.savedPicker)),
+                                                  ("group", AnyView(cp.hubGroup("道の設定（速さ・曲がり方・つなぎ方・飛び回る）", "gearshape", .constant(false)) { EmptyView() }))]
+                for (n, v) in parts {
+                    shot(v.spaceControls().padding(12).frame(width: 460, alignment: .topLeading).frame(maxHeight: .infinity, alignment: .top).background(bg), CGSize(width: 460, height: 400), "part_" + n)
+                }
+            }
+            shot(PanelContent(model: pm, id: .path).spaceControls().padding(12).frame(width: 460, alignment: .topLeading).frame(maxHeight: .infinity, alignment: .top).background(bg),
+                 CGSize(width: 460, height: H), "walk_path")
+            shot(PanelContent(model: pm, id: .path).spaceControls().environment(\.walkCompact, true).padding(10).frame(width: 340, alignment: .topLeading).frame(maxHeight: .infinity, alignment: .top).background(bg),
+                 CGSize(width: 340, height: H), "walk_path_compact")
+        }
         for i in sideTabs.indices {
             st.sideTab = i
             shot(HyperLabView(st: st).sidePanel, CGSize(width: HyperLabView.sideW, height: H), String(format: "side_%d_", i) + sideTabs[i].name)

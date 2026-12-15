@@ -20,6 +20,7 @@ struct Main {
         if args.contains("--verify") { exit(Verify.run() ? 0 : 1) }
         if args.contains("--bench4k") { Verify.bench(only4K: true); exit(0) }
         if args.contains("--bench") { Verify.bench(); exit(0) }
+        if args.contains("--hlbench") { HLBench.run(); exit(0) }
         if args.contains("--webprobe") { if let d = MTLCreateSystemDefaultDevice(), let r = Renderer(device: d) { Verify.webprobe(r) }; exit(0) }
         if args.contains("--webcmp") { if let d = MTLCreateSystemDefaultDevice(), let r = Renderer(device: d) { exit(Verify.webcmp(r) ? 0 : 1) }; exit(1) }
         if let i = args.firstIndex(of: "--png"), i + 1 < args.count { Verify.png(args[i + 1]); exit(0) }

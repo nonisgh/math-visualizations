@@ -589,9 +589,21 @@ final class AirSim {
     }
     /// 1/60 秒ぶん。速いほど同じ時間に多く流れて、渦の周期が短くなる（渦の周波数は風の速さに比例）
     func tick(speed: Float, cross: Float) { for _ in 0..<(1 + Int(min(1, speed) * 2.99)) { step(speed: speed, cross: cross) } }
+    /// 本当の時間で進める：1 秒に stepsPerSec × (1〜3) 回（速いほど多く）。画面のコマ数が変わっても、渦の速さ（＝音）は変わらない。
+    ///   30 は、超球の窓が 1 秒 30 コマで 1 コマ 1〜3 回進めていた時の速さ（この音の厚みを気に入っている）
+    static let stepsPerSec = 30.0
+    private var acc = 0.0
+    func tick(speed: Float, cross: Float, dt: Double) {
+        acc += max(0, min(0.1, dt)) * Self.stepsPerSec * Double(1 + Int(min(1, speed) * 2.99))
+        var n = 0
+        while acc >= 1 - 1e-9 && n < 8 { step(speed: speed, cross: cross); acc -= 1; n += 1 }
+        if n == 8 { acc = min(acc, 1) }                                  // 詰まった時に、あとでまとめて進めない
+    }
     /// 渦の歌の波形：彗星とカルマン渦の並ぶ所を囲む楕円を 1 周、渦の強さを読む（平均を引いて、ゆっくり大きさをそろえる）
     private var ringPeak: Float = 0.05
-    func ring() -> [Float] {
+    func ring() -> [Float] { ring(dt: 1.0 / 30) }
+    /// dt：前に読んでからの時間（大きさをそろえる山を、時間でゆっくり下げる。30 コマの時と同じ下がり方）
+    func ring(dt: Double) -> [Float] {
         let n = 64, nx = Self.nx
         var o = [Float](repeating: 0, count: n)
         for k in 0..<n {
@@ -602,7 +614,7 @@ final class AirSim {
         let m = o.reduce(0, +) / Float(n)
         var f = [Float](repeating: 0, count: n), top: Float = 0
         for k in 0..<n { let v: Float = (o[(k + n - 1) % n] + 2 * o[k] + o[(k + 1) % n]) * 0.25 - m; f[k] = v; top = max(top, abs(v)) }
-        ringPeak = max(ringPeak * 0.97, top, 0.05)
+        ringPeak = max(ringPeak * Float(pow(0.97, max(0, min(0.1, dt)) * 30)), top, 0.05)
         for k in 0..<n { f[k] /= ringPeak }
         return f
     }

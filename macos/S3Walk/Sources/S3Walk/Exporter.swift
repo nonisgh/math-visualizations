@@ -1112,7 +1112,7 @@ final class VideoExport: ObservableObject {
         snd.update(speed: feel, zoom: farOn ? 1 : zoom, turn: trn, swing: gsSwing / 1.2, near: st2?.cometNear ?? 0.5, volume: gsVol * Double(genBright(frames.count)), fade: farOn ? farK + (1 - farK) * zoom : 1)   // 音もフェードイン・アウト
         let aim = HyperSound.poleAim(w.pos, w.head ?? w.fwd)
         gsAim += (aim - gsAim) * (1 - exp(-dt * 3))
-        if st2?.airOn ?? false { gsAir.tick(speed: Float(min(1, genSpd + 0.5 * gsFlyA)), cross: Float(max(-1, min(1, trn + 0.8 * gsFlyA * gsFlySide)))); snd.setAir(gsAir.gust); snd.setScan(gsAir.ring()) } else { snd.setAir(1) }
+        if st2?.airOn ?? false { gsAir.tick(speed: Float(min(1, genSpd + 0.5 * gsFlyA)), cross: Float(max(-1, min(1, trn + 0.8 * gsFlyA * gsFlySide))), dt: dt); snd.setAir(gsAir.gust); snd.setScan(gsAir.ring(dt: dt)) } else { snd.setAir(1) }
         gsRush = HyperSound.rushStep(gsRush, swing: gsSwing / 1.2, speed: spd01, aim: gsAim, dt: dt)
         snd.tune(height: w.pos.w, place: gsPlace, bass: gsBass, rough: gsRough, phones: st2?.soundPhones ?? false, rush: gsRush * (0.75 + 0.5 * gsAim) * (st2?.soundRush ?? 1), song: gsSong, wind: gsWind, rail: gsRailK)
         let ly = HyperLabRenderer.layerIndex(w.pos.w, st2?.layers ?? 10)

@@ -61,6 +61,36 @@ extension HyperLabRenderer {
         out += [v(neck - sd * w * 4.5, on), v(b, on), v(neck + sd * w * 4.5, on)]
         return out
     }
+    /// 平たい矢印を、玉（中心は原点・半径 rIn）の中と外で濃さを変えて：中は kIn（めり込んだ所はうすく透けて、玉が中身のある立体に見える）・外は kOut
+    static func flatArrowBall(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ col: SIMD3<Float>, eye: SIMD3<Double>, w: Double, plus: Bool, rIn: Double, kIn: Float, kOut: Float) -> [HLVert] {
+        let d: SIMD3<Double> = b - a, L: Double = simd_length(d); guard L > 1e-6 else { return [] }
+        let f: SIMD3<Double> = d / L, head: Double = min(0.13, L * 0.18), tN: Double = (L - head) / L, mid: SIMD3<Double> = (a + b) / 2
+        var sd: SIMD3<Double> = simd_cross(f, eye - mid); let sl: Double = simd_length(sd)
+        sd = sl < 1e-9 ? SIMD3<Double>(0, 0, 0) : sd / sl * w
+        func v(_ p: SIMD3<Double>, _ c: SIMD4<Float>) -> HLVert { HLVert(p: SIMD4(SIMD3<Float>(p), 1), n: .zero, c: c) }
+        var cuts: [Double] = [0, tN]
+        if !plus { cuts.append(0.5) }
+        let qa: Double = simd_dot(d, d), qb: Double = 2 * simd_dot(a, d), qc: Double = simd_dot(a, a) - rIn * rIn
+        let disc: Double = qb * qb - 4 * qa * qc
+        if disc > 0 {                                                    // 玉のふちを横切る所（2 つまで）で切る
+            let sq: Double = disc.squareRoot()
+            for t in [(-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa)] where t > 0 && t < tN { cuts.append(t) }
+        }
+        cuts.sort()
+        var out: [HLVert] = []
+        for i in 0..<(cuts.count - 1) {
+            let t0: Double = cuts[i], t1: Double = cuts[i + 1]
+            guard t1 - t0 > 1e-9 else { continue }
+            let tm: Double = (t0 + t1) / 2, pm: SIMD3<Double> = a + d * tm
+            let k: Float = simd_length(pm) < rIn ? kIn : kOut, dimP: Bool = !plus && tm < 0.5
+            let c = SIMD4<Float>(dimP ? col * 0.75 : col, k)
+            let p: SIMD3<Double> = a + d * t0, q: SIMD3<Double> = a + d * t1
+            out += [v(p - sd, c), v(q - sd, c), v(q + sd, c), v(p - sd, c), v(q + sd, c), v(p + sd, c)]
+        }
+        let neck: SIMD3<Double> = a + d * tN, cH = SIMD4<Float>(col, simd_length(b) < rIn ? kIn : kOut)
+        out += [v(neck - sd * 4.5, cH), v(b, cH), v(neck + sd * 4.5, cH)]
+        return out
+    }
     /// 左：x・y・z の 3 本（球と一緒に傾く）。z は右の w に当たるので紫
     /// 投影（回転）の z を見る目で、z に置きかえている左の軸（0 x・1 y）。目が半分より元の時は −1
     /// 投影（回転）の左の矢印の向き（k：0 x・1 y・2 z(w)）。z の目で、z に化けた軸と z(w) を、輪の束と同じだけ傾ける
@@ -509,10 +539,11 @@ extension HyperLabRenderer {
         let (eye, Rv, Uv, _) = camBasis(), lr = leftRot()
         if side == .right && !overview && dvT <= 0 && !sinkRightView() {   // 殻のうしろにかくれた矢印も見えるように：殻を描いたあと（ここ）で、細い平たい矢印を上に重ねる（上を向いた y の矢じりなど。黒いふちはつけない）
             var ghost: [HLVert] = [], glow: [HLVert] = []
+            let rBall: Double = ballRadius3D()                           // 玉にめり込んだ所はうすく（玉が中身のある立体に見えるように）
             for k in 0..<4 {
                 let a: SIMD3<Double> = axis4(k, st.axPlus ? 0 : -1), b: SIMD3<Double> = axis4(k, axFitS(k, u0.mvp))
                 let hot: Bool = st.axGlow(k), col: SIMD3<Float> = hot ? Self.neon(Self.axisCol[k]) : Self.axisCol[k]
-                ghost += Self.flatArrow(a, b, col, eye: eye, w: hot ? 0.011 : 0.008, plus: st.axPlus).map { var v = $0; v.c.w = 0.85; return v }
+                ghost += Self.flatArrowBall(a, b, col, eye: eye, w: hot ? 0.011 : 0.008, plus: st.axPlus, rIn: rBall, kIn: 0.3, kOut: 0.85)
                 if hot {                                                 // 選んだ・回している矢印のまわりの光（次元おりがみと同じ 足し算の光。殻の上に重ねて、黒くにごらない）
                     glow += Self.neonRibbon(a, b, col, eye: eye, w: 0.05, k: 0.5)
                     let d: SIMD3<Double> = b - a, dl: Double = simd_length(d)
@@ -1257,7 +1288,20 @@ extension HyperLabRenderer {
     }
     /// 大円に見せる：アナから 方位・仰角 へ進む大円（アナ → その向き → カタ → 反対の向き）を、金色の光る線で
     func drawGreatCircle(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        let runNow: Bool = st.cometSpd > 0.08, runStart: Bool = runNow && !st.gcRunPrev
+        if mainPane && side == .right { st.gcRunPrev = runNow }
         guard st.gcShow, side == .right, !overview, dvT == 0 else { return }
+        if mainPane && runStart {                                        // 走り出したら：金の線は ふわっと消して、いつもの予定の道に
+            let t0: Double = CACurrentMediaTime() - 3
+            if st.gcShowT0 < 0 || st.gcShowT0 > t0 { st.gcShowT0 = t0 }
+        }
+        var fade: Float = 1                                              // 3 秒で消す：3 秒たったら 1.2 秒かけて消えて、いつもの予定の道と矢印だけに
+        if st.gcShowT0 >= 0 {
+            let age: Double = CACurrentMediaTime() - st.gcShowT0
+            if age >= 4.2 { let s = st; DispatchQueue.main.async { if s.gcShowT0 >= 0 { s.gcShow = false; s.gcShowT0 = -1; s.bump() } }; return }
+            let x: Double = max(0, min(1, (age - 3) / 1.2))
+            fade = Float(1 - x * x * (3 - 2 * x)); st.version &+= 1
+        }
         let ring = st.gcRingNow()
         var pts: [SIMD3<Double>] = []
         for i in 0...240 { let t: Double = Double(i) / 240 * 2 * .pi; pts.append(walkPlace(ring.point(t)).0) }
@@ -1300,7 +1344,8 @@ extension HyperLabRenderer {
         let ex: SIMD3<Double> = cb.1 * rr, ey: SIMD3<Double> = cb.2 * rr
         for k in 0...24 { let a: Double = Double(k) / 24 * 2 * .pi; let o: SIMD3<Double> = ex * cos(a) + ey * sin(a); mark.append(P + o) }
         rings.append((mark, SIMD3<Float>(1, 0.95, 0.7), true))
-        drawNeonRings(e, u0, effM, tube: 0, center: .zero, shade: 0, rings3: rings, place: { _ in .zero })
+        if fade < 1 { rings = rings.map { ($0.0, $0.1 * fade, $0.2) } }
+        drawNeonRings(e, u0, effM, tube: 0, center: .zero, shade: 0, rings3: rings, widthK: 0.5, place: { _ in .zero })   // 細い金の線
     }
     /// クレーターの切り口の線を、いつもの切り口の見た目で：光る線（ばっさりの切り口の輪と同じ）・ネオン（色ガラスの管）・ビーズ
     func drawCraterEdges(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
@@ -1689,7 +1734,7 @@ extension HyperLabRenderer {
             sliceModel(&sl, &cols, e)
             sl.m.y = Float(Self.neonHalfWidth(st.spaceNow))
             for pass in [0, 1] {
-                sl.k = SIMD4(5, Float(pass), Float(Self.meshM0(n)), 0)
+                sl.k = SIMD4(5, Float(pass), Float(Self.meshM0(n)) * (st.gridPoleZ ? -1 : 1), 0)
                 e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
             }
@@ -1807,7 +1852,7 @@ extension HyperLabRenderer {
         u.model = mdl(k); u.g.z = 1; u.g.w = 1; u.cut = .zero
         let neonRib = st.sliceGapNow == 6   // ネオン：輪は宙に浮く管（あとで）、球の面は膜と映り込みだけ
         let gap = neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 4 ? 4 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : max(0, min(2, st.sliceGapNow)), see = gap > 0   // すき間：黒（ふさがった球）・ガラス・なし（帯だけ）・ステンドグラス・宇宙のまま・宇宙ステンド・ネオン。すける時は奥の面のしまも見える
-        let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)
+        let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0) * (st.gridPoleZ ? -1 : 1), kw = Float(neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)
         if neonRib { sl.b.z = st.spaceNow ? Float(Self.neonFilmSpace) : 1 }   // ネオン：映り込み・シャボン玉のふちの光の強さ（リングはなし）。宇宙はうすく（管がくっきり）
         if neonRib {                                                     // ネオンの輪：ばっさりの時と同じけばけばしい光る輪が、切り口だけの球の中に浮かぶ（アナロジー球のように。粒より先に）
             let ax = max(0, min(3, st.cut4Axis)), fl = st.sliceFlip, sq = st.sliceQ, wq3 = st.sliceWarp
@@ -2134,7 +2179,7 @@ extension HyperLabRenderer {
         }
         let neonRib = st.sliceGapNow == 6 && inner == nil   // ネオン：輪は宙に浮く管（下で）。中の殻の切り口は 面の上の光る管
         let gap = beads || neonRib ? 5 : st.sliceGapNow == 6 ? 7 : st.sliceGapNow == 5 ? 6 : st.sliceGapNow == 3 || st.sliceGapNow == 7 ? 5 : st.sliceGapNow == 4 ? 4 : max(0, min(2, st.sliceGapNow)), see = gap > 0
-        let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0), kw = Float(beads || neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)   // 宇宙のまま：輪も粒も面の上に描く（引きはがしても輪がいっしょに動く）
+        let kz = Float(gap >= 5 ? Self.meshM0(n) : Self.stainedGrid.0) * (st.gridPoleZ ? -1 : 1), kw = Float(beads || neonRib ? 1 : gap >= 5 ? 0 : Self.stainedGrid.1)   // 宇宙のまま：輪も粒も面の上に描く（引きはがしても輪がいっしょに動く）
         if neonRib { sl.b.z = Float(nMorph?.sm ?? 0) * (st.spaceNow ? Float(Self.neonFilmSpace) : 1) }                    // ネオン：輪の光の映り込み（霞）は 引きはがして球になるほど（切り口のままは膜なし：殻は厚さのない膜なので面はできない）
         if st.sliceGapNow == 8 || st.sliceGapNow == 9 {                                            // ホップのビーズ：面は描かず、輪が刃を貫く所に光る点（引きはがす時も 面といっしょに）
             let mor: (sm: Double, tq: simd_quatd, ff: Double)? = inner == nil ? nMorph.map { ($0.sm, $0.tq, $0.ff) } : (shift == .zero ? faceMorphNow.map { ($0.sm, $0.tq, $0.ff) } : nil)
@@ -2327,8 +2372,8 @@ extension HyperLabRenderer {
         return out
     }
     /// ネオン：切り口の座標の面の線を、宙に浮く光る管（画面を向いたリボン）で。place：物体の 4D の点 → 画面の 3D（ばっさり・引きはがす途中・切り口だけの球）
-    func drawNeonRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, tube: Double, center: SIMD3<Double>, shade: Double, inset: Double = 0, rings3: [([SIMD3<Double>], SIMD3<Float>, Bool)]? = nil, place: (SIMD4<Double>) -> SIMD3<Double>) {
-        let (eye, cRv, cUv, _) = camBasis(), hw = Self.neonHalfWidth(st.spaceNow)
+    func drawNeonRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, tube: Double, center: SIMD3<Double>, shade: Double, inset: Double = 0, rings3: [([SIMD3<Double>], SIMD3<Float>, Bool)]? = nil, widthK: Double = 1, place: (SIMD4<Double>) -> SIMD3<Double>) {
+        let (eye, cRv, cUv, _) = camBasis(), hw = Self.neonHalfWidth(st.spaceNow) * widthK
         let glassT = !st.spaceNow                                       // 通常の姿（宇宙モードでない）：光らない色ガラスの管（外へのにじみなし。光の来る側のふちに白い照り返し）
         let Lsc: SIMD3<Double> = simd_normalize(cUv - cRv)              // 照り返しの光の向き（画面の左上から）
         var rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = rings3 ?? []

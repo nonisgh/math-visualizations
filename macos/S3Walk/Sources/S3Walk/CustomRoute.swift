@@ -395,7 +395,28 @@ extension Renderer {
         return RouteStore.shared.routes.first { $0.id == id && !$0.pts.isEmpty }
     }
     /// 道の設定の道（保存の元にする。素通りで歩いていた道は、素通りのまま覚える）
-    var savableRoute: CustomRoute? { guard var r = lastRoute ?? routeSetting(), !r.pts.isEmpty else { return nil }; if lastFlow { r.flow = true }; return r }
+    var savableRoute: CustomRoute? {
+        if pathMode == .none, let g = gcRide {                          // 大円・小円で走っている時：その円を道に（進んでいる向きの順に）
+            let p: V4 = cam.w.p, loc = g.locate(p)
+            if loc.off < 0.02 {
+                let dir: Double = dot4(g.tangent(loc.t), cam.lookFrame().L) >= 0 ? 1 : -1
+                let name: String = g.isGreat ? String(format: "大円（(%.2f, %.2f, %.2f, %.2f) から）", p.x, p.y, p.z, p.w)
+                                             : String(format: "小円 ×%.2f（(%.2f, %.2f, %.2f, %.2f) から）", g.rho, p.x, p.y, p.z, p.w)
+                return Renderer.ringRoute(g, from: loc.t, dir: dir, name: name)
+            }
+        }
+        guard var r = lastRoute ?? routeSetting(), !r.pts.isEmpty else { return nil }; if lastFlow { r.flow = true }; return r }
+    /// 円（大円・小円）を道にする：大円は 90° おきの 4 点、小円は 22.5° おきの 16 点。最後に ① へ戻る点を足して 1 周（素通りで歩く）
+    static func ringRoute(_ g: RingS3, from t0: Double, dir: Double, name: String) -> CustomRoute {
+        let n: Int = g.isGreat ? 4 : 16
+        var pts: [RoutePoint] = []
+        for i in 0...n {
+            let t: Double = t0 + dir * Double(i % n) / Double(n) * 2 * .pi
+            let p: V4 = nrm(g.point(t))
+            pts.append(RoutePoint(p: [p.x, p.y, p.z, p.w], name: RouteStore.nums[i % n]))
+        }
+        return CustomRoute(name: name, pts: pts, flow: true)
+    }
     /// 保存した道を道の設定に入れる（歩き出すのは「歩く」「最初から」で）
     func pickRoute(_ rt: CustomRoute) { lastMode = .custom; lastRoute = rt; lastFlow = false; lastChk = true }
     /// 歩く：道の設定に入っている道を、今いる所から作り直して歩く。3 点以上の道は、いちばん近い点（通り過ぎていたら次の点）を ① にして順番どおりに続ける。
@@ -841,54 +862,322 @@ struct CustomRoutePanel: View {
     /// 目印の名前（模型のモードなら模型の名前も）：「目印 3（たぬき）」
     static func markName(_ r: Renderer, _ k: Int) -> String { "目印 \(k + 1)" + (r.set.mk == 4 && r.set.modelMarks ? "（" + Renderer.modelNames[r.markKind(k)] + "）" : "") }
 
+    /// 確かめの絵：たたんだ所も全部ひらいて写す
+    static var forceOpen = false
+    @AppStorage("s3walk.hub.circle") private var openCircle = false     // 大円・小円を作る（ひらいているか）
+    @AppStorage("s3walk.hub.make") private var openMake = false         // 自分の道を作る・直す
+    @AppStorage("s3walk.hub.set") private var openSet = false           // 道の設定
+    @State private var saving = false
+    @State private var saveName = ""
+    @Environment(\.walkCompact) private var compact
+
+    /// 道のパネル：今の道（名前・歩く・保存・その道の数字や点） → 道をえらぶ（種類ごと） → 大円・小円を作る → 自分の道を作る・直す → 道の設定
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            currentCard
+            presetSection
+            hubGroup("大円・小円を作る（向き・座標から）", "circle.dashed", $openCircle) { circleMaker }
+            hubGroup("自分の道を作る・直す（点・セット・ランダム）", "pencil.and.outline", $openMake) { makeSection }
+            hubGroup("道の設定（速さ・曲がり方・つなぎ方・飛び回る）", "gearshape", $openSet) { settingsSection }
+        }
+        .onAppear { ci.fix(); syncTexts() }
+        // ほかの欄へ移った時も、それまで打っていた数を入れる（Return を押さなくても）
+        .onChange(of: focus) { old, _ in if let a = old { commit(a); syncTexts() } }
+    }
+
+    /// たためるまとまり（見出しを押すと ひらく・たたむ。ひらき具合は覚える）
+    func hubGroup<C: View>(_ title: String, _ icon: String, _ open: Binding<Bool>, @ViewBuilder _ content: () -> C) -> some View {
+        let on: Bool = open.wrappedValue || CustomRoutePanel.forceOpen
+        let c = content()
+        return VStack(alignment: .leading, spacing: 6) {
+            Button { open.wrappedValue.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: on ? "chevron.down" : "chevron.right").font(.caption2.bold()).frame(width: 10)
+                    Image(systemName: icon).font(.caption)
+                    Text(title).font(.caption.bold()).lineLimit(2)
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(Space.lilac)
+            if on { c }
+        }
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.045)))
+    }
+    func row(_ name: String, _ kp: WritableKeyPath<Settings, Double>, _ lo: Double, _ hi: Double, _ fmt: String = "%.2f") -> some View {
+        ScrubRow(name: name, value: model.b(kp), range: lo...hi, fmt: fmt, def: Settings()[keyPath: kp], step: nil)
+    }
+
+    // ---- 今の道 ----
+    /// 今の道の種類（「道をえらぶ」のボタンを光らせる・今の道の欄に出すものを決める）
+    enum Kind: Equatable { case none, roaming, spiral, ring, half, tour, cube, cell24, circle(Int), fullSet, random, roam, ride, saved }
+    func kind(_ r: Renderer) -> Kind {
+        if r.roaming { return .roaming }
+        if r.pathMode == .none, let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 { return .ride }
+        if r.tourActive { return .tour }
+        let m: PathMode = r.pathMode != .none ? r.pathMode : r.lastMode
+        switch m {
+        case .spiral: return .spiral
+        case .ring: return .ring
+        case .half: return .half
+        case .tour: return .tour
+        case .cube: return .cube
+        case .cell24: return .cell24
+        case .custom:
+            if r.roamPicked || (r.pathMode == .custom && r.cr.roam) { return .roam }
+            let name: String = r.lastRoute?.name ?? ""
+            if name == Renderer.tourFlowTitle { return .tour }
+            if let k = RouteStore.circles.firstIndex(where: { "大円 " + $0.0 == name }) { return .circle(k) }
+            if name == "大円フルセット" { return .fullSet }
+            if name.hasPrefix("ランダム ") { return .random }
+            return .saved
+        default:
+            return r.lastRoute != nil ? .saved : .none
+        }
+    }
+    /// 極めぐりの回り方：0 かすめる（直角の時は角で曲がる）・1 極を踏む・2 ショー
+    func tourStyle(_ r: Renderer) -> Int { r.set.tourShow ? 2 : r.set.tourFlow ? 1 : 0 }
+    func tourStyleName(_ r: Renderer) -> String { ["", "極を踏む", "ショー"][tourStyle(r)].isEmpty ? (r.set.turnSharp ? "角で曲がる" : "かすめる") : ["", "極を踏む", "ショー"][tourStyle(r)] }
+    func startTour(_ r: Renderer, _ s: Int) { r.set.tourFlow = s >= 1; r.set.tourShow = s == 2; r.startPath(.tour) }
+    func kindName(_ r: Renderer, _ k: Kind) -> String {
+        switch k {
+        case .none: return "なし（ふつうに歩く）"
+        case .roaming: return "縦横無尽"
+        case .spiral: return "螺旋"
+        case .ring: return "回る輪"
+        case .half: return "半周 180°（アナ ⇄ カタ）"
+        case .tour: return "極めぐり（" + tourStyleName(r) + "）"
+        case .cube: return "超立方体の辺めぐり"
+        case .cell24: return "二十四胞体の辺めぐり"
+        case .circle(let i): return "大円 " + RouteStore.circles[i].0
+        case .fullSet: return "大円フルセット"
+        case .roam: return "飛び回る"
+        case .ride: return (r.gcRide?.isGreat ?? true) ? "大円（まっすぐ走る）" : String(format: "小円 ×%.2f", r.gcRide?.rho ?? 1)
+        case .random, .saved: return r.lastRoute?.name ?? (r.pathMode == .custom ? r.cr.title : "自分の道")
+        }
+    }
+    var currentCard: some View {
+        let r = model.r, k = kind(r)
+        let moving: Bool = r.walking || r.pathMode != .none || r.roaming
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "location.north.circle.fill").foregroundStyle(CustomRoutePanel.marker)
+                Text("今の道").font(.caption.bold()).foregroundStyle(Space.slate)
+                Text(kindName(r, k)).font(.callout.bold()).foregroundStyle(CustomRoutePanel.marker).lineLimit(2)
+                Spacer(minLength: 4)
+                Text(moving ? "歩いている" : "止まっている").font(.caption2).foregroundStyle(.secondary).fixedSize()
+            }
+            HLFlow(spacing: 6, lineSpacing: 5) {
+                Button("▶︎ 歩く") { r.walkFromHere(); model.changed() }.help("今の道を、今いる所から歩く（螺旋・回る輪などはアナ極から）。道がなければ、ただ歩く")
+                Button("■ 止める") { r.stopWalking(); model.changed() }.help("止まる。今の道は残るので「歩く」でその場から続けられる")
+                Button("⏮ 最初から") { r.restartRoute(); model.changed() }.help("今の道を最初の点から走り直す（跡と周回も初めから）")
+                saveButton
+            }.controlSize(.small).buttonStyle(.bordered)
+            currentDetail(r, k)
+        }
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(CustomRoutePanel.marker.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(CustomRoutePanel.marker.opacity(0.3), lineWidth: 1))
+    }
+    var saveButton: some View {
+        let r = model.r, can: Bool = r.savableRoute != nil
+        return Button("💾 この道を保存") { saveName = r.savableRoute?.name ?? ""; saving = true }
+            .disabled(!can)
+            .help(can ? "今の道に名前をつけて、自分の道として保存する（同じ名前があれば入れかえる）。大円・小円で走っている時は、その円を道にする"
+                      : "螺旋・回る輪・極めぐり（かすめる）などは「道をえらぶ」からいつでも選べるので、保存はいらない")
+            .popover(isPresented: $saving) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("道の名前").font(.caption)
+                    TextField("道の名前", text: $saveName).textFieldStyle(.roundedBorder).frame(width: 240)
+                    Button("保存") {
+                        let n = saveName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !n.isEmpty, let rt = r.savableRoute { r.pickRoute(store.saveAs(n, rt)) }
+                        saving = false; model.changed()
+                    }.disabled(saveName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(12)
+            }
+    }
+    /// 今の道の中身：形の道はその数字、極めぐりは回り方、円で走っている時は場所と向き、点の道は点の一覧
+    @ViewBuilder func currentDetail(_ r: Renderer, _ k: Kind) -> some View {
+        switch k {
+        case .spiral:
+            row("巻き数", \.turns, 1, 12, "%.1f")
+            row("傾き", \.tilt, 0, 1)
+            row("歳差（度／周）", \.prec, 0, 45, "%.0f")
+        case .ring:
+            optChips("輪の軸", ["x", "y", "z", "w", "全部"], model.b(\.ringAxis))
+            row("1 周で回す角", \.ringStep, 2, 45, "%.0f°")
+        case .tour:
+            optChips("回り方", [r.set.turnSharp ? "角で曲がる ◎" : "かすめる ◌", "踏む ◎", "ショー"],
+                     Binding(get: { tourStyle(r) }, set: { v in startTour(r, v) }))
+        case .half, .cube, .cell24:
+            Text(k == .half ? "アナ極 → カタ極 → アナ極と経線を進み、両方の極でターン（地図の軌跡がだんだん球を埋める）"
+                 : "4 次元の正多胞体の頂点（S³ の上の点）を、辺（60° の大円の弧）に沿って一筆書きで、全部の辺を 1 回ずつ")
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+        case .ride:
+            rideInfo(r)
+        case .none, .roaming, .roam:
+            Text(k == .roam ? "歩きながら少し先の点をその場で選んで、なめらかに飛び回る（曲がりの大きさは 道の設定 で）"
+                 : "下の「道をえらぶ」から選ぶか、「大円・小円を作る」で作る")
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+        default:
+            pointList(r)
+        }
+    }
+    /// 1 つを選ぶ小さなボタンの並び（横いっぱいの選び（セグメント）より軽く）
+    func optChips(_ name: String, _ items: [String], _ sel: Binding<Int>) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(name).font(.caption2).foregroundStyle(Space.slate).frame(width: 52, alignment: .leading).padding(.top, 3)
+            HLFlow(spacing: 4, lineSpacing: 4) {
+                ForEach(items.indices, id: \.self) { i in
+                    Button { sel.wrappedValue = i; model.changed() } label: { Text(items[i]).font(.caption) }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .tint(sel.wrappedValue == i ? CustomRoutePanel.marker : nil)
+                }
+            }
+        }
+    }
+    /// 大円・小円で走っている時：今いる所・進む向き・円の大きさ
+    @ViewBuilder func rideInfo(_ r: Renderer) -> some View {
+        if let g = r.gcRide {
+            let p: V4 = r.cam.w.p, t: V4 = g.tangent(g.locate(p).t)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(format: "今いる所　(%.2f, %.2f, %.2f, %.2f)", p.x, p.y, p.z, p.w))
+                Text(String(format: "円の向き　(%.2f, %.2f, %.2f, %.2f)", t.x, t.y, t.z, t.w))
+                if !g.isGreat { Text(String(format: "小円の大きさ ×%.2f　中心 (%.2f, %.2f, %.2f, %.2f)", g.rho, g.c.x, g.c.y, g.c.z, g.c.w)) }
+            }.font(.system(size: 10, design: .monospaced)).foregroundStyle(Space.sky)
+            Text("「この道を保存」で、この円を道（大円は 4 点・小円は 16 点で 1 周）にして残せる。保存した道はセットでつなげる")
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    /// 点の道：点の一覧（今向かっている点は蛍光ペンの黄緑）。長い道は 8 点まで
+    @ViewBuilder func pointList(_ r: Renderer) -> some View {
+        if let rt = r.savableRoute {
+            TimelineView(.periodic(from: .now, by: r.set.quiet ? 0.5 : 0.2)) { _ in
+                let walking: Bool = r.pathMode == .custom && r.cr.routeID == rt.id
+                let target: Int = walking && r.cr.heading < r.cr.src.count ? r.cr.src[r.cr.heading] : -1
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(rt.pts.prefix(8).enumerated()), id: \.element.id) { k, q in
+                        let on: Bool = k == target
+                        HStack(spacing: 6) {
+                            Text(k < 16 ? RouteStore.nums[k] : "\(k + 1)").foregroundStyle(on ? CustomRoutePanel.marker : Space.sky)
+                            Text(q.name).lineLimit(1).foregroundStyle(on ? CustomRoutePanel.marker : Color.primary)
+                            Text(String(format: "(%.2f, %.2f, %.2f, %.2f)", q.p[0], q.p[1], q.p[2], q.p[3])).font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(on ? CustomRoutePanel.marker.opacity(0.85) : Space.slate).lineLimit(1)
+                            if on { Text("← 今ここへ").font(.caption2.bold()).foregroundStyle(CustomRoutePanel.marker).fixedSize() }
+                        }.font(.caption)
+                    }
+                    if rt.pts.count > 8 { Text("…ほか \(rt.pts.count - 8) 点（全部は「自分の道を作る・直す」で）").font(.caption2).foregroundStyle(Space.slate) }
+                }
+            }
+        }
+    }
+
+    // ---- 道をえらぶ ----
+    func chip(_ t: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
+        Button { act(); model.changed() } label: { Text(t).font(.caption) }
+            .buttonStyle(.bordered).controlSize(.small)
+            .tint(on ? CustomRoutePanel.marker : nil)
+    }
+    func presetRow<C: View>(_ name: String, _ help: String, @ViewBuilder _ content: () -> C) -> some View {
+        let c = content()
+        return HStack(alignment: .top, spacing: 6) {
+            Text(name).font(.caption2.bold()).foregroundStyle(Space.sky).frame(width: compact ? 50 : 62, alignment: .leading).padding(.top, 4)
+            HLFlow(spacing: 4, lineSpacing: 4) { c }
+        }.help(help)
+    }
+    var presetSection: some View {
+        let r = model.r, k = kind(r), ts = tourStyle(r)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.grid.2x2").font(.caption)
+                Text("道をえらぶ（押すと歩き出す）").font(.caption.bold())
+                Spacer(minLength: 0)
+            }.foregroundStyle(Space.lilac)
+            Text("◎ 極（点）をちょうど踏む　◌ 極をかすめて曲がる").font(.caption2).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+            presetRow("形", "螺旋や輪の形をえがく（極とは関係なし）。数字は「今の道」の欄で") {
+                chip("螺旋", k == .spiral) { r.startPath(.spiral) }
+                chip("回る輪", k == .ring) { r.startPath(.ring) }
+            }
+            presetRow("極めぐり", "8 つの極（アナ・カタ・東・西・北・南・天・地）を順にめぐる") {
+                chip(r.set.turnSharp ? "角で曲がる ◎" : "かすめる ◌", k == .tour && ts == 0) { startTour(r, 0) }
+                chip("踏む ◎", k == .tour && ts == 1) { startTour(r, 1) }
+                chip("ショー", k == .tour && ts == 2) { startTour(r, 2) }
+                chip("半周 180° ◎", k == .half) { r.startPath(.half) }
+            }
+            presetRow("大円", "座標軸 2 本の面の大円（4 つの極を踏む ◎）。押すと輪の上の ① から歩く。同じ名前の地図でまん丸") {
+                ForEach(RouteStore.circles.indices, id: \.self) { i in
+                    chip(RouteStore.circles[i].0, k == .circle(i)) { let rt = store.addCircle(i); r.resetOnRoute(rt); r.startCustom(rt) }
+                }
+                chip("フルセット", k == .fullSet) { let rt = store.addFullSet(); r.resetNorth(); r.startCustom(rt) }
+            }
+            presetRow("辺めぐり", "4 次元の正多胞体の頂点を、辺に沿って全部の辺を 1 回ずつ") {
+                chip("超立方体", k == .cube) { r.startPath(.cube) }
+                chip("二十四胞体", k == .cell24) { r.startPath(.cell24) }
+            }
+            presetRow("でたらめ", "ランダムな点の道（数は「自分の道を作る・直す」で）・その場で行き先を選んで飛び回る") {
+                chip("ランダムな点 \(randN)", k == .random) { makeRandom(walk: true) }
+                chip("飛び回る", k == .roam) { r.startRoam() }
+            }
+            presetRow("保存した道", "自分で作った道・保存した道（選ぶと今いる所から歩き出す）") { savedPicker }
+        }
+    }
+    var savedPicker: some View {
+        let r = model.r
+        return Picker("保存した道", selection: Binding<UUID?>(get: { let id = r.lastRoute?.id; return store.routes.contains { $0.id == id } ? id : nil },
+                                                    set: { id in if let id = id { r.routePick(id, store); r.walkFromHere(); model.changed() } })) {
+            Text("えらぶ…").tag(UUID?.none)
+            ForEach(store.routes.filter { !$0.pts.isEmpty }) { Text($0.name + "（\($0.pts.count) 点）").tag(UUID?.some($0.id)) }
+        }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 230, alignment: .leading)   // 長い名前の道があっても はみ出さないように（幅は名前でなく ここで決める）
+    }
+
+    // ---- 大円・小円を作る（見るの大円と同じ並び：向き → 小円 → 出発する所） ----
+    @ViewBuilder var circleMaker: some View {
+        let store = self.store
+        VStack(alignment: .leading, spacing: 4) {
+            Text("向きから道を作る（アナから出る向き）").font(.caption)
+            HStack(spacing: 6) { Text(String(format: "方位 %.0f°", dirAz)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $dirAz, in: -180...180, step: 15) }
+                .help("0 が東（+x）、90 が北（+y）、−90 が南（−y）、180 が西（−x）")
+            HStack(spacing: 6) { Text(String(format: "仰角 %.0f°", dirEl)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $dirEl, in: -90...90, step: 15) }
+                .help("90 が天（+z）、−90 が地（−z）。±90 の時は方位は関係なくなる")
+            let d = RouteStore.dirPoint(az: dirAz, el: dirEl)
+            Text(String(format: "赤道で通る点 (%.2f, %.2f, %.2f, 0)", d[0], d[1], d[2])).font(.caption).foregroundStyle(Space.slate)
+            WalkLine(spacing: 6) {
+                Button("作る") { store.addDirection(az: dirAz, el: dirEl); model.changed() }.help("この向きの新しい道を作る（まだ歩かない）。今の道は変えない")
+                Button("作って歩く") {
+                    let r = model.r, rt = store.addDirection(az: dirAz, el: dirEl)
+                    r.resetNorth(); r.startCustom(rt); model.changed()
+                }.help("アナ極へ戻って、この向きの道を歩き出す")
+            }.controlSize(.small).buttonStyle(.bordered)
+            Text(String(format: "座標から出発（x² ＋ y² ＋ z² ＋ w² ＝ R²、今の R ＝ %g）：この点から、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る", model.r.set.stageR)).font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            CoordEntry(ci: $startCI)
+            HStack(spacing: 6) { Text(circSize > 0.999 ? "小円 大円" : String(format: "小円 ×%.2f", circSize)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circSize, in: 0.1...1, step: 0.05) }
+                .help("走る円の大きさ（4D の中のまっすぐな半径）。1 ＝ 大円（まっすぐ）。小さいほど急に曲がる")
+            HStack(spacing: 6) { Text(String(format: "曲がる %.0f°", circTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circTurn, in: 0...360, step: 15) }
+                .disabled(circSize > 0.999).help("小円で曲がっていく向き（出発の時の体から見て）：0° 左・90° 上・180° 右・270° 下")
+            WalkLine(spacing: 6) {
+                Button("🎲 ランダム") { startCI.setR(model.r.set.stageR); startCI.setRandom() }.help("超球面の上の ランダムな点（どこも同じくらいの確からしさで）")
+                Button("今いる所") { let p = model.r.cam.w.p; startCI.setR(model.r.set.stageR); startCI.setUnit([p.x, p.y, p.z, p.w]) }
+                Button("ここから出発") {
+                    startCI.setR(model.r.set.stageR)
+                    let p = startCI.point, f = CoordInput.headTo(p, az: dirAz, el: dirEl)
+                    model.r.takeOff(p: V4(p[0], p[1], p[2], p[3]), f: V4(f[0], f[1], f[2], f[3]), size: circSize, turn: circTurn); model.changed()
+                }.help("この座標へ飛んで、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る（跡は消す。光の矢印と赤い線も。Y でやめる）")
+            }.controlSize(.small).buttonStyle(.bordered)
+        }
+    }
+
+    // ---- 自分の道を作る・直す ----
+    @ViewBuilder var makeSection: some View {
         let r = model.r
         VStack(alignment: .leading, spacing: 6) {
-            Text("自分の道").font(.caption.bold()).foregroundStyle(Space.lilac).padding(.top, 4)
-            Picker("つなぎ方", selection: Binding(get: { r.set.routeFlow ? 2 : r.set.routeSmart ? 0 : 1 }, set: { v in
-                r.set.routeFlow = v == 2; if v != 2 { r.set.routeSmart = v == 0 }; model.changed() })) {
-                Text("おまかせ").tag(0); Text("最短").tag(1); Text("素通り").tag(2)
-            }.walkSeg()
-            Text(r.set.routeFlow ? "素通り：全部の点をちょうど通る滑らかな曲線で、止まらずに巡回（きつい角も手前から少しずつ曲がる。曲がり方の設定は使わない）"
-                 : r.set.routeSmart ? "おまかせ：なるべくまっすぐ（引き返すくらいなら、まっすぐ回る長い方）・2 点はループ・天 → 地のような反対側はまっすぐ"
-                 : "最短：いつも短い弧（2 点は往復で引き返す）")
-                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
             WalkLine(spacing: 6) {
                 Picker("道", selection: Binding(get: { store.sel ?? UUID() }, set: { store.sel = $0 })) {
                     ForEach(store.routes) { Text($0.name + "（\($0.pts.count) 点）").tag($0.id) }
-                }.pickerStyle(.menu).labelsHidden().fixedSize()
+                }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 230, alignment: .leading)
                 Button("新しい道") { store.add() }
                 Button("この道を消す") { store.remove() }.disabled(store.routes.count <= 1 && (store.routes.first?.pts.isEmpty ?? true))
             }
-            // セット：いくつかの道を順に連続で歩く（1 本の道につないで保存する。書き出しの「決まった道から作る」にも出る）
-            VStack(alignment: .leading, spacing: 4) {
-                WalkLine(spacing: 6) {
-                    Text("セット").font(.caption)
-                    Picker("足す道", selection: $setPick) {
-                        Text("極めぐり（ショー）").tag("show"); Text("極めぐり（極を踏む）").tag("flow")
-                        ForEach(store.routes.filter { !$0.pts.isEmpty && $0.flow != true }) { Text($0.name).tag("r:" + $0.id.uuidString) }
-                    }.pickerStyle(.menu).labelsHidden().fixedSize()
-                    Button("足す") { setList.append(setPick) }
-                    Button("空にする") { setList = [] }.disabled(setList.isEmpty)
-                }
-                Text(setList.isEmpty ? "道を足してください" : setList.map(setName).joined(separator: " → ")).font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
-                WalkLine(spacing: 6) {
-                    Button("作る") { makeSet(walk: false) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って保存する（まだ歩かない）")
-                    Button("作って歩く") { makeSet(walk: true) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って、すぐ歩き出す。つなぎ目で止まらないよう、いつも素通りで歩く")
-                }
-            }
-            .controlSize(.small).buttonStyle(.bordered)
-            // ランダムな点の道：S³ の上に一様にばらまいた点を n 個。目印にも置くと、光って・通るとチェックが付く
-            WalkLine(spacing: 6) {
-                Text("ランダムな点").font(.caption)
-                Stepper(value: $randN, in: 1...RouteStore.maxPts) { Text("\(randN) 個").font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing) }.fixedSize()
-                Toggle("目印にも置く", isOn: $randMarks).font(.caption).fixedSize()
-                    .help("ランダムな点を目印にも置く（光る星になり、通るとチェックが付く。周回も数える）")
-                Button("作る") { makeRandom(walk: false) }.help("ランダムな点の新しい道を作る（まだ歩かない）")
-                Button("作って歩く") { makeRandom(walk: true) }.help("ランダムな点の新しい道を作って、すぐ歩き出す（1 点は行って止まる、2 点は往復、3 点以上は巡回）")
-            }
-            .controlSize(.small).buttonStyle(.bordered)
-            directionRow
             if let i = store.index {
                 TextField("道の名前", text: Binding(get: { store.routes[i].name }, set: { store.routes[i].name = $0 })).textFieldStyle(.roundedBorder)
                 let pts = store.routes[i].pts
@@ -974,10 +1263,70 @@ struct CustomRoutePanel: View {
             }
             Text("1 点：今いる所からそこへ行って止まる。2 点：おまかせは ①・② を通る大円をぐるっと回る（ループ）、最短は ①⇄② を往復。3 点以上：① へ行ってから ①→②→…→① と巡回（おまかせは、引き返すくらいなら、まっすぐ回る長い方を選ぶことも。天 → 地のような反対側へはまっすぐ）。スムーズでは、引き返す所もぐるっと電球の形に回る。点と点の間は大円（S³ のまっすぐ）、曲がり方は上の「スムーズ・直角」。上限 16 点（超立方体の 16 頂点も入る）。S² の仲間は、この道では動かない")
                 .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
+            Text("セット：いくつかの道を順につないで 1 本に").font(.caption.bold()).foregroundStyle(Space.sky).padding(.top, 4)
+            // セット：いくつかの道を順に連続で歩く（1 本の道につないで保存する。書き出しの「決まった道から作る」にも出る）
+            VStack(alignment: .leading, spacing: 4) {
+                WalkLine(spacing: 6) {
+                    Text("セット").font(.caption)
+                    Picker("足す道", selection: $setPick) {
+                        Text("極めぐり（ショー）").tag("show"); Text("極めぐり（極を踏む）").tag("flow")
+                        ForEach(store.routes.filter { !$0.pts.isEmpty && $0.flow != true }) { Text($0.name).tag("r:" + $0.id.uuidString) }
+                    }.pickerStyle(.menu).labelsHidden().fixedSize()
+                    Button("足す") { setList.append(setPick) }
+                    Button("空にする") { setList = [] }.disabled(setList.isEmpty)
+                }
+                Text(setList.isEmpty ? "道を足してください" : setList.map(setName).joined(separator: " → ")).font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+                WalkLine(spacing: 6) {
+                    Button("作る") { makeSet(walk: false) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って保存する（まだ歩かない）")
+                    Button("作って歩く") { makeSet(walk: true) }.disabled(setList.isEmpty).help("順につないだ 1 本の道を作って、すぐ歩き出す。つなぎ目で止まらないよう、いつも素通りで歩く")
+                }
+            }
+            .controlSize(.small).buttonStyle(.bordered)
+            // ランダムな点の道：S³ の上に一様にばらまいた点を n 個。目印にも置くと、光って・通るとチェックが付く
+            WalkLine(spacing: 6) {
+                Text("ランダムな点").font(.caption)
+                Stepper(value: $randN, in: 1...RouteStore.maxPts) { Text("\(randN) 個").font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing) }.fixedSize()
+                Toggle("目印にも置く", isOn: $randMarks).font(.caption).fixedSize()
+                    .help("ランダムな点を目印にも置く（光る星になり、通るとチェックが付く。周回も数える）")
+                Button("作る") { makeRandom(walk: false) }.help("ランダムな点の新しい道を作る（まだ歩かない）")
+                Button("作って歩く") { makeRandom(walk: true) }.help("ランダムな点の新しい道を作って、すぐ歩き出す（1 点は行って止まる、2 点は往復、3 点以上は巡回）")
+            }
+            .controlSize(.small).buttonStyle(.bordered)
         }
-        .onAppear { ci.fix(); syncTexts() }
-        // ほかの欄へ移った時も、それまで打っていた数を入れる（Return を押さなくても）
-        .onChange(of: focus) { old, _ in if let a = old { commit(a); syncTexts() } }
+    }
+
+    // ---- 道の設定 ----
+    @ViewBuilder var settingsSection: some View {
+        let r = model.r
+        VStack(alignment: .leading, spacing: 6) {
+            row("出発の速さ（×）", \.routeStart, 0.2, 16, "%.1f")
+            if r.pathMode != .none {
+                Button(String(format: "今の道の速さ ×%.1f を出発の速さに", r.pathSpeed)) { r.set.routeStart = r.pathSpeed; model.changed() }
+                    .controlSize(.small).help("歩いている道の今の速さを、次に道を歩き始める時の速さにする")
+            }
+            optChips("曲がり方", ["スムーズ（かすめる ◌）", "直角（角で曲がる ◎）"], Binding(get: { r.set.turnSharp ? 1 : 0 }, set: { r.set.turnSharp = $0 == 1 }))
+                .help("極めぐり・半周・辺めぐり・自分の道（おまかせ・最短）の、点での曲がり方")
+            Picker("つなぎ方", selection: Binding(get: { r.set.routeFlow ? 2 : r.set.routeSmart ? 0 : 1 }, set: { v in
+                r.set.routeFlow = v == 2; if v != 2 { r.set.routeSmart = v == 0 }; model.changed() })) {
+                Text("おまかせ").tag(0); Text("最短").tag(1); Text("素通り").tag(2)
+            }.walkSeg()
+            Text(r.set.routeFlow ? "素通り：全部の点をちょうど通る滑らかな曲線で、止まらずに巡回（きつい角も手前から少しずつ曲がる。曲がり方の設定は使わない）"
+                 : r.set.routeSmart ? "おまかせ：なるべくまっすぐ（引き返すくらいなら、まっすぐ回る長い方）・2 点はループ・天 → 地のような反対側はまっすぐ"
+                 : "最短：いつも短い弧（2 点は往復で引き返す）")
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
+            Text("飛び回る").font(.caption2).foregroundStyle(Space.slate).padding(.top, 2)
+            WalkLine(spacing: 6) {
+                Button(model.r.pathMode == .custom && model.r.cr.roam ? "飛び回り直す" : "飛び回る") { model.r.startRoam(); model.changed() }
+                    .help("今いる所から、今の向きで飛び回り始める（道の設定も「飛び回る」に。▶ と ⏮ でも）")
+                Toggle("点に目印", isOn: $roamMarks).font(.caption).fixedSize()
+                    .help("選んだ点を光る目印に（通るとチェック。いつも 6 つまで）。次の点を選ぶ時から効く")
+            }.controlSize(.small).buttonStyle(.bordered)
+            HStack(spacing: 6) { Text(String(format: "曲がり %.0f°", roamTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $roamTurn, in: 15...150, step: 5) }
+                .help("1 つの点で向きを変える角度の大きさ（その 3〜10 割で、でたらめに）。小さいとゆったり、大きいとくねくね")
+            Text("飛び回る：歩きながら、少し先（30〜65°）の点をその場で選び、なめらかな曲線でつないで、終わりなく飛び回る。曲げる向きは上下左右どこへでも（S³ の中を 3 次元に）。予定の道で、行く先が見える").font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
+            Text("キーかスティックで歩くと、決まった道はやめる。コントローラーの十字の上・下を押し続けると、道の速さがだんだん速く・遅く")
+                .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
+        }
     }
 
     /// セットの 1 つの名前と点
@@ -1000,57 +1349,6 @@ struct CustomRoutePanel: View {
     }
     /// ランダムな点の道を作る（目印にも置く時は、その点に目印を置く）。walk なら、すぐ歩き出す
     /// 向きから道を作る：アナから出る向きを決めると、アナ → その点 → カタ → 反対の点 の大円になる
-    var directionRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("飛び回る道").font(.caption.bold()).foregroundStyle(Space.lilac).padding(.top, 4)
-            WalkLine(spacing: 6) {
-                Button(model.r.pathMode == .custom && model.r.cr.roam ? "飛び回り直す" : "飛び回る") { model.r.startRoam(); model.changed() }
-                    .help("今いる所から、今の向きで飛び回り始める（道の設定も「飛び回る」に。▶ と ⏮ でも）")
-                Toggle("点に目印", isOn: $roamMarks).font(.caption).fixedSize()
-                    .help("選んだ点を光る目印に（通るとチェック。いつも 6 つまで）。次の点を選ぶ時から効く")
-            }.controlSize(.small).buttonStyle(.bordered)
-            HStack(spacing: 6) { Text(String(format: "曲がり %.0f°", roamTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $roamTurn, in: 15...150, step: 5) }
-                .help("1 つの点で向きを変える角度の大きさ（その 3〜10 割で、でたらめに）。小さいとゆったり、大きいとくねくね")
-            Text("飛び回る：歩きながら、少し先（30〜65°）の点をその場で選び、なめらかな曲線でつないで、終わりなく飛び回る。曲げる向きは上下左右どこへでも（S³ の中を 3 次元に）。予定の道で、行く先が見える").font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true).walkNote()
-            Text("丸い大円（押すと作って、輪の上の ① から歩く。同じ名前の地図でまん丸）").font(.caption)
-            WalkLine(spacing: 6) {
-                ForEach(RouteStore.circles.indices, id: \.self) { k in
-                    Button(RouteStore.circles[k].0) { let r = model.r, rt = store.addCircle(k); r.resetOnRoute(rt); r.startCustom(rt); model.changed() }
-                }
-                Button("フルセット") { let r = model.r, rt = store.addFullSet(); r.resetNorth(); r.startCustom(rt); model.changed() }.help("6 本の大円を順に 1 周ずつ（27 点）")
-            }.controlSize(.small).buttonStyle(.bordered)
-            Text("向きから道を作る（アナから出る向き）").font(.caption)
-            HStack(spacing: 6) { Text(String(format: "方位 %.0f°", dirAz)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $dirAz, in: -180...180, step: 15) }
-                .help("0 が東（+x）、90 が北（+y）、−90 が南（−y）、180 が西（−x）")
-            HStack(spacing: 6) { Text(String(format: "仰角 %.0f°", dirEl)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $dirEl, in: -90...90, step: 15) }
-                .help("90 が天（+z）、−90 が地（−z）。±90 の時は方位は関係なくなる")
-            let d = RouteStore.dirPoint(az: dirAz, el: dirEl)
-            Text(String(format: "赤道で通る点 (%.2f, %.2f, %.2f, 0)", d[0], d[1], d[2])).font(.caption).foregroundStyle(Space.slate)
-            WalkLine(spacing: 6) {
-                Button("作る") { store.addDirection(az: dirAz, el: dirEl); model.changed() }.help("この向きの新しい道を作る（まだ歩かない）。今の道は変えない")
-                Button("作って歩く") {
-                    let r = model.r, rt = store.addDirection(az: dirAz, el: dirEl)
-                    r.resetNorth(); r.startCustom(rt); model.changed()
-                }.help("アナ極へ戻って、この向きの道を歩き出す")
-            }.controlSize(.small).buttonStyle(.bordered)
-            Text(String(format: "座標から出発（x² ＋ y² ＋ z² ＋ w² ＝ R²、今の R ＝ %g）：この点から、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る", model.r.set.stageR)).font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-            CoordEntry(ci: $startCI)
-            HStack(spacing: 6) { Text(circSize > 0.999 ? "小円 大円" : String(format: "小円 ×%.2f", circSize)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circSize, in: 0.1...1, step: 0.05) }
-                .help("走る円の大きさ（4D の中のまっすぐな半径）。1 ＝ 大円（まっすぐ）。小さいほど急に曲がる")
-            HStack(spacing: 6) { Text(String(format: "曲がる %.0f°", circTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circTurn, in: 0...360, step: 15) }
-                .disabled(circSize > 0.999).help("小円で曲がっていく向き（出発の時の体から見て）：0° 左・90° 上・180° 右・270° 下")
-            WalkLine(spacing: 6) {
-                Button("🎲 ランダム") { startCI.setR(model.r.set.stageR); startCI.setRandom() }.help("超球面の上の ランダムな点（どこも同じくらいの確からしさで）")
-                Button("今いる所") { let p = model.r.cam.w.p; startCI.setR(model.r.set.stageR); startCI.setUnit([p.x, p.y, p.z, p.w]) }
-                Button("ここから出発") {
-                    startCI.setR(model.r.set.stageR)
-                    let p = startCI.point, f = CoordInput.headTo(p, az: dirAz, el: dirEl)
-                    model.r.takeOff(p: V4(p[0], p[1], p[2], p[3]), f: V4(f[0], f[1], f[2], f[3]), size: circSize, turn: circTurn); model.changed()
-                }.help("この座標へ飛んで、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る（跡は消す。光の矢印と赤い線も。Y でやめる）")
-            }.controlSize(.small).buttonStyle(.bordered)
-        }
-    }
     func makeRandom(walk: Bool) {
         let r = model.r, rt = store.addRandom(randN)
         if randMarks { r.addMarks(rt.pts.map { V4($0.p[0], $0.p[1], $0.p[2], $0.p[3]) }) }

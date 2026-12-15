@@ -159,9 +159,13 @@ struct HyperLabView: View {
             else if st.diveOverview && st.paneDive {
                 pane(.right, st.s3Flat ? (st.poleEN ? "S³ resident's map\nme at center\nball surface = antipode" : "S³ の住人の地図\n自分が真ん中\n玉の表面＝対せき点") : "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
                     .overlay(alignment: .bottomTrailing) {                // 自分地図 ⇄ S³ の住人の地図
+                      HStack(spacing: 6) {
+                        Button { st.naviCarve.toggle(); st.bump() } label: { Image(systemName: st.naviCarve ? "eye.circle.fill" : "eye.circle").font(.system(size: 17)) }
+                            .buttonStyle(.plain).foregroundStyle(st.naviCarve ? Color(red: 0.84, green: 1, blue: 0.18) : Color.white.opacity(0.75))
+                            .help("自分地図を、手前から自分（真ん中）まで 球でえぐって中をのぞく。半径・ふちは「切る」タブの「自分地図」で")
                         Toggle(st.poleEN ? "resident's map" : "住人の地図", isOn: $st.s3Flat).toggleStyle(.button).controlSize(.mini).font(.system(size: 10.5))
                             .help("自分地図と、S³ の住人の地図（自分を真ん中に、まわりを本当の距離と向きのまま置いた半径 180° の玉。正距方位図法の 3D 版）を切りかえる")
-                            .padding(8)
+                      }.padding(8)
                     }
                     .overlay(alignment: st.naviPos == 2 ? .topLeading : .topTrailing) {   // 右の窓にいる時は、右のパネル・メニューに隠れないよう、左上の札の下へ
                         paneRotateButton.padding(st.naviPos == 2 ? 8 : 6).padding(.top, st.naviPos == 2 ? 62 : 0)
@@ -350,9 +354,10 @@ struct HyperLabView: View {
                     if side == .right && !overview && !wipe && !motion && st.axes {   // 右の超球の x・y・z の札：押すと w と入れかえる（もう一度で戻す）
                         let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
                         var best = -1, bd: CGFloat = 34
-                        for (k, p) in HyperLabState.rightAxisHit where k <= 2 && (k != 2 || st.zSwapOK) { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
+                        for (k, p) in HyperLabState.rightAxisHit where (k <= 2 && (k != 2 || st.zSwapOK)) || k == 3 { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
                         let ah = st.diveT <= 0.05 ? st.axArrowHitD(v.location) : nil
                         if let h = ah, best < 0 || (bd > 22 && h.d < bd) { st.axSelToggle(h.k) }   // 矢印（矢じりも）のクリック：回す軸を選ぶ・外す。文字の上（22 ピクセル以内）はいつも文字（z のアナロジーの切りかえ・w との入れかえ）
+                        else if best == 3 { st.pressRightW() }      // w：直前の組み合わせの回転を ＋90° 続ける
                         else if best >= 0 { st.pressRightAxis(best) }
                         else { st.axSelClear() }                     // 矢印以外の所：選ぶのをやめる
                         return

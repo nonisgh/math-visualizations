@@ -13,7 +13,7 @@ enum PanelID: String, CaseIterable, Codable {
     var title: String {
         switch self {
         case .walk: return "歩く"
-        case .path: return "決まった道"
+        case .path: return "道"
         case .marks: return "目印"
         case .shell: return "球層"
         case .view: return "見え方"
@@ -553,41 +553,7 @@ struct PanelContent: View {
                     Button("見回しを戻す") { r.cam.hy = 0; r.cam.hp = 0; model.changed() }
                 }
             case .path:
-                Picker("道", selection: Binding(get: { r.tourActive ? 4 : r.pathMode.rawValue }, set: { v in
-                    if v == 0 { r.pathMode = .none } else { r.startPath(PathMode(rawValue: v)!) }; model.changed() })) {
-                    Text("なし").tag(0); Text("螺旋").tag(1); Text("回る輪").tag(2); Text("半周 180°").tag(3); Text("極めぐり").tag(4)
-                }.walkSeg()
-                Picker("辺めぐり", selection: Binding(get: { r.pathMode.rawValue >= 5 ? r.pathMode.rawValue : 0 }, set: { v in
-                    if v == 0 { if r.pathMode.rawValue >= 5 { r.pathMode = .none } } else { r.startPath(PathMode(rawValue: v)!) }; model.changed() })) {
-                    Text("−").tag(0); Text("超立方体（16 頂点・32 辺）").tag(5); Text("二十四胞体（24 頂点・96 辺）").tag(6)
-                }.walkSeg()
-                if r.pathMode == .none || r.pathMode == .half || r.pathMode.isPolytope || r.pathMode == .custom {
-                    Picker("曲がり方", selection: model.b(\.turnSharp)) { Text("スムーズ").tag(false); Text("直角").tag(true) }.walkSeg()
-                    note("超立方体・二十四胞体：4 次元の正多胞体の頂点（S³ の上の点）を、辺（60° の大円の弧）に沿って一筆書きで、全部の辺を 1 回ずつ通る（超立方体 32 本・二十四胞体 96 本）。地図に骨組みがまるごと描かれる。全部を残すには「残す軌跡」を 0 に（地図のパネル）。光の線の跡は古い所ほど暗く消えるので、骨組みを全部見るには光の線をオフに")
-                    Picker("極めぐりの回り方", selection: Binding(get: { r.set.tourShow ? 2 : r.set.tourFlow ? 1 : 0 }, set: { v in
-                        r.set.tourFlow = v >= 1; r.set.tourShow = v == 2; if r.tourActive { r.startPath(.tour) }; model.changed() })) {   // 極めぐりの途中で切りかえたら、すぐ新しい回り方で歩き直す
-                        Text("ふつう").tag(0); Text("極を踏む").tag(1); Text("ショー").tag(2)
-                    }.walkSeg()
-                        .help("ふつう：スムーズは極を少しよけて曲がる（双曲線）・直角は極で向きを変える。極を踏む：8 つの極をちょうど通る滑らかな曲線で止まらずに巡回。ショー：極と極の間でくねっと S 字に寄り道しながら、極をぴったり踏んで巡回（予定の道の矢印のカーブが映える）")
-                    note("半周 180°：アナ極→カタ極→アナ極と経線を進み、両方の極でターン（すきまの大きい向きへ。地図の軌跡がだんだん球を埋める）。極めぐり：となりの極だけをたどって 8 つの極を回る（アナ→東→北→天→カタ→西→南→地）。スムーズは双曲線で極を少しよけ、直角は極でその場で向きを変える（次の曲がり角から）")
-                }
-                if r.pathMode == .none || r.pathMode == .spiral {
-                    row("巻き数", \.turns, 1, 12, "%.1f")
-                    row("傾き", \.tilt, 0, 1)
-                    row("歳差（度／周）", \.prec, 0, 45, "%.0f")
-                }
-                if r.pathMode == .none || r.pathMode == .ring {
-                    Picker("輪の軸", selection: model.b(\.ringAxis)) { Text("x").tag(0); Text("y").tag(1); Text("z").tag(2); Text("w").tag(3); Text("全部").tag(4) }.walkSeg()
-                    row("1 周で回す角", \.ringStep, 2, 45, "%.0f°")
-                }
-                row("出発の速さ（×）", \.routeStart, 0.2, 16, "%.1f")
-                if r.pathMode != .none {
-                    Button(String(format: "今の道の速さ ×%.1f を出発の速さに", r.pathSpeed)) { r.set.routeStart = r.pathSpeed; model.changed() }
-                        .controlSize(.small).help("歩いている道の今の速さを、次に道を歩き始める時の速さにする")
-                }
-                note("出発の速さ：決まった道・自分の道を歩き始める時の速さ（ふつうの何倍か）。歩きながら十字の上・下で変えた速さは、その道の間だけ")
-                CustomRoutePanel(model: model)
-                note("キーかスティックで歩くと、決まった道はやめる。コントローラーの十字の上・下を押し続けると、道の速さがだんだん速く・遅く（1 秒で 2 倍・半分、最高は自走の最高速まで）")
+                CustomRoutePanel(model: model)   // 今の道 → 道をえらぶ → 大円・小円を作る → 自分の道を作る・直す → 道の設定
             case .marks:
                 Picker("見せ方" + km.hint(.markStyle), selection: model.b(\.mk)) { Text("玉").tag(0); Text("絵").tag(1); Text("色の点").tag(2); Text("なし").tag(3); Text("模型").tag(4) }.walkSeg()
                 if r.set.mk == 4 {

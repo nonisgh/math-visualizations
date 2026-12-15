@@ -25,9 +25,9 @@ extension HyperLabRenderer {
         st.coastG += ((wr?.coastA ?? 0) - st.coastG) * (1 - exp(-dt * 4))
         guard st.airOn else { st.airLift = 0; HyperSound.shared.setAir(1); return }
         if !st.soundOn { st.flyA = 0 }
-        air.tick(speed: Float(min(1, st.cometSpd + 0.5 * st.flyA)), cross: Float(max(-1, min(1, sndTurn / 1.2 + 0.8 * st.flyA * st.flySide))))   // 極のそばでは空気が乱れる
+        air.tick(speed: Float(min(1, st.cometSpd + 0.5 * st.flyA)), cross: Float(max(-1, min(1, sndTurn / 1.2 + 0.8 * st.flyA * st.flySide))), dt: dt)   // 極のそばでは空気が乱れる。本当の時間で（コマ数で音が変わらない）
         st.airLift += (Double(air.lift) - st.airLift) * (1 - exp(-dt * 20))
-        HyperSound.shared.setAir(air.gust); HyperSound.shared.setScan(air.ring())
+        HyperSound.shared.setAir(air.gust); HyperSound.shared.setScan(air.ring(dt: dt))
     }
     /// 確かめ用：オートカメラだけを 1 コマ進める
     func autoCamForTest(_ dt: Double) { tickAutoCam(dt) }
