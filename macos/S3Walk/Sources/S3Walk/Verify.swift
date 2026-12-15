@@ -270,6 +270,56 @@ enum Verify {
                 let ok: Bool = abs(a1 - 90) < 1e-6 && abs(abs(a2) - 180) < 1e-6 && abs(a3 + 90) < 1e-6 && abs(a4) < 1e-6 && abs(a5 - z0) < 1e-6
                 check(ok, String(format: "w の札：z のあとは Z-W を ＋90° ずつ続ける（%.0f → %.0f → %.0f → %.0f、z で元の %.0f）", a1, a2, a3, a4, a5))
             }
+            do {   // 走っている大円を見せる：前に走った円（gcRide）が残っていても、自分の道（大円のプリセット）の間は 今の弧の大円を使う（アナで重なっても取りちがえない）
+                if let rr = Renderer(device: MTLCreateSystemDefaultDevice()!) {
+                    let keepGet = HyperLabState.walkRendererGet
+                    HyperLabState.walkRendererGet = { rr }
+                    let ana = SIMD4<Double>(0, 0, 0, 1)
+                    rr.gcRide = RingS3(c: SIMD4<Double>(0, 0, 0, 0), e1: ana, e2: SIMD4<Double>(1, 0, 0, 0), rho: 1)   // 前に走った W-X
+                    rr.pathMode = .custom; rr.cr.P = ana; rr.cr.b = SIMD4<Double>(0, 1, 0, 0); rr.cr.len = .pi / 2; rr.cam.w.p = ana   // 今は W-Y の弧の始め（アナ）
+                    let stR = HyperLabState(), g1 = stR.gcRideRing()
+                    rr.pathMode = .none; let g2 = stR.gcRideRing()             // 決まった道をやめて円で走っている時は、前の円
+                    HyperLabState.walkRendererGet = keepGet
+                    let okR: Bool = (g1.map { abs($0.e2.y) > 0.999 } ?? false) && (g2.map { abs($0.e2.x) > 0.999 } ?? false)
+                    check(okR, "走っている大円を見せる：自分の道の間は今の弧（W-Y）、円で走っている時は その円（W-X）。アナで重なっても取りちがえない")
+                }
+            }
+            do {   // 菊：8 極めぐりを 1 周ごとに 120°／n 回す。どの区間も 90°・糸はいつもアナとカタを通る・120° 回すと 3 本が入れかわって閉じる
+                var okK = true, minK = 180.0, cnt: [Int] = []
+                for n in 3...5 {
+                    let pk = RouteStore.kikuPoints(n).map { SIMD4<Double>($0.1[0], $0.1[1], $0.1[2], $0.1[3]) }
+                    cnt.append(pk.count)
+                    for i in pk.indices { let a = pk[i], b = pk[(i + 1) % pk.count]; if abs(simd_dot(a, b)) > 1e-9 || abs(simd_length(a) - 1) > 1e-9 { okK = false } }
+                    let ds: [SIMD4<Double>] = stride(from: 1, to: pk.count, by: 2).map { pk[$0] }.filter { abs($0.w) < 1e-9 }
+                    for i in ds.indices { for j in ds.indices where j > i { let c = abs(simd_dot(ds[i], ds[j])); if c < 0.9999 { minK = min(minK, acos(c) * 180 / .pi) } } }
+                    if pk.count != 12 * n || pk.count > RouteStore.maxPts { okK = false }
+                }
+                let q = simd_quatd(angle: 2 * .pi / 3, axis: simd_normalize(SIMD3<Double>(1, 1, 1))), ex: SIMD3<Double> = q.act(SIMD3<Double>(1, 0, 0))
+                let closes: Bool = simd_distance(ex, SIMD3<Double>(0, 1, 0)) < 1e-9 || simd_distance(ex, SIMD3<Double>(0, 0, 1)) < 1e-9
+                check(okK && closes && minK > 5, String(format: "菊：3・4・5 周で %d・%d・%d 点、どの区間も 90°、120° で閉じる（いちばん近い糸 %.1f°）", cnt[0], cnt[1], cnt[2], minK))
+            }
+            do {   // てまり：アナとカタを通る大円 10 本。向きはむらなく（正十二面体の軸：どの 2 本も 41.8° 以上はなれる）、どの区間も 90°
+                let ds = RouteStore.temariDirs().map { SIMD3<Double>($0[0], $0[1], $0[2]) }
+                var minAng = 180.0
+                for i in ds.indices { for j in ds.indices where j > i { minAng = min(minAng, acos(min(1, abs(simd_dot(ds[i], ds[j])))) * 180 / .pi) } }
+                let P: [SIMD4<Double>] = ds.flatMap { d in [SIMD4<Double>(0, 0, 0, 1), SIMD4<Double>(d, 0), SIMD4<Double>(0, 0, 0, -1), SIMD4<Double>(-d, 0)] }   // addTemari と同じ並び（RouteStore は保存に書くので作らない）
+                var arcOK = true
+                for i in P.indices { let a = P[i], b = P[(i + 1) % P.count]; if abs(simd_dot(a, b)) > 1e-9 || abs(simd_length(a) - 1) > 1e-9 { arcOK = false } }
+                check(ds.count == 10 && minAng > 41.5 && P.count == 40 && P.count <= RouteStore.maxPts && arcOK, String(format: "てまり：糸 %d 本（いちばん近い 2 本で %.1f°）・%d 点・どの区間も 90°", ds.count, minAng, P.count))
+            }
+            do {   // 同じ軸のボタンをもう一度：同じ大円を 別の角度（w′ がちがう向き）から。上にする軸は上を向いたまま
+                let stV = HyperLabState(); stV.gcUp = 3
+                let a = simd_normalize(SIMD4<Double>(0.3, -0.5, 0.7, -0.2)), b0 = SIMD4<Double>(-0.4, 0.2, 0.5, 0.6), b = simd_normalize(b0 - a * simd_dot(b0, a))
+                var ts: [[Double]] = [], ups: [Double] = [], onW: [Double] = []
+                for v in 0..<4 {
+                    stV.gcVar = v; let t = stV.gcPlaneTarget(a, b); ts.append(t)
+                    let g = SIMD4<Double>(t[0], t[1], t[2], t[3]), n = SIMD3<Double>(sin(t[4]) * cos(t[5]), sin(t[5]), cos(t[4]) * cos(t[5]))
+                    ups.append(stV.gcUpScore(g, n)); onW.append(max(abs(stV.rot4(a, g).w), abs(stV.rot4(b, g).w)))
+                }
+                func differ(_ p: [Double], _ q: [Double]) -> Bool { zip(p, q).contains { abs(remainder($0 - $1, 2 * .pi)) > 1e-3 } }
+                let okV: Bool = differ(ts[0], ts[1]) && differ(ts[1], ts[2]) && ups.allSatisfy { $0 > 0.5 } && onW.allSatisfy { $0 < 1e-6 }
+                check(okV, String(format: "同じ軸をもう一度：別の角度の 4 通り（上を向く %.2f・%.2f・%.2f・%.2f、円は w′＝0 のまま）", ups[0], ups[1], ups[2], ups[3]))
+            }
             do {   // 大円に見せる「ふだん」：XY の大円なら x が右・y か w が上・z が手前
                 let stH = HyperLabState(); stH.gcUp = 4
                 let tg = stH.gcPlaneTarget(SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(0, 1, 0, 0)), gH = SIMD4<Double>(tg[0], tg[1], tg[2], tg[3])

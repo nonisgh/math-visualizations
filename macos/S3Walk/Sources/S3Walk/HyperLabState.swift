@@ -408,6 +408,7 @@ final class HyperLabState: ObservableObject {
     @Published var naviCarveBowl = true                               // 穴から見える殻の内側を おわんの色に
     @Published var naviCarveCyl = true                                // えぐる形：true 球＋円柱（球の真ん中から目の方へ同じ半径の円柱。手前が全部抜ける）・false 球だけ
     @Published var gridPoleZ = false                                  // 球殻の網目の極を z（天・地）に。切ると y（北・南。ウェブ版の SphereGeometry と同じ）。さんぽの景色の網目もそろえる
+    var gcVar = 0                                                     // 同じ軸のボタンを押した回数（0 は いちばんよい向き。1 から 別の角度のバリエーション）
     @Published var gcUp = 3                                           // 大円・線に見せる時に 画面の上にする軸（0 x・1 y・2 z・3 w・4 ふだん：x 右・z 手前・上は y か w）
     @Published var gcBack = false                                     //   裏から見る（左右が鏡のように入れかわる）
     var gcLastKind = 0                                                 // 最後に押した見せ方（0 なし・1 大円・小円に見せる・2 線に見せる）
@@ -516,6 +517,7 @@ final class HyperLabState: ObservableObject {
         guard cs.count == 2 else { return [zw, yaw, pitch, roll, viewYaw, viewPitch] }
         let rCur: SIMD4<Double> = gcCurR()
         var best: [Double] = [zw, yaw, pitch, roll, viewYaw, viewPitch], bestS = -Double.infinity
+        var cands: [GcCand] = []
         // r の候補：輪を 90 等分 ＋ どれかの成分がちょうど 0 になる所（アナを通る大円などは、そこでだけ Z-W・X-Y の角度が自由になり、上にする軸を上へ向けられる）
         var ths: [Double] = (0..<90).map { Double($0) / 90 * 2 * .pi }
         for i in 0..<4 { let t0: Double = atan2(-cs[0][i], cs[1][i]); ths += [t0, t0 + .pi] }
@@ -530,11 +532,24 @@ final class HyperLabState: ObservableObject {
                 guard simd_length(n) > 1e-6 else { continue }
                 n = simd_normalize(n); if gcBack { n = -n }
                 let vp: Double = asin(max(-1, min(1, n.y))), vy: Double = atan2(n.x, n.z)
-                let sc: Double = gcUpScore(g, n) + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0)
+                let up: Double = gcUpScore(g, n), sc: Double = up + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0)
+                cands.append((sc, up, r, [g[0], g[1], g[2], g[3], vy, vp]))
                 if sc > bestS { bestS = sc; best = [g[0], g[1], g[2], g[3], vy, vp] }
             }
         }
-        return best
+        return gcPickVar(cands, best)
+    }
+    /// 候補から選ぶ：gcVar ＝ 0 は いちばんよい向き（今まで通り）。1 から：上にする軸がちゃんと上を向く（0.5 より上）候補の中で、
+    ///   4D の目の向き r（w′ になる向き）が いちばんよいものと ちがう（w の絡む回転がちがう）ものを、上を向く順に 8 通りまで、押すたびに順に
+    typealias GcCand = (sc: Double, up: Double, r: SIMD4<Double>, t: [Double])
+    func gcPickVar(_ c: [GcCand], _ best: [Double]) -> [Double] {
+        guard gcVar > 0, let top = c.max(by: { $0.sc < $1.sc }) else { return best }
+        var picks: [GcCand] = [top]
+        for x in c.sorted(by: { $0.up > $1.up }) where x.up > 0.5 && x.sc > -2 {
+            if picks.allSatisfy({ abs(simd_dot($0.r, x.r)) < 0.92 }) { picks.append(x) }
+            if picks.count >= 8 { break }
+        }
+        return picks[gcVar % picks.count].t
     }
     /// 今の回し方で w′ になっている 4D の向き（つながりのよい角度を選ぶため）
     func gcCurR() -> SIMD4<Double> {
@@ -664,9 +679,23 @@ final class HyperLabState: ObservableObject {
         if instant { gcTw = nil; gcSet(to) } else { gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime()) }
         bump()
     }
+    /// 今さんぽが乗っている円：大円・小円で走っている時（gcRide。決まった道・自分の道の間は 前に走った円が残っていても使わない。
+    ///   アナを通る円どうしは アナで重なるので、前の円が「乗っている」と取りちがえていた）・自分の道（大円のプリセット・てまり など）の 2 点のあいだの大円の弧
+    func gcRideRing() -> RingS3? {
+        guard let r = HyperLabState.walkRendererGet?() else { return nil }
+        if r.pathMode == .none, let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 { return g }
+        if r.pathMode == .custom && r.cr.flow == nil && r.cr.len > 1e-6 {
+            let a: SIMD4<Double> = simd_normalize(r.cr.P), bb: SIMD4<Double> = r.cr.b - a * simd_dot(r.cr.b, a)
+            guard simd_length(bb) > 1e-6 else { return nil }
+            let b: SIMD4<Double> = simd_normalize(bb), p: SIMD4<Double> = r.cam.w.p
+            guard simd_length(p - a * simd_dot(p, a) - b * simd_dot(p, b)) < 0.02 else { return nil }   // 今いる所が その弧の大円の上（ターンの途中などは使わない）
+            return RingS3(c: SIMD4<Double>(0, 0, 0, 0), e1: a, e2: b, rho: 1)
+        }
+        return nil
+    }
     /// 「大円に見せる」：今さんぽが走っている円（出発した大円・小円）→ 今まっすぐ歩いている大円 → スライダーの数字の大円 の順に、見つかったものを見せる
     func gcShowNow() {
-        if let r = HyperLabState.walkRendererGet?(), let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 {
+        if let g = gcRideRing() {
             if g.isGreat { gcFromPlane((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s; gcGo() }
             return
         }
@@ -675,7 +704,7 @@ final class HyperLabState: ObservableObject {
     }
     /// 「線に見せる」：見せたい円（今走っている円 → 今まっすぐ歩いている大円 → 数字の大円・小円）を選んで、円を真横から見る角度へ回す
     func gcLineNow() {
-        if let r = HyperLabState.walkRendererGet?(), let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 {
+        if let g = gcRideRing() {
             if g.isGreat { gcPlaneSet((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s }
         } else if let p = gcDetect().plane { gcPlaneSet(p) }
         extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3
@@ -700,6 +729,7 @@ final class HyperLabState: ObservableObject {
         let k: Double = k2.squareRoot()
         let rCur: SIMD4<Double> = gcCurR()
         var best: [Double] = [zw, yaw, pitch, roll, viewYaw, viewPitch], bestS = -Double.infinity
+        var cands: [GcCand] = []
         func place(_ x: SIMD4<Double>, _ gg: SIMD4<Double>) -> SIMD3<Double> {
             let v: SIMD4<Double> = rot4(x, gg), s: Double = cw / max(0.05, cw - v.w)
             return SIMD3<Double>(v.x, v.y, v.z) * s
@@ -725,12 +755,13 @@ final class HyperLabState: ObservableObject {
                     var n: SIMD3<Double> = u1 * cos(fq) + u2 * sin(fq)
                     if gcBack { n = -n }
                     let vp: Double = asin(max(-1, min(1, n.y))), vy: Double = atan2(n.x, n.z)
-                    let sc: Double = gcUpScore(gg, n) + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0) - (gcBack ? 0 : 0.01 * fq)
+                    let up: Double = gcUpScore(gg, n), sc: Double = up + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0) - (gcBack ? 0 : 0.01 * fq)
+                    cands.append((sc, up, r, [gg[0], gg[1], gg[2], gg[3], vy, vp]))
                     if sc > bestS { bestS = sc; best = [gg[0], gg[1], gg[2], gg[3], vy, vp] }
                 }
             }
         }
-        return best
+        return gcPickVar(cands, best)
     }
     /// 上にする軸・裏から を変えた時：最後に押した見せ方（大円・小円に見せる／線に見せる）をやり直す
     func gcRedo() {

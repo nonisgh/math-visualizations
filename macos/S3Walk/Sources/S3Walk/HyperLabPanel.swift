@@ -59,19 +59,21 @@ extension HyperLabView {
                         .help("今の円（大円、小円で出発した時は その小円）を金色の線で出す。さんぽが通った所から消えていく")
                     Toggle("3 秒で消す", isOn: Binding(get: { st.gcFade }, set: { st.gcFade = $0; if !$0 { st.gcShowT0 = -1 }; st.bump() })).hlToggle()
                         .help("「大円に見せる」「線に見せる」で出す金の線を、3 秒たったら ふわっと消して、いつもの予定の道と矢印だけにする（「道」を自分でオンにした時と、出発した時は 出しっぱなし）")
-                    Button(st.gcSmall != nil ? "小円に見せる" : "大円に見せる") { st.gcShowNow() }
+                    HStack(spacing: 6) {                                     // 大円に見せる・線に見せる は横にならべる
+                    Button(st.gcSmall != nil ? "小円に見せる" : "大円に見せる") { st.gcVar = 0; st.gcShowNow() }
                         .help("今さんぽが走っている円（なければ 今まっすぐ歩いている大円、それもなければ 上の数字の大円）を見せる。大円は 外の球面いっぱいの円に、小円は 円の面を正面に向けて まん丸の輪に")
-                    Button("線に見せる") { st.gcLineNow() }
+                    Button("線に見せる") { st.gcVar = 0; st.gcLineNow() }
                         .help("今の円（今走っている円、なければ 今まっすぐ歩いている大円、それもなければ 数字の大円）を 真横から見て まっすぐな線に見せる。大円は真ん中を通る線、小円は ずれた線。円の平面が 4D の目を通る角度へ回す")
+                    }
                     HStack(spacing: 3) {                                     // 画面の上へ向ける軸：文字は軸の色
-                        ForEach([(3, "w↑"), (0, "x↑"), (1, "y↑"), (2, "z↑"), (4, "ふだん")], id: \.0) { k, n in
+                        ForEach([(3, "w↑"), (0, "x↑"), (1, "y↑"), (2, "z↑")], id: \.0) { k, n in
                             let c: SIMD3<Float> = k < 4 ? HyperLabRenderer.axisCol[k] : SIMD3<Float>(0.92, 0.92, 0.92), on = st.gcUp == k
-                            Button { st.gcUp = k; st.gcRedo() } label: {
+                            Button { if st.gcUp == k { st.gcVar += 1 } else { st.gcUp = k; st.gcVar = 0 }; st.gcRedo() } label: {   // 同じ軸をもう一度：別の角度（w の絡む回転がちがう向き）から
                                 Text(n).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
                                     .frame(width: k < 4 ? 34 : 46, height: 20).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
                                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(on ? 0.55 : 0.12), lineWidth: 1))
                             }.buttonStyle(.plain)
-                            .help(k < 4 ? "この軸を画面の上へ向ける" : "ふだん：軸の矢印を できるだけ ふだんの形に（x は右・z は手前・上は y か w）。円・線の見え方はそのまま")
+                            .help("この軸を画面の上へ向ける。もう一度押すたびに、同じ円・線を 別の角度から（4D の目の向き w′ がちがう向き。いちばん多くて 8 通りを順に）")
                         }
                     }
                         .help("大円に見せる・線に見せる 時に、画面の上へ向ける軸。同じ円・同じ線のまま、残りの 3D の向きだけを変える（軸が奥を向いている時は 上にしきれないこともある）")

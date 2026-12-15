@@ -128,6 +128,61 @@ final class RouteStore: ObservableObject {
         sel = rt.id
         return rt
     }
+    /// てまり：アナ極とカタ極を通る大円を 10 本（アナでの向きは 正十二面体の 10 本の軸。向きの球を むらなく おおう）。
+    ///   てまりの糸のように 1 本ずつ巻く：アナ → 向き → カタ → 反対の向き → アナ → 次の向き …。次の向きは 今の進む向きにいちばん近いもの（曲がりが小さい）
+    static func temariDirs() -> [[Double]] {
+        let g: Double = (1 + 5.0.squareRoot()) / 2, ig: Double = 1 / g
+        var v: [SIMD3<Double>] = []
+        for a in [-1.0, 1] { for b in [-1.0, 1] { for c in [-1.0, 1] { v.append(SIMD3<Double>(a, b, c)) } } }
+        for a in [-1.0, 1] { for b in [-1.0, 1] {
+            v.append(SIMD3<Double>(0, a * ig, b * g)); v.append(SIMD3<Double>(a * ig, b * g, 0)); v.append(SIMD3<Double>(a * g, 0, b * ig))
+        } }
+        var axes: [SIMD3<Double>] = []
+        for p in v.map({ simd_normalize($0) }) where !axes.contains(where: { abs(simd_dot($0, p)) > 0.999 }) { axes.append(p) }
+        var order: [SIMD3<Double>] = [], left = axes, cur = simd_normalize(SIMD3<Double>(1, 0.2, 0.1))
+        while !left.isEmpty {
+            var bi = 0, bs = 1.0, bv = -2.0
+            for (i, a) in left.enumerated() { for s in [1.0, -1.0] where simd_dot(a * s, cur) > bv { bv = simd_dot(a * s, cur); bi = i; bs = s } }
+            let d: SIMD3<Double> = left[bi] * bs; order.append(d); cur = d; left.remove(at: bi)
+        }
+        func r(_ x: Double) -> Double { abs(x) < 1e-12 ? 0 : x }
+        return order.map { [r($0.x), r($0.y), r($0.z), 0] }
+    }
+    @discardableResult func addTemari() -> CustomRoute {
+        let name = "てまり"
+        var pts: [RoutePoint] = []
+        for (i, d) in Self.temariDirs().enumerated() {
+            let o: [Double] = d.map { $0 == 0 ? 0 : -$0 }, nm: String = RouteStore.nums[i]
+            pts += [RoutePoint(p: [0, 0, 0, 1], name: "アナ極"), RoutePoint(p: d, name: "糸 " + nm), RoutePoint(p: [0, 0, 0, -1], name: "カタ極"), RoutePoint(p: o, name: "糸 " + nm + "′")]
+        }
+        var rt = CustomRoute(name: name, pts: pts)
+        if let i = routes.firstIndex(where: { $0.name == name }) { rt.id = routes[i].id; routes[i] = rt } else { routes.append(rt) }
+        sel = rt.id
+        return rt
+    }
+    /// 菊：8 極めぐり（アナ → 東 → カタ → 西 → アナ → 北 → カタ → 南 → アナ → 天 → カタ → 地）を 1 周するごとに、
+    ///   アナのまわりを ななめの軸（東・北・天のまん中）で 120°／周の数 ずつ回す。糸はいつもアナとカタを通り、120° で 3 本が入れかわって元の形に閉じる
+    static func kikuPoints(_ laps: Int) -> [(String, [Double])] {
+        let n = max(1, min(5, laps)), ax: SIMD3<Double> = simd_normalize(SIMD3<Double>(1, 1, 1))
+        var out: [(String, [Double])] = []
+        func r(_ x: Double) -> Double { abs(x) < 1e-12 ? 0 : x }
+        for k in 0..<n {
+            let q = simd_quatd(angle: Double(k) * (2 * .pi / 3) / Double(n), axis: ax)
+            for (i, e) in [SIMD3<Double>(1, 0, 0), SIMD3<Double>(0, 1, 0), SIMD3<Double>(0, 0, 1)].enumerated() {
+                let d: SIMD3<Double> = q.act(e), nm: String = ["東", "北", "天"][i] + (k == 0 ? "極" : " \(RouteStore.nums[k])")
+                let om: String = ["西", "南", "地"][i] + (k == 0 ? "極" : " \(RouteStore.nums[k])")
+                out += [("アナ極", [0, 0, 0, 1]), (nm, [r(d.x), r(d.y), r(d.z), 0]), ("カタ極", [0, 0, 0, -1]), (om, [r(-d.x), r(-d.y), r(-d.z), 0])]
+            }
+        }
+        return out
+    }
+    @discardableResult func addKiku(_ laps: Int) -> CustomRoute {
+        let name = "菊 \(laps)"
+        var rt = CustomRoute(name: name, pts: Self.kikuPoints(laps).map { RoutePoint(p: $0.1, name: $0.0) })
+        if let i = routes.firstIndex(where: { $0.name == name }) { rt.id = routes[i].id; routes[i] = rt } else { routes.append(rt) }
+        sel = rt.id
+        return rt
+    }
     /// アナからの向き：方位 0 ＝東（+x）、90 ＝北（+y）、仰角 90 ＝天（+z）、−90 ＝地（−z）。アナ極の体の向きと同じ決まり（度）
     static func dirPoint(az: Double, el: Double) -> [Double] {
         let a = az * .pi / 180, e = el * .pi / 180
@@ -909,7 +964,7 @@ struct CustomRoutePanel: View {
 
     // ---- 今の道 ----
     /// 今の道の種類（「道をえらぶ」のボタンを光らせる・今の道の欄に出すものを決める）
-    enum Kind: Equatable { case none, roaming, spiral, ring, half, tour, cube, cell24, circle(Int), fullSet, random, roam, ride, saved }
+    enum Kind: Equatable { case none, roaming, spiral, ring, half, tour, cube, cell24, circle(Int), fullSet, temari, kiku(Int), random, roam, ride, saved }
     func kind(_ r: Renderer) -> Kind {
         if r.roaming { return .roaming }
         if r.pathMode == .none, let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 { return .ride }
@@ -928,6 +983,8 @@ struct CustomRoutePanel: View {
             if name == Renderer.tourFlowTitle { return .tour }
             if let k = RouteStore.circles.firstIndex(where: { "大円 " + $0.0 == name }) { return .circle(k) }
             if name == "大円フルセット" { return .fullSet }
+            if name == "てまり" { return .temari }
+            if name.hasPrefix("菊 "), let n = Int(name.dropFirst(2)) { return .kiku(n) }
             if name.hasPrefix("ランダム ") { return .random }
             return .saved
         default:
@@ -950,6 +1007,8 @@ struct CustomRoutePanel: View {
         case .cell24: return "二十四胞体の辺めぐり"
         case .circle(let i): return "大円 " + RouteStore.circles[i].0
         case .fullSet: return "大円フルセット"
+        case .temari: return "てまり（アナとカタを通る大円 10 本）"
+        case .kiku(let n): return "菊 \(n)（8 極めぐりを 1 周ごとに \(120 / max(1, n))° 回す）"
         case .roam: return "飛び回る"
         case .ride: return (r.gcRide?.isGreat ?? true) ? "大円（まっすぐ走る）" : String(format: "小円 ×%.2f", r.gcRide?.rho ?? 1)
         case .random, .saved: return r.lastRoute?.name ?? (r.pathMode == .custom ? r.cr.title : "自分の道")
@@ -1109,6 +1168,12 @@ struct CustomRoutePanel: View {
                     chip(RouteStore.circles[i].0, k == .circle(i)) { let rt = store.addCircle(i); r.resetOnRoute(rt); r.startCustom(rt) }
                 }
                 chip("フルセット", k == .fullSet) { let rt = store.addFullSet(); r.resetNorth(); r.startCustom(rt) }
+                chip("てまり", k == .temari) { let rt = store.addTemari(); r.resetNorth(); r.startCustom(rt) }
+                    .help("てまりの糸のように：アナ極とカタ極を通る大円を 10 本、1 本ずつ巻く（アナでの向きは 正十二面体の 10 本の軸で、むらなく）")
+                ForEach([3, 4, 5], id: \.self) { n in
+                    chip("菊 \(n)", k == .kiku(n)) { let rt = store.addKiku(n); r.resetNorth(); r.startCustom(rt) }
+                        .help("菊の手毬：8 極めぐり（アナ・東・カタ・西・北・南・天・地）を 1 周するごとに、アナのまわりを ななめの軸で \(120 / n)° 回す。\(n) 周で糸 \(3 * n) 本の模様が閉じる")
+                }
             }
             presetRow("辺めぐり", "4 次元の正多胞体の頂点を、辺に沿って全部の辺を 1 回ずつ") {
                 chip("超立方体", k == .cube) { r.startPath(.cube) }
