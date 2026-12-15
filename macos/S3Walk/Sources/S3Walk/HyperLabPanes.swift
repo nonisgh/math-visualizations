@@ -18,6 +18,11 @@ final class WalkWipe: NSObject, MTKViewDelegate {
     init(big: Bool) { self.big = big }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
+        let t0 = CACurrentMediaTime()
+        drawBody(in: view)
+        HyperLabState.swapNote(big ? "描く景色（大）" : "描く景色", since: t0)
+    }
+    func drawBody(in view: MTKView) {
         guard let r = HyperLabState.walkRendererGet?() else { return }
         if VideoExport.shared.rendering { return }                      // 動画を書き出している間は休む（さんぽの景色も書き出しに使うので）
         if !big && HyperLabState.walkBigShown { return }               // 右の大きな画面へ受け渡し中
@@ -69,6 +74,7 @@ struct WalkScenePane: NSViewRepresentable {
     final class Holder { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b) } }
     func makeCoordinator() -> Holder { Holder(big) }
     func makeNSView(context: Context) -> MTKView {
+        let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る景色の窓", since: t0, over: 0.002) }
         let v = MTKView(frame: .zero, device: HyperLabState.walkRendererGet?()?.device ?? MTLCreateSystemDefaultDevice())
         v.colorPixelFormat = .rgba16Float; v.colorspace = CGColorSpace(name: CGColorSpace.extendedSRGB)   // さんぽの窓と同じ（EDR）
         (v.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = true
@@ -123,6 +129,7 @@ struct HyperPane: NSViewRepresentable {
     final class Holder { var r: HyperLabRenderer? }
     func makeCoordinator() -> Holder { Holder() }
     func makeNSView(context: Context) -> MTKView {
+        let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る窓" + (side == .left ? "（左）" : overview ? "（地図）" : wipe ? "（ダイブ）" : "（右）"), since: t0, over: 0.002) }
         let v = HLPaneView(), st = st, overview = overview, motion = motion, wipe = wipe, wipeFirst = wipeFirst
         v.onScroll = { dy in                                              // フリーカメラ：スクロールで寄る・引く（ほかの時は今まで通り）
             guard st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) else { return false }

@@ -169,6 +169,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static let R = 1.35, SCALE = 1.55, MIN_THETA = 0.08
     static let nearFade: Float = 0.1                                  // ダイブの三人称：カメラからこの距離（自分の所までの半径に対して）より近い殻を溶かす。一人称は自分が殻の中にいるので溶かさない
 
+    /// シェーダー・パイプライン・輪の型の使い回し（装置ごと。書き出しは別のスレッドで窓を作るので鍵をかける）
+    static var labelN = 0, labelMs = 0.0                              // 確かめ用：このコマで作った文字の絵の数と時間（切りかえの記録に書く）
+    static let gpuLock = NSLock()
+    /// 文字の絵を全部の窓で使い回す（装置ごと）。新しい窓（ダイブの出入り）が、軸・極・目印の札を作り直さないように
+    static let labelLock = NSLock()
+    static var labelShared: [String: MTLTexture] = [:]
+    static var libCache: [UInt64: MTLLibrary] = [:], pipeCache: [String: MTLRenderPipelineState] = [:], ringMeshCache: [UInt64: (MTLBuffer, Int)] = [:]
     init?(side: Side, state: HyperLabState, view: MTKView?) {
         guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { return nil }
         self.side = side; st = state; device = d; queue = q
@@ -187,8 +194,21 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             #endif
             view.preferredFramesPerSecond = maxFPS; moveFPS = maxFPS
         }
-        let lib = try! d.makeLibrary(source: hlShader, options: nil)
+        // シェーダーの組み立て・パイプラインは 1 度だけ作って、新しい窓（ダイブの出入りで作り直す窓など）でも使い回す。
+        //   毎回ソースから組み立てていて、窓を入れかえる瞬間に 0.3〜0.7 秒止まっていた
+        Self.gpuLock.lock(); defer { Self.gpuLock.unlock() }
+        let dk = d.registryID
+        let lib: MTLLibrary
+        if let l = Self.libCache[dk] { lib = l } else { lib = try! d.makeLibrary(source: hlShader, options: nil); Self.libCache[dk] = lib }
+        func cached(_ key: String, _ make: () -> MTLRenderPipelineState) -> MTLRenderPipelineState {
+            let k = "\(dk) " + key
+            if let p = Self.pipeCache[k] { return p }
+            let p = make(); Self.pipeCache[k] = p; return p
+        }
         func pipe(_ blend: Bool, _ vf: String = "hlv", _ ff: String = "hlf", add: Bool = false) -> MTLRenderPipelineState {   // add：足し合わせ
+            cached("pipe \(blend) \(vf) \(ff) \(add)") { pipeMake(blend, vf, ff, add: add) }
+        }
+        func pipeMake(_ blend: Bool, _ vf: String, _ ff: String, add: Bool) -> MTLRenderPipelineState {
             let p = MTLRenderPipelineDescriptor()
             p.vertexFunction = lib.makeFunction(name: vf); p.fragmentFunction = lib.makeFunction(name: ff)
             p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = 4
@@ -207,22 +227,34 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         tunAddPipe = pipe(true, add: true)                              // トンネル：光る線・星・炉（足し合わせ）
         wirePipe = pipe(true, "hrwv", "wlf"); wirePipeAdd = pipe(true, "hrwv", "wlf", add: true); segPipe = pipe(true, "segwv", "wlf")
         // 輪の型（周 160 × 管の周り 16 の三角形。cos u, sin u, cos v, sin v）
-        var mesh: [SIMD4<Float>] = []; let sa = 160, sb = 16
-        func rq(_ a: Int, _ b: Int) -> SIMD4<Float> { let uu = Float(a) / Float(sa) * 2 * .pi, vv = Float(b) / Float(sb) * 2 * .pi; return SIMD4(cos(uu), sin(uu), cos(vv), sin(vv)) }
-        for a in 0..<sa { for b in 0..<sb { mesh += [rq(a, b), rq(a + 1, b), rq(a + 1, b + 1), rq(a, b), rq(a + 1, b + 1), rq(a, b + 1)] } }
-        ringMeshCount = mesh.count
-        ringMesh = mesh.withUnsafeBytes { d.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        if let m = Self.ringMeshCache[dk] { ringMesh = m.0; ringMeshCount = m.1 } else {
+            var mesh: [SIMD4<Float>] = []; let sa = 160, sb = 16
+            func rq(_ a: Int, _ b: Int) -> SIMD4<Float> { let uu = Float(a) / Float(sa) * 2 * .pi, vv = Float(b) / Float(sb) * 2 * .pi; return SIMD4(cos(uu), sin(uu), cos(vv), sin(vv)) }
+            for a in 0..<sa { for b in 0..<sb { mesh += [rq(a, b), rq(a + 1, b), rq(a + 1, b + 1), rq(a, b), rq(a + 1, b + 1), rq(a, b + 1)] } }
+            ringMeshCount = mesh.count
+            ringMesh = mesh.withUnsafeBytes { d.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+            if let b = ringMesh { Self.ringMeshCache[dk] = (b, ringMeshCount) }
+        }
         rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); cometOverPipe = pipe(true, "cmv", "cmf"); fogPipe = pipe(true, "hlv", "fogf"); rigidPipe = pipe(true, "hlv", "solidf"); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf"); gskyPipe = pipe(true, "dsv", "gskyf")
-        let bp = MTLRenderPipelineDescriptor(); bp.vertexFunction = lib.makeFunction(name: "bgv"); bp.fragmentFunction = lib.makeFunction(name: "bgf")
-        bp.colorAttachments[0].pixelFormat = .bgra8Unorm; bgMakePipe = try! d.makeRenderPipelineState(descriptor: bp)
-        let dp = MTLRenderPipelineDescriptor(); dp.vertexFunction = lib.makeFunction(name: "dsv"); dp.fragmentFunction = lib.makeFunction(name: "dsf")
-        dp.colorAttachments[0].pixelFormat = .bgra8Unorm; dsPipe = try! d.makeRenderPipelineState(descriptor: dp)
-        dp.fragmentFunction = lib.makeFunction(name: "mirf"); mirPipe = try! d.makeRenderPipelineState(descriptor: dp)
-        let lp = MTLRenderPipelineDescriptor(); lp.vertexFunction = lib.makeFunction(name: "lbv"); lp.fragmentFunction = lib.makeFunction(name: "lbf")
-        lp.colorAttachments[0].pixelFormat = .bgra8Unorm; lp.depthAttachmentPixelFormat = .depth32Float; lp.rasterSampleCount = 4
-        let lc = lp.colorAttachments[0]!; lc.isBlendingEnabled = true; lc.sourceRGBBlendFactor = .one; lc.destinationRGBBlendFactor = .oneMinusSourceAlpha
-        lc.sourceAlphaBlendFactor = .one; lc.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        lbPipe = try! d.makeRenderPipelineState(descriptor: lp)
+        bgMakePipe = cached("bgMake") {
+            let bp = MTLRenderPipelineDescriptor(); bp.vertexFunction = lib.makeFunction(name: "bgv"); bp.fragmentFunction = lib.makeFunction(name: "bgf")
+            bp.colorAttachments[0].pixelFormat = .bgra8Unorm; return try! d.makeRenderPipelineState(descriptor: bp)
+        }
+        dsPipe = cached("ds") {
+            let dp = MTLRenderPipelineDescriptor(); dp.vertexFunction = lib.makeFunction(name: "dsv"); dp.fragmentFunction = lib.makeFunction(name: "dsf")
+            dp.colorAttachments[0].pixelFormat = .bgra8Unorm; return try! d.makeRenderPipelineState(descriptor: dp)
+        }
+        mirPipe = cached("mir") {
+            let dp = MTLRenderPipelineDescriptor(); dp.vertexFunction = lib.makeFunction(name: "dsv"); dp.fragmentFunction = lib.makeFunction(name: "mirf")
+            dp.colorAttachments[0].pixelFormat = .bgra8Unorm; return try! d.makeRenderPipelineState(descriptor: dp)
+        }
+        lbPipe = cached("lb") {
+            let lp = MTLRenderPipelineDescriptor(); lp.vertexFunction = lib.makeFunction(name: "lbv"); lp.fragmentFunction = lib.makeFunction(name: "lbf")
+            lp.colorAttachments[0].pixelFormat = .bgra8Unorm; lp.depthAttachmentPixelFormat = .depth32Float; lp.rasterSampleCount = 4
+            let lc = lp.colorAttachments[0]!; lc.isBlendingEnabled = true; lc.sourceRGBBlendFactor = .one; lc.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            lc.sourceAlphaBlendFactor = .one; lc.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try! d.makeRenderPipelineState(descriptor: lp)
+        }
         let w = MTLDepthStencilDescriptor(); w.depthCompareFunction = .less; w.isDepthWriteEnabled = true; depthWrite = d.makeDepthStencilState(descriptor: w)
         let r = MTLDepthStencilDescriptor(); r.depthCompareFunction = .less; r.isDepthWriteEnabled = false; depthRead = d.makeDepthStencilState(descriptor: r)
         let a = MTLDepthStencilDescriptor(); a.depthCompareFunction = .always; a.isDepthWriteEnabled = false; depthAlways = d.makeDepthStencilState(descriptor: a)
@@ -957,15 +989,23 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         rMesh = M; rSub = SUB
         let L = fams.flatMap { $0.list }, layerK = fams.flatMap { f in f.list.map { _ in f.k } }
         // 元の 4D の点（網目の並びは three.js の SphereGeometry と同じ：極が上下＝y、地球儀のように緯線が横に並ぶ。ウェブ版と同じ見た目）
+        // 設定（@Published）は 頂点の輪の外で 1 度だけ読む：頂点ごとに読むと 1 回 約 1 µs かかり、50 万頂点で 0.5 秒
+        //   （新しい窓の最初の 1 コマ＝ダイブの出入りで固まっていた）。sin・cos も輪の外で表にする（同じ式・同じ順のかけ算なので、値は 1 ビットも変わらない）
+        let poleZ = st.gridPoleZ
         func points(_ M: Int) -> [SIMD4<Float>] {
             var base = [SIMD4<Float>](); base.reserveCapacity(L.count * (M + 1) * (M + 1))
-            for (k, list) in fams { for (r, w, _) in list { for i in 0...M { let th = Double(i) / Double(M) * .pi; for j in 0...M {
-                let ph = Double(j) / Double(M) * 2 * .pi
-                var v = SIMD4<Float>(Float(-r * sin(th) * cos(ph)), Float(r * cos(th)), Float(r * sin(th) * sin(ph)), Float(w))
-                if st.gridPoleZ { v = SIMD4<Float>(v.x, -v.z, v.y, v.w) }   // 極を z に：網目の y を z へ（切り口の網目のシェーダーも同じ入れかえ）
-                if k != 3 { let s = v[k]; v[k] = v[3]; v[3] = s }            // 軸 k ＝ 一定の殻（w と入れかえる）
-                base.append(v)
-            } } } }
+            let cph: [Double] = (0...M).map { cos(Double($0) / Double(M) * 2 * .pi) }
+            let sph: [Double] = (0...M).map { sin(Double($0) / Double(M) * 2 * .pi) }
+            for (k, list) in fams { for (r, w, _) in list { for i in 0...M {
+                let th = Double(i) / Double(M) * .pi, sT = sin(th), cT = cos(th)
+                let fy = Float(r * cT), fw = Float(w)
+                for j in 0...M {
+                    var v = SIMD4<Float>(Float(-r * sT * cph[j]), fy, Float(r * sT * sph[j]), fw)
+                    if poleZ { v = SIMD4<Float>(v.x, -v.z, v.y, v.w) }           // 極を z に：網目の y を z へ（切り口の網目のシェーダーも同じ入れかえ）
+                    if k != 3 { let s = v[k]; v[k] = v[3]; v[3] = s }            // 軸 k ＝ 一定の殻（w と入れかえる）
+                    base.append(v)
+                }
+            } } }
             return base
         }
         let base = points(M)
@@ -1290,6 +1330,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static var keepK: Double? = nil                           // プロキシの前の細かさ
     var ownerForTest: Bool { ownerRole }   // 全体像を 3D の球の場所に出している時は、全体像が受け持つ
     func draw(in view: MTKView) {
+        let t0 = CACurrentMediaTime()
+        drawBody(in: view)
+        if HyperLabState.swapLogOn {
+            let kind = mapOnly ? "地図窓" : overview ? (ovMotion ? "下の地図" : "自分地図") : diveWipe ? (wipeFirst ? "1人称" : "ダイブ画面") : side == .left ? "左の球" : "右の超球"
+            HyperLabState.swapNote("描く" + kind, since: t0)
+            if Self.labelN > 0 { HyperLabState.swapNotes.append(String(format: "文字の絵 %d 個 %.0f", Self.labelN, Self.labelMs)); Self.labelN = 0; Self.labelMs = 0 }
+        }
+    }
+    func drawBody(in view: MTKView) {
         let t0 = CACurrentMediaTime()
         // 一時停止：自動の動きは進めず、絵が変わる時（ダイブ・手で回した・大きさ・パネルよけ）だけ描く。ほかは前の絵のまま
         let paused = HyperLabState.pauseNow && !VideoExport.shared.rendering
@@ -1634,7 +1683,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   地図は自分の向きで描くのでそのまま。保存する角度は変えない
         let zwOutKeep = st.zwOut
         st.zwOut = side == .right && !overview ? st.zwRightAdd() : 0
-        defer { st.zwOut = zwOutKeep }
+        p3Serial &+= 1; p3Live = true
+        defer { st.zwOut = zwOutKeep; p3Live = false }
         // ポリゴンカットを押した：今の手前の経度を決めて、網目を作り直す。決めるのは大きな超球の係だけ
         //   （ダイブ画面・地図の係も超球を描くが、カメラの向きがちがう。全員が決めると、最後の係のカメラで大きな超球が切られる）
         if side == .right && !overview && !diveWipe && st.polyArm != polyArmSeen {
@@ -1651,6 +1701,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let key = (st.gridPoleZ ? "pz," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
+            let tBuild = CACurrentMediaTime()
+            defer { HyperLabState.swapNote("形づくり", since: tBuild, over: 0.004) }
             if side == .left { buildLeft() } else { buildRight() }
             func buf(_ a: [HLVert]) -> MTLBuffer? { a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) } }
             triBuf = buf(tris); glassBuf = buf(glass); lineBuf = buf(lines); rotLineBuf = buf(rotLines); rotGlowBuf = buf(rotGlow)
@@ -2213,7 +2265,48 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             } else { HyperLabState.diveFrame4 = nil }
         } else { HyperLabState.diveFrame4 = nil }
     }
+    /// 投影（新）の点の写し方のうち、コマの間は変わらない物（4D の回転の行列・左の見方・パンケーキの厚みの向き・ずらし・遠近）。
+    ///   跡・予定の線の点ごとに求め直すと、@Published を 1 点で何十回も読んで重かった（ダイブの出入りで一瞬止まる）。描いている間（encode）だけ覚えて使う
+    struct P3Frame {
+        var M: simd_double4x4, a: SIMD3<Double>, b: SIMD3<Double>, hh: SIMD3<Double>, g: SIMD3<Double>
+        var lzw3: Bool, hint: SIMD3<Double>, pk: Double, camW: Double, sw: Double
+    }
+    func p3Frame() -> P3Frame {
+        if p3Live, let f = p3F, p3Key.0 == p3Serial, p3Key.1 == st.zwOut { return f }
+        let (a, b, hh) = f3()
+        let M = simd_double4x4(columns: (st.rot4(SIMD4<Double>(1, 0, 0, 0)), st.rot4(SIMD4<Double>(0, 1, 0, 0)), st.rot4(SIMD4<Double>(0, 0, 1, 0)), st.rot4(SIMD4<Double>(0, 0, 0, 1))))
+        let lzw3 = st.lzw == 3
+        var g = SIMD3<Double>(0, 0, 1)
+        if lzw3 {
+            let ux: SIMD3<Double> = SIMD3(M.columns.0.x, M.columns.0.y, M.columns.0.z)
+            let uy: SIMD3<Double> = SIMD3(M.columns.1.x, M.columns.1.y, M.columns.1.z)
+            let uz: SIMD3<Double> = SIMD3(M.columns.2.x, M.columns.2.y, M.columns.2.z)
+            let g0 = SIMD3<Double>(simd_dot(hh, ux), simd_dot(hh, uy), simd_dot(hh, uz))
+            g = simd_length(g0) < 1e-6 ? SIMD3<Double>(0, 0, 1) : simd_normalize(g0)
+        }
+        let f = P3Frame(M: M, a: a, b: b, hh: hh, g: g, lzw3: lzw3, hint: hint3Dir() * hintShift(), pk: st.lPerspK(), camW: st.camW, sw: 1 - 2 * st.zwSwapK())
+        if p3Live { p3F = f; p3Key = (p3Serial, st.zwOut) }
+        return f
+    }
     func p3Place(_ p: SIMD4<Double>) -> SIMD3<Double> {
+        let f = p3Frame()
+        let c: SIMD4<Double> = f.M.columns.3 * p.w
+        var v: SIMD4<Double> = f.M * p
+        if f.lzw3 {                                                  // 投影（新）：輪は層の影（パンケーキ）の縁の大円なので、点も同じ平らなメントスへ（厚みの向き g の成分を落とす）
+            let u0 = SIMD3<Double>(p.x, p.y, p.z), u: SIMD3<Double> = u0 - f.g * simd_dot(u0, f.g)
+            let vx: SIMD4<Double> = f.M.columns.0 * u.x, vy: SIMD4<Double> = f.M.columns.1 * u.y, vz: SIMD4<Double> = f.M.columns.2 * u.z
+            v = c + vx + vy + vz
+        }
+        let hid = simd_dot(f.hh, SIMD3<Double>(c.x, c.y, c.z))
+        let v3 = SIMD3<Double>(v.x, v.y, v.z)
+        let l3 = SIMD3<Double>(simd_dot(f.a, v3), simd_dot(f.b, v3), v.w)
+        var s = 1.0
+        if f.pk > 0 { let d = hid * Self.R * f.sw; s = 1 + (f.camW / max(0.6, f.camW - d) - 1) * f.pk }   // leftPerspS と同じ
+        let hv: SIMD3<Double> = f.hint * hid
+        return l3 * s + hv
+    }
+    /// 前の写し方（確かめで くらべる用）
+    func p3PlaceSlow(_ p: SIMD4<Double>) -> SIMD3<Double> {
         let (_, _, hh) = f3(), c = st.rot4(SIMD4<Double>(0, 0, 0, p.w))
         var v = st.rot4(p)
         if st.lzw == 3 {                                             // 投影（新）：輪は層の影（パンケーキ）の縁の大円なので、点も同じ平らなメントスへ。
@@ -2281,6 +2374,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var flashing: Bool { let now = ProcessInfo.processInfo.systemUptime; return Journey.hitPulse.contains { now - $0.t < 1.0 } }
     // ---- ダイブ ----
     var effM = matrix_identity_double4x4, effCamW = 3.8, effClamp = 0.6, diveFov = 70.0
+    var p3Live = false, p3Serial = 0, p3Key = (-1, 0.0), p3F: P3Frame? = nil   // 投影（新）の点の写し方の、コマごとの覚え（p3Frame）
     var flatK = 0.0, flatAx = 0, flatC = 0.0, flatTime = 0.0          // 切り口をまっすぐ（ばっさり）：強さ（ふわっと 0→1）・刃の軸（x′ y′ z′）・刃の位置
     /// 地平球（さんぽの設定）：ダイブの間、自分から 90° より先を隠す強さ（寄るほど強く）と、そのコマの自分のいる所
     var hzK = 0.0, hzPos = SIMD4<Double>(0, 0, 0, 1)

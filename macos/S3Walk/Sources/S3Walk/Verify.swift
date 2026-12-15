@@ -645,6 +645,69 @@ enum Verify {
             st.setCamMode(2); st.setCamMode(0); let back = st.freeCam && !st.autoCam && (st.autoCam ? 1 : 2) == 2   // 定点からフリーへ：押し直すと定点に戻る
             check(auto0 && free && fixed && auto1 && back, "下の帯のカメラ（押すとフリー ⇄ オート／定点）：フリー（パネルのフリーカメラと同じ入れ方）・オート・定点（オートもフリーも切る）を切りかえる")
         }
+        do {   // 殻の網目の点：設定（@Published）と sin・cos を頂点の輪の外へ出しても、前の式（頂点ごとに sin・cos）と 1 ビットも変わらない（極 y・極 z）。
+            //   頂点ごとに設定を読むと 50 万頂点で 0.5 秒かかり、新しい窓の最初の 1 コマ（ダイブの出入り）で固まっていた。作る時間も見る
+            let stPt = HyperLabState()
+            if let rPt = HyperLabRenderer(side: .right, state: stPt, view: nil) {
+                var samePt = true, nPt = 0, msPt = 1e9
+                for pz in [false, true] {
+                    stPt.gridPoleZ = pz
+                    let tb = CACurrentMediaTime(); rPt.buildRight(); msPt = min(msPt, (CACurrentMediaTime() - tb) * 1000)
+                    let famsPt = stPt.coordModel == 6 ? [(k: 3, list: rPt.layerList(stPt.layersNow))] : rPt.shellFams(left: false), MP = rPt.rMesh
+                    var ref: [SIMD4<Float>] = []
+                    for (k, list) in famsPt { for (r, w, _) in list { for i in 0...MP { let th = Double(i) / Double(MP) * .pi; for j in 0...MP {
+                        let ph = Double(j) / Double(MP) * 2 * .pi
+                        var v = SIMD4<Float>(Float(-r * sin(th) * cos(ph)), Float(r * cos(th)), Float(r * sin(th) * sin(ph)), Float(w))
+                        if pz { v = SIMD4<Float>(v.x, -v.z, v.y, v.w) }
+                        if k != 3 { let sw = v[k]; v[k] = v[3]; v[3] = sw }
+                        ref.append(v)
+                    } } } }
+                    guard let bufPt = rPt.rBase, bufPt.length == ref.count * MemoryLayout<SIMD4<Float>>.stride else { samePt = false; continue }
+                    let pp = bufPt.contents().bindMemory(to: SIMD4<Float>.self, capacity: ref.count)
+                    for i in ref.indices where pp[i] != ref[i] { samePt = false; break }
+                    nPt += ref.count
+                }
+                stPt.gridPoleZ = false
+                check(samePt && nPt > 10000 && msPt < 150, String(format: "殻の網目の点：前の式と 1 ビットも変わらない（%d 点・極 y と極 z）・形づくり %.0f ms", nPt, msPt))
+            }
+        }
+        do {   // 文字の絵：新しい窓は、ほかの窓が作った札の絵を借りる（同じ絵）
+            let stL = HyperLabState()
+            if let la = HyperLabRenderer(side: .right, state: stL, view: nil), let lb = HyperLabRenderer(side: .left, state: stL, view: nil) {
+                let ta = la.labelTexture("確かめ ⑯", SIMD3<Float>(1, 0.5, 0.2)), tb = lb.labelTexture("確かめ ⑯", SIMD3<Float>(1, 0.5, 0.2))
+                check(ta != nil && ta === tb, "文字の絵を全部の窓で使い回す（新しい窓は作り直さない）")
+            }
+        }
+        do {   // 窓を作り直しても（ダイブの出入り）、シェーダーとパイプラインは使い回す（毎回ソースから組み立てて、入れかえの瞬間に 0.3〜0.7 秒止まっていた）
+            let stG = HyperLabState()
+            let t0 = CACurrentMediaTime()
+            let ra = HyperLabRenderer(side: .right, state: stG, view: nil)
+            let t1 = CACurrentMediaTime()
+            let rb = HyperLabRenderer(side: .left, state: stG, view: nil)
+            let t2 = CACurrentMediaTime()
+            let same = ra != nil && rb != nil && ra!.opaquePipe === rb!.opaquePipe && ra!.cometPipe === rb!.cometPipe && ra!.ringMesh === rb!.ringMesh
+            check(same && (t2 - t1) < 0.08, String(format: "窓を作り直しても シェーダーを使い回す（同じパイプライン・作るのに %.0f ms と %.0f ms）", (t1 - t0) * 1000, (t2 - t1) * 1000))
+        }
+        do {   // 投影（新）の点の写し方を 1 コマ 1 回の覚えにしても、点ごとに求め直す前の写し方と同じ所（傾き・遠近・ずらし・4D 変身の回転つき）。コマが変わると覚え直す
+            let stP = HyperLabState(); stP.hide3 = 2
+            if let rp = HyperLabRenderer(side: .left, state: stP, view: nil) {
+                var err = 0.0, n = 0
+                for (lz, persp) in [(3, false), (3, true), (8, true), (8, false)] {
+                    stP.lzw = lz; stP.lPersp = persp; stP.zw = 0.7; stP.yaw = -0.4; stP.pitch = 0.3; stP.roll = 0.2
+                    let ca = cos(0.5), sa = sin(0.5)                                  // 4D 変身の回転（X-W 面で 0.5）
+                    stP.extraR = simd_double4x4(columns: (SIMD4<Double>(ca, 0, 0, sa), SIMD4<Double>(0, 1, 0, 0), SIMD4<Double>(0, 0, 1, 0), SIMD4<Double>(-sa, 0, 0, ca)))
+                    rp.p3Serial &+= 1; rp.p3Live = true
+                    for i in 0..<60 {
+                        let t = Double(i)
+                        let p = simd_normalize(SIMD4<Double>(sin(t * 1.3 + 0.1), cos(t * 0.7 + 0.4), sin(t * 2.1 + 1.0), cos(t * 1.7 + 0.2)))
+                        err = max(err, simd_distance(rp.p3Place(p), rp.p3PlaceSlow(p))); n += 1
+                    }
+                    rp.p3Live = false
+                }
+                stP.extraR = matrix_identity_double4x4
+                check(err < 1e-9, String(format: "投影（新）の点の写し方を 1 コマ 1 回に：前の写し方と同じ所（%d 点・ずれ %.1e）", n, err))
+            }
+        }
         do {                                                             // 潰した時の遠近（玉ねぎ）：潰すと、捨てた z の向きの深さで殻ごと camW／(camW − 深さ) 倍。潰していない時・アナロジーを捨てるモードでは変わらない
             let st = HyperLabState(); st.lzw = 3; st.hide3 = 2
             if let r = HyperLabRenderer(side: .left, state: st, view: nil) {

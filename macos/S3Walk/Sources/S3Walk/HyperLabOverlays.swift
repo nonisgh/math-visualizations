@@ -306,6 +306,11 @@ extension HyperLabRenderer {
     func labelTexture(_ s: String, _ col: SIMD3<Float>, math: Bool = true, serif: Bool = false) -> MTLTexture? {
         let key = "\(s)|\(col)|\(math)|\(serif)"
         if let t = labelTex[key] { return t }
+        let gkey = "\(device.registryID)|" + key
+        Self.labelLock.lock(); let shared = Self.labelShared[gkey]; Self.labelLock.unlock()
+        if let shared { labelTex[key] = shared; return shared }
+        let tLabel = CACurrentMediaTime()
+        defer { if HyperLabState.swapLogOn && Thread.isMainThread { Self.labelN += 1; Self.labelMs += (CACurrentMediaTime() - tLabel) * 1000 } }
         let size: CGFloat = 96
         let name = ["KaTeX_Math-Italic", "STIXTwoText-Italic", "Georgia-Italic"].first { (CTFontCopyPostScriptName(CTFontCreateWithName($0 as CFString, 12, nil)) as String) == $0 } ?? "Georgia-Italic"
         // 軸の名前は数式の斜体、目印の番号と ✓ はふつうの太字（数式の書体だと ✓ が √ のように見える）
@@ -341,6 +346,10 @@ extension HyperLabRenderer {
         guard let tex = device.makeTexture(descriptor: d) else { return nil }
         tex.replace(region: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0, withBytes: px, bytesPerRow: W * 4)   // 記憶の 1 行目が絵の上（そのまま送る）
         labelTex[key] = tex
+        Self.labelLock.lock()
+        if Self.labelShared.count > 600 { Self.labelShared.removeAll() }   // 上限（窓ごとの覚えは残るので、描いている札は消えない）
+        Self.labelShared[gkey] = tex
+        Self.labelLock.unlock()
         return tex
     }
     /// 描いた絵 src を、鏡を広げながら dst へ

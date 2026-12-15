@@ -1508,18 +1508,27 @@ final class HyperLabState: ObservableObject {
     }
     /// 確かめ用：切りかえの間だけ、毎コマの間隔を覚えて、終わったら S3_CAM_LOG の横のファイルへ足す
     private static let zoomLog = ProcessInfo.processInfo.environment["S3_CAM_LOG"].map { $0 + ".zoom" }
+    /// 確かめ用：切りかえの間に、時間のかかった仕事（窓を作る・描く）を覚えて、その コマの行に書き足す
+    static let swapLogOn = ProcessInfo.processInfo.environment["S3_CAM_LOG"] != nil
+    static var swapNotes: [String] = []
+    static func swapNote(_ what: String, since t0: Double, over: Double = 0.012) {
+        guard swapLogOn else { return }
+        let ms = (CACurrentMediaTime() - t0) * 1000
+        if ms >= over * 1000 { swapNotes.append(String(format: "%@ %.0f", what, ms)); if swapNotes.count > 40 { swapNotes.removeFirst(swapNotes.count - 40) } }
+    }
     private var zoomLines: [String] = [], zoomT = 0.0
     private func logZoom(_ dt: Double) {
         guard let path = Self.zoomLog else { return }
         let now = CACurrentMediaTime()
         if paneBusy || demoOn || (diveT != 0 && diveT != 1) {
-            zoomLines.append(String(format: "%.3f 間隔 %.0f dt %.0f 寄り %.4f 順 %d 細かさ %.3f", now, (now - zoomT) * 1000, dt * 1000, diveT, paneStep, Self.renderK))
+            zoomLines.append(String(format: "%.3f 間隔 %.0f dt %.0f 寄り %.4f 順 %d 細かさ %.3f", now, (now - zoomT) * 1000, dt * 1000, diveT, paneStep, Self.renderK)
+                             + (Self.swapNotes.isEmpty ? "" : " ｜ " + Self.swapNotes.joined(separator: "・")))
         } else if !zoomLines.isEmpty {
             let text = (zoomLines + ["---"]).joined(separator: "\n") + "\n"; zoomLines = []
             if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
             if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
         }
-        zoomT = now
+        zoomT = now; Self.swapNotes = []
     }
     /// 確かめ用（環境変数 S3_SEE_DEMO）：起動の 3 秒あとに 1 度だけ、ダイブに入る（シースルーを実際の画面で見る）
     private static var seeDemoT = ProcessInfo.processInfo.environment["S3_SEE_DEMO"] != nil ? CACurrentMediaTime() + 3 : Double.infinity

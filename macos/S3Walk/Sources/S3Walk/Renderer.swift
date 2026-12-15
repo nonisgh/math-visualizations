@@ -1377,6 +1377,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { drawSize = size }
 
     func draw(in view: MTKView) {
+        let t0 = CACurrentMediaTime()
+        drawBody(in: view)
+        HyperLabState.swapNote("描くさんぽの窓", since: t0)
+    }
+    func drawBody(in view: MTKView) {
         let now = CACurrentMediaTime(); gapRun = max(gapRun, (now - lastT) * 1000); drawT = now
         if HyperLabState.pauseNow { lastT = now }                         // 一時停止：歩く計算は進めない（絵は変わった時だけ描き直す。ダイブで大きさが変わっても描ける）
         else if !HyperLabState.walkShut || now - lastT > 0.12 {                 // さんぽの窓を止めている間は driveIfIdle が進める（超球の画面も止まっていたら、ここで）
