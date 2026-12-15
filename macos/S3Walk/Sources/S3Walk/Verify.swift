@@ -266,9 +266,9 @@ enum Verify {
                 stW.pressRightW(); let a2: Double = toZ()
                 stW.pressRightW(); let a3: Double = toZ()
                 stW.pressRightW(); let a4: Double = toZ()
-                stW.pressRightAxis(2); let a5: Double = toZ()
-                let ok: Bool = abs(a1 - 90) < 1e-6 && abs(abs(a2) - 180) < 1e-6 && abs(a3 + 90) < 1e-6 && abs(a4) < 1e-6 && abs(a5 - z0) < 1e-6
-                check(ok, String(format: "w の札：z のあとは Z-W を ＋90° ずつ続ける（%.0f → %.0f → %.0f → %.0f、z で元の %.0f）", a1, a2, a3, a4, a5))
+                stW.pressRightAxis(2, back: true); let a5: Double = toZ()
+                let ok: Bool = abs(a1 - 90) < 1e-6 && abs(abs(a2) - 180) < 1e-6 && abs(a3 + 90) < 1e-6 && abs(a4) < 1e-6 && abs(a5 + 90) < 1e-6 && z0 == 0
+                check(ok, String(format: "w の札：z のあとは Z-W を ＋90° ずつ続ける（%.0f → %.0f → %.0f → %.0f、⇧ z で %.0f）", a1, a2, a3, a4, a5))
             }
             do {   // 走っている大円を見せる：前に走った円（gcRide）が残っていても、自分の道（大円のプリセット）の間は 今の弧の大円を使う（アナで重なっても取りちがえない）
                 if let rr = Renderer(device: MTLCreateSystemDefaultDevice()!) {
@@ -565,7 +565,7 @@ enum Verify {
             st.setAnalogy(false); let off = st.wHide && !st.analogyOn
             st.reset(); let resetOff = st.wHide && st.wHideK() == 1
             st.pressRightAxis(2); let zShow = st.wHide && st.swapAxis == 2          // z の札は 全体の Z-W だけ：表示の形（wHide）はトグルのまま
-            st.pressRightAxis(2); let zBack = st.wHide && st.swapAxis == -1
+            st.pressRightAxis(2, back: true); let zBack = st.wHide && st.swapAxis == 2
             st.pressRightAxis(2); st.pressRightAxis(0); let xFromZ = st.wHide && st.swapAxis == 0
             st.setAnalogy(true); st.reset(); let on = !st.wHide && st.analogyOn && st.wHideK() == 0
             check(off && resetOff && zShow && zBack && xFromZ && on, "3D球アナロジー：切ると z を消した形・初期位置もその形・z の札で一時的にアナロジーへ、もう一度で戻す・入れると元の形")
@@ -612,15 +612,16 @@ enum Verify {
         do {                                                             // 右の札で w と入れかえる：x・y は全体の W-X・W-Y を ＋90°（もう一度で戻す）、z は右だけ
             let st = HyperLabState(); st.lzw = 0; st.wxDeg = 30
             func run(_ s: Double) { let t1 = CACurrentMediaTime() + s; while CACurrentMediaTime() < t1 { st.swapStep(); usleep(5000) }; st.swapStep() }
-            st.pressRightAxis(0); run(0.7); let xOn = abs(st.wxDeg - 90) < 1e-6 && st.swapAxis == 0
-            st.pressRightAxis(0); run(0.7); let xBack = abs(st.wxDeg - 30) < 1e-6 && st.swapAxis == -1
+            st.pressRightAxis(0); run(0.7); let xOn = abs(st.wxDeg - 120) < 1e-6 && st.swapAxis == 0
+            st.pressRightAxis(0); run(0.7); let x2 = abs(st.wxDeg + 150) < 1e-6
+            st.pressRightAxis(0, back: true); st.pressRightAxis(0, back: true); run(0.7); let xBack = abs(st.wxDeg - 30) < 1e-6 && st.swapAxis == 0 && x2
             let tilt0 = (st.pitch, st.roll)
             let zw0 = st.wzDeg
-            st.pressRightAxis(2); run(0.7); let zOn = !st.wHide && abs(st.wzDeg - 90) < 1e-6 && st.swapAxis == 2 && st.pitch == tilt0.0 && st.roll == tilt0.1   // z は全体の Z-W を ＋90°（表示の形・ほかの傾きはそのまま）
+            st.pressRightAxis(2); run(0.7); let zOn = !st.wHide && abs(st.wzDeg - remainder(zw0 + 90, 360)) < 1e-6 && abs(st.wxDeg - 30) < 1e-6 && st.swapAxis == 2 && abs(st.pitch - tilt0.0) < 1e-9 && abs(st.roll - tilt0.1) < 1e-9   // （x を 30° へ戻し直すので 1e-16 ほどの丸めは許す）z は全体の Z-W を ＋90°（表示の形・ほかの傾きはそのまま）
             st.pressRightAxis(1); run(0.7); let zToY = !st.wHide && abs(st.wzDeg - zw0) < 1e-6 && abs(st.wyDeg - 90) < 1e-6 && st.swapAxis == 1      // 入れかえ中にほかの札：前を戻してから
-            st.pressRightAxis(1); run(0.7); let yBack = abs(st.wyDeg) < 1e-6 && st.swapAxis == -1
-            st.lzw = 5; st.pressRightAxis(2); let zNo = !st.wHide && st.swapAxis == -1 && abs(st.wzDeg - zw0) < 1e-6      // z の入れかえのない見せ方では押せない
-            check(xOn && xBack && zOn && zToY && yBack && zNo, "右の札で w と入れかえ：x を押すと W-X ＋90°・もう一度で元の 30°・z は右だけ（左の傾きはそのまま）・入れかえ中に y を押すと z を戻して W-Y ＋90°・押せない見せ方では z は何もしない")
+            st.pressRightAxis(1, back: true); run(0.7); let yBack = abs(st.wyDeg) < 1e-6 && st.swapAxis == 1
+            st.lzw = 5; st.pressRightAxis(2); let zNo = !st.wHide && st.swapAxis == 1 && abs(st.wzDeg - zw0) < 1e-6      // z の入れかえのない見せ方では押せない
+            check(xOn && xBack && zOn && zToY && yBack && zNo, "右の札で w と入れかえ：x を押すたびに W-X ＋90°（30 → 120 → −150）・⇧ で −90° ずつ元の 30°・z は右だけ（左の傾きはそのまま）・入れかえ中に y を押すと z を戻して W-Y ＋90°・押せない見せ方では z は何もしない")
         }
         do {                                                             // 数字の欄：記号・単位は欄の外、「-0」は「0」
             let a = HLSlider.split("%+.0f°/秒"), b = HLSlider.split("×%.1f"), c = HLSlider.split("%.0f%%"), d = HLSlider.split("%.2f 秒")
@@ -936,6 +937,33 @@ enum Verify {
             }
             r.resetNorth()
             check(fixedOK, "壊れた体の向きが保存されていても、読み直す時に今いる所から作り直す")
+        }
+        do {   // 線に見せる「まん中で重なる」：アナを通る円（W-X・仰角 45°・ななめ）で、アナとカタが線のまん中にピタッと重なる（4D の目がアナの真正面）
+            let sg = HyperLabState(); sg.gcUp = 3; sg.gcVar = 0
+            var worst = 0.0
+            let c45 = cos(Double.pi / 4), s45 = sin(Double.pi / 4)
+            let dirs: [SIMD4<Double>] = [SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(c45, 0, s45, 0), simd_normalize(SIMD4<Double>(0.3, -0.5, 0.7, 0))]
+            for d in dirs {
+                let ring = RingS3(c: SIMD4<Double>(0, 0, 0, 0), e1: SIMD4<Double>(0, 0, 0, 1), e2: d, rho: 1)
+                let t = sg.gcLineTarget(ring), gg = SIMD4<Double>(t[0], t[1], t[2], t[3])
+                for p in [SIMD4<Double>(0, 0, 0, 1), SIMD4<Double>(0, 0, 0, -1)] {
+                    let v = sg.rot4(p, gg); worst = max(worst, simd_length(SIMD3<Double>(v.x, v.y, v.z)))
+                }
+            }
+            sg.gcUp = 0                                                     // 正面方向 x：W-X の円なら x の極と反対の極がまん中で重なる
+            let tx = sg.gcLineTarget(RingS3(c: SIMD4<Double>(0, 0, 0, 0), e1: SIMD4<Double>(0, 0, 0, 1), e2: SIMD4<Double>(1, 0, 0, 0), rho: 1)), gx = SIMD4<Double>(tx[0], tx[1], tx[2], tx[3])
+            for p in [SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(-1, 0, 0, 0)] { let v = sg.rot4(p, gx); worst = max(worst, simd_length(SIMD3<Double>(v.x, v.y, v.z))) }
+            check(worst < 1e-6, String(format: "線に見せる：正面方向 w・x で、その極と反対の極が線のまん中で重なる（4 つの円・ずれ %.1e）", worst))
+        }
+        do {   // ダイブの出入りの知らせ：切りかえの途中はパネル全体（st）には知らせず、窓の並び（paneVis）だけ。終わりに 1 回だけパネルにも
+            let sv = HyperLabState(); var nSt = 0, nVis = 0
+            let c1 = sv.objectWillChange.sink { _ in nSt += 1 }, c2 = sv.paneVis.objectWillChange.sink { _ in nVis += 1 }
+            sv.diveOn = true; nSt = 0
+            var steps = 0
+            while (sv.paneBusy || sv.diveT != 1) && steps < 2000 { sv.tickDive(1.0 / 60); steps += 1 }
+            let stIn = nSt, visIn = nVis
+            c1.cancel(); c2.cancel()
+            check(stIn == 1 && visIn >= 3 && sv.paneDive, "ダイブの出入りの知らせ：パネル全体へは終わりに 1 回だけ（\(stIn) 回）・窓の並びへ \(visIn) 回")
         }
         // 切りかえの順番：左をすばやく黒くする → 右の画面が変わる → 左の中身を入れかえて出す。ぱっと切りかえる時も左は黒を通る
         do {

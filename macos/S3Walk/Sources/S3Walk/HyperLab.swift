@@ -17,10 +17,11 @@ struct HyperLabView: View {
         VStack(spacing: 0) {
             if st.mainBarOn && !st.panelHidden, let bar = HyperLabState.mainBar { bar(st) }   // パネルを隠す時は、上のメインメニューも隠す
             // 並び：3 つの時は［左上・左下・右］、さんぽの景色を出さない時は［左・右］（order の順。⟳ で回す）
-            let items = st.orderNow.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
             // 仕切りはドラッグで動かせる（位置は保存。ダブルクリックで半分に）。景色の画面を小さくすると、描く画素もそのぶん減って軽くなる
             HStack(spacing: 0) {
-            HLSplitK(a: st.splitA) { sk in GeometryReader { g in
+            HLSplitK(a: st.splitA, v: st.paneVis) { sk in GeometryReader { g in
+                // 並びは この中で決める（ダイブの出入りの知らせ paneVis で、ここだけ描き直す）
+                let items = st.orderNow.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
                 let W = max(1, g.size.width), H = max(1, g.size.height), bar: CGFloat = 5
                 let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), naviPos = items.count == 3 ? (items[0] == 0 ? 0 : items[1] == 0 ? 1 : 2) : (items.first == 0 && items.count > 1 ? 0 : 2), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk, navi: naviPos))))
                 // 右のパネルを透かして重ねている時：右の端の画面が 4D の超球なら、かくれる横の割合を渡す（超球を左へ寄せて、入らなければ小さく）
@@ -357,8 +358,8 @@ struct HyperLabView: View {
                         for (k, p) in HyperLabState.rightAxisHit where (k <= 2 && (k != 2 || st.zSwapOK)) || k == 3 { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
                         let ah = st.diveT <= 0.05 ? st.axArrowHitD(v.location) : nil
                         if let h = ah, best < 0 || (bd > 22 && h.d < bd) { st.axSelToggle(h.k) }   // 矢印（矢じりも）のクリック：回す軸を選ぶ・外す。文字の上（22 ピクセル以内）はいつも文字（z のアナロジーの切りかえ・w との入れかえ）
-                        else if best == 3 { st.pressRightW() }      // w：直前の組み合わせの回転を ＋90° 続ける
-                        else if best >= 0 { st.pressRightAxis(best) }
+                        else if best == 3 { st.pressRightW(back: HyperLabState.shiftDown()) }      // w：直前の組み合わせの回転を ＋90° 続ける（⇧ で −90°）
+                        else if best >= 0 { st.pressRightAxis(best, back: HyperLabState.shiftDown()) }   // 押すたびに ＋90°（⇧ で −90°）
                         else { st.axSelClear() }                     // 矢印以外の所：選ぶのをやめる
                         return
                     }

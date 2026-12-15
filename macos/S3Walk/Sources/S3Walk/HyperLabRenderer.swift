@@ -1335,6 +1335,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if HyperLabState.swapLogOn {
             let kind = mapOnly ? "地図窓" : overview ? (ovMotion ? "下の地図" : "自分地図") : diveWipe ? (wipeFirst ? "1人称" : "ダイブ画面") : side == .left ? "左の球" : "右の超球"
             HyperLabState.swapNote("描く" + kind, since: t0)
+            if mainPane { HyperLabState.drawEndT = CACurrentMediaTime() }
             if Self.labelN > 0 { HyperLabState.swapNotes.append(String(format: "文字の絵 %d 個 %.0f", Self.labelN, Self.labelMs)); Self.labelN = 0; Self.labelMs = 0 }
         }
     }

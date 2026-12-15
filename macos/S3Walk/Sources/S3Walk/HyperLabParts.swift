@@ -442,10 +442,13 @@ struct HLMeterLabel: View {
 }
 /// 赤玉・紫玉の交差で、左の列の仕切りをゆっくり下げる量（0〜1）。パネル全体を描き直さないよう、ここだけ見る
 final class HLSplitAnim: ObservableObject { @Published var k = 0.0 }
+/// ダイブの出入りで窓の並びだけが変わった：窓の並び（HLSplitK の中）だけを描き直す知らせ（パネル全体は描き直さない）
+final class HLPaneVis: ObservableObject {}
 struct HLSplitK<C: View>: View {
     @ObservedObject var a: HLSplitAnim
+    @ObservedObject var v: HLPaneVis
     let c: (Double) -> C
-    init(a: HLSplitAnim, @ViewBuilder c: @escaping (Double) -> C) { self.a = a; self.c = c }
+    init(a: HLSplitAnim, v: HLPaneVis, @ViewBuilder c: @escaping (Double) -> C) { self.a = a; self.v = v; self.c = c }
     var body: some View { c(a.k) }
 }
 /// 周回（右の画面の隅に小さく）

@@ -633,8 +633,9 @@ extension HyperLabRenderer {
             let glow = glowIdx.contains(ii), col = glow ? simd_mix(col0, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: 0.55)) : col0   // 光らせる札は白っぽく明るく
             guard let tex = labelTexture(s, col) else { continue }
             var c = c0
-            let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * (overview ? 0.72 : 1) * (glow ? 1.45 : 1), wid = hgt * Double(tex.width) / Double(tex.height)   // 画面の上でだいたい同じ大きさに（地図は小さめ）
-            let rx = Rv * (wid / 2 * mirrorX), uy = Uv * (hgt / 2)
+            let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * (overview ? 0.72 : 1), wid = hgt * Double(tex.width) / Double(tex.height)   // 画面の上でだいたい同じ大きさに（地図は小さめ）
+            let rx = Rv * (wid / 2 * mirrorX), uy = Uv * (hgt / 2)      // 置き場所は光らせない大きさで決める（指すと大きくなって ずれ、指から外れて ちらつかないように）
+            let gk: Double = glow ? 1.45 : 1, rxD = rx * gk, uyD = uy * gk   // 光らせる札は、決めた場所を中心に大きく描くだけ
             func ndc(_ p: SIMD3<Double>) -> SIMD2<Double>? { let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(p), 1); return q.w > 1e-4 ? SIMD2(Double(q.x / q.w), Double(q.y / q.w)) : nil }
             // 右の札が軸の根もと（画面の真ん中のアナ極の星）に重なる時（軸がこちらを向いている。初期位置の z など）：右下へずらして見える所に
             if side == .right && !overview && dvT <= 0 && rightItem[ii] != nil, let n0 = ndc(c), let nz = ndc(.zero), simd_distance(n0, nz) < 0.09 {
@@ -662,7 +663,7 @@ extension HyperLabRenderer {
                 if q.w > 1e-4 { HyperLabState.leftAxisHit[hitKey] = CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) }
             }
             func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
-            var q = [lv(c - rx - uy, [0, 1]), lv(c + rx - uy, [1, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx - uy, [0, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx + uy, [0, 0])]
+            var q = [lv(c - rxD - uyD, [0, 1]), lv(c + rxD - uyD, [1, 1]), lv(c + rxD + uyD, [1, 0]), lv(c - rxD - uyD, [0, 1]), lv(c + rxD + uyD, [1, 0]), lv(c - rxD + uyD, [0, 0])]
             e.setVertexBytes(&q, length: MemoryLayout<HLLabelVert>.stride * 6, index: 0); e.setFragmentTexture(tex, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         }

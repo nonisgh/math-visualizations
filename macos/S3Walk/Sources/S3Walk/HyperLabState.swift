@@ -96,30 +96,31 @@ final class HyperLabState: ObservableObject {
     var swapTw: [SwapTween] = []
     /// z の入れかえができる見せ方か（右だけ W-Z を回す見せ方。ほかの見せ方では z の札は押せない）
     var zSwapOK: Bool { [0, 1, 2, 4].contains(lzw) || (p3 && hide3 == 2) }
-    func pressRightAxis(_ k: Int) {
+    /// 札を押すたびに ＋90°（back＝⇧ クリックで −90°）。ほかの札を押すと、前の入れかえを戻してから
+    func pressRightAxis(_ k: Int, back: Bool = false) {
         guard (0...2).contains(k), k != 2 || zSwapOK else { return }
         //   z も x・y と同じく 全体の Z-W を ＋90°（wzDeg。アナ極を z の先へ。左の 3D 球もいっしょに回る：アナロジーを入れていれば縦に潰れ、切っていれば w が消える）。
         //   左の表示の形（札の名前・⇧ で潰す軸）は 3D球アナロジーのトグルだけが切りかえる（前は z の札がトグルと同じ wHide も切りかえていた。2026-12-15）
         let prev = swapAxis
         swapLast = k
-        if prev >= 0 {                                                   // 前の入れかえを戻す
+        if prev >= 0 && prev != k {                                      // ほかの札の入れかえを戻す
             swapTween(prev, swapKeep)
             swapAxis = -1
         }
-        if prev != k {
-            swapAxis = k
-            swapKeep = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg; swapTween(k, 90)
-        }
+        let now: Double = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg
+        let cur: Double = swapTw.last(where: { $0.axis == k })?.to ?? now   // 回っている途中なら、行き先から続ける
+        if swapAxis != k { swapAxis = k; swapKeep = now }
+        swapTween(k, remainder(cur + (back ? -90 : 90), 360))
         bump()
     }
     /// w の札：直前に組み合わせた軸（x・y・z）との回転を、さらに ＋90° 続ける（z で 90° のあと w で 180°・270°・360°）。その軸の札で元の角度に戻る
-    func pressRightW() {
+    func pressRightW(back: Bool = false) {
         let k = swapAxis >= 0 ? swapAxis : swapLast
         guard (0...2).contains(k), k != 2 || zSwapOK else { return }
         let now: Double = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg
         let cur: Double = swapTw.last(where: { $0.axis == k })?.to ?? now   // 回っている途中なら、行き先から続ける
         if swapAxis < 0 { swapAxis = k; swapKeep = now }
-        swapTween(k, remainder(cur + 90, 360))
+        swapTween(k, remainder(cur + (back ? -90 : 90), 360))
         bump()
     }
     func swapTween(_ k: Int, _ to: Double) {
@@ -224,6 +225,14 @@ final class HyperLabState: ObservableObject {
     func zwEyeNow() -> Double { eyeValue(zwEyeOn || zwMorph != 0) }
     /// 左の球の x・y の札の画面の位置（0〜1、左上が 0）と、左の画面の大きさ（クリックで軸を化けさせる）
     static var leftAxisHit: [Int: CGPoint] = [:]
+    /// ⇧ を押しながらのクリックか（iPad はいつも false）
+    static func shiftDown() -> Bool {
+        #if os(macOS)
+        return NSEvent.modifierFlags.contains(.shift)
+        #else
+        return false
+        #endif
+    }
     static var leftViewSize = CGSize.zero
     static var rightAxisHit: [Int: CGPoint] = [:]                    // 右の超球の札の画面の位置（0〜1。押して w と入れかえる）
     static var rightArrowSeg: [Int: (CGPoint, CGPoint)] = [:]        // 右の超球の矢印の画面の線分（0〜1。根もと → 先。つかんで回す）
@@ -734,8 +743,16 @@ final class HyperLabState: ObservableObject {
             let v: SIMD4<Double> = rot4(x, gg), s: Double = cw / max(0.05, cw - v.w)
             return SIMD3<Double>(v.x, v.y, v.z) * s
         }
-        for kk in 0..<90 {
-            let ph: Double = Double(kk) / 90 * 2 * .pi
+        // まん中で重ねる：4D の目を、円の上でいちばん「上の軸」（w↑ ならアナ）に近い点の真正面に置く。
+        //   その点と反対の点（アナを通る円なら アナとカタ）が、線のまん中でピタッと重なる（初期位置で見た時と同じ）。ほかの角度はバリエーションに残す
+        var phs: [(ph: Double, bonus: Double)] = (0..<90).map { (Double($0) / 90 * 2 * .pi, 0.0) }
+        var eu = SIMD4<Double>(0, 0, 0, 0); eu[gcUp >= 3 ? 3 : max(0, gcUp)] = 1          // ふだん（4）も w
+        let pxU: Double = simd_dot(eu, g.e1), pyU: Double = simd_dot(eu, g.e2)
+        if pxU * pxU + pyU * pyU > 1e-12 {
+            let f0: Double = atan2(pyU, pxU)
+            phs += [(f0, 2.0), (f0 + .pi, 1.9)]                                            // 上の軸の点を正面に（反対の点を正面にするのは次点）
+        }
+        for (ph, bonus) in phs {
             let rr: SIMD4<Double> = g.c + g.e1 * (k * cos(ph)) + g.e2 * (k * sin(ph))
             let r: SIMD4<Double> = simd_normalize(rr)
             for gg in gcSolveAll(r) {
@@ -755,7 +772,7 @@ final class HyperLabState: ObservableObject {
                     var n: SIMD3<Double> = u1 * cos(fq) + u2 * sin(fq)
                     if gcBack { n = -n }
                     let vp: Double = asin(max(-1, min(1, n.y))), vy: Double = atan2(n.x, n.z)
-                    let up: Double = gcUpScore(gg, n), sc: Double = up + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0) - (gcBack ? 0 : 0.01 * fq)
+                    let up: Double = gcUpScore(gg, n), sc: Double = up + bonus + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0) - (gcBack ? 0 : 0.01 * fq)
                     cands.append((sc, up, r, [gg[0], gg[1], gg[2], gg[3], vy, vp]))
                     if sc > bestS { bestS = sc; best = [gg[0], gg[1], gg[2], gg[3], vy, vp] }
                 }
@@ -863,8 +880,8 @@ final class HyperLabState: ObservableObject {
         let u: Double = min(1, max(0, (CACurrentMediaTime() - tw.t0) / 1.6)), e: Double = u * u * (3 - 2 * u)
         var v: [Double] = []
         for k in 0..<6 { let d: Double = remainder(tw.to[k] - tw.from[k], 2 * .pi); v.append(tw.from[k] + d * e) }
+        if u >= 1 { gcTw = nil; v = v.map { remainder($0, 2 * .pi) } }   // 着いたら −180°〜180° に戻す（向きは同じ。数字だけが 490° などに積み上がらないように）
         gcSet(v)
-        if u >= 1 { gcTw = nil }
         version &+= 1
     }
     @Published var moonInner = true                                   // クレーターの穴から殻の内側を見せる：穴ごしに見える殻を濃く、内側の面（裏を向けた面）はおわんの内側の色に
@@ -1263,6 +1280,7 @@ final class HyperLabState: ObservableObject {
     @Published var autoCam = true                                     // オートカメラ（ズームの三人称）：ゆっくり周りを漂い、曲がる時は外側へ回り込む（よく見える角度へ）
     @Published var splitX = 0.5                                       // 画面の仕切り：左の列の幅（窓の幅に対して）
     let splitA = HLSplitAnim()
+    let paneVis = HLPaneVis()                                         // ダイブの出入りの知らせ（窓の並びだけ描き直す。パネル全体の objectWillChange は 1 回約 40 ms）
     var ovDragYaw = 0.0, ovDragPitch = 0.0, ovDragging = false, ovDragT = 0.0   // 下の地図を手で回した分（離すと、少し待って元へ戻る）
     /// 自分地図を手で少し回した分（3D の見る向きだけ。4D の向き＝地図の中身は変えない）。自分が玉のまん中（奥）にいるのを確かめるため。
     ///   離すと 0.5 秒待って、ゆっくり元（真正面）へ戻る。naviLive：自分地図が出ている間（地図の窓のドラッグが これを回す）
@@ -1484,26 +1502,26 @@ final class HyperLabState: ObservableObject {
     /// 切りかえの順番：左の窓をすばやく黒くする → 右の画面が変わる → 左の中身を入れかえて出す。ぱっと切りかえる時は、右がリゾルブする間に左が同じように黒を通る
     private func tickPane(_ dt: Double) {
         let zooming = !diveManual && diveT != (diveOn ? 1 : 0)
-        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; objectWillChange.send() } else { paneDrawn = true } }
+        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
         switch paneStep {
         case 0: if paneDue { paneStep = 1 } else { swapPane() }
         case 1:
             paneCover = min(1, paneCover + dt / Self.paneOut)
             if paneCover == 1 {
                 paneStep = 2; paneT = 0
-                if seeThrough && zooming { paneSee = true; paneSeeA = 1; paneSeeB = 0; objectWillChange.send() }   // 黒の上に重ねて、黒から少しずつ見せる
+                if seeThrough && zooming { paneSee = true; paneSeeA = 1; paneSeeB = 0; paneVis.objectWillChange.send() }   // 黒の上に重ねて、黒から少しずつ見せる
             }
         case 2:
             paneT += dt; if paneT > 0.1 { Self.paneFreezeNow = true }          // 黒が画面に出てから、左の窓を描くのをやめて右の画面へ力を回す
             if paneSee { paneSeeB = min(Self.seeBright, paneSeeB + dt / 0.9) }
             if !zooming { paneStep = 3; paneT = 0; Self.paneFreezeNow = false; swapPane() }
         case 3:                                                                // 新しい窓の最初の絵ができたら、すぐ出す
-            paneT += dt; if paneDrawn || paneT > 0.3 { paneStep = 4; objectWillChange.send() }
+            paneT += dt; if paneDrawn || paneT > 0.3 { paneStep = 4; paneVis.objectWillChange.send() }
         default:
             paneCover = max(0, paneCover - dt / Self.paneIn)
-            if paneSee { paneSee = false; objectWillChange.send() }
+            if paneSee { paneSee = false; paneVis.objectWillChange.send() }
             paneSeeA = max(0, paneSeeA - dt / Self.seeOut)
-            if paneCover == 0 && paneSeeA == 0 { paneStep = 0; paneSeeB = 0; objectWillChange.send() }   // 終わったら並びを決め直す（orderNow）
+            if paneCover == 0 && paneSeeA == 0 { paneStep = 0; paneSeeB = 0; paneVis.objectWillChange.send(); objectWillChange.send() }   // 終わった：パネル（寄りのつまみ）もここで 1 回   // 終わったら並びを決め直す（orderNow）
         }
     }
     /// 確かめ用：切りかえの間だけ、毎コマの間隔を覚えて、終わったら S3_CAM_LOG の横のファイルへ足す
@@ -1511,6 +1529,16 @@ final class HyperLabState: ObservableObject {
     /// 確かめ用：切りかえの間に、時間のかかった仕事（窓を作る・描く）を覚えて、その コマの行に書き足す
     static let swapLogOn = ProcessInfo.processInfo.environment["S3_CAM_LOG"] != nil
     static var swapNotes: [String] = []
+    static var drawEndT = 0.0, idleObsOn = false
+    /// 確かめ用：大きな画面を描き終えてから、メインの係が手すきになるまで（SwiftUI の描き直し・並べ直し・画面への送り）を「あと片付け」として測る
+    static func idleObsInstall() {
+        guard swapLogOn, !idleObsOn else { return }
+        idleObsOn = true
+        let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
+            if drawEndT > 0 { swapNote("あと片付け", since: drawEndT, over: 0.002); drawEndT = 0 }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+    }
     static func swapNote(_ what: String, since t0: Double, over: Double = 0.012) {
         guard swapLogOn else { return }
         let ms = (CACurrentMediaTime() - t0) * 1000
@@ -1519,6 +1547,7 @@ final class HyperLabState: ObservableObject {
     private var zoomLines: [String] = [], zoomT = 0.0
     private func logZoom(_ dt: Double) {
         guard let path = Self.zoomLog else { return }
+        Self.idleObsInstall()
         let now = CACurrentMediaTime()
         if paneBusy || demoOn || (diveT != 0 && diveT != 1) {
             zoomLines.append(String(format: "%.3f 間隔 %.0f dt %.0f 寄り %.4f 順 %d 細かさ %.3f", now, (now - zoomT) * 1000, dt * 1000, diveT, paneStep, Self.renderK)
@@ -1546,7 +1575,7 @@ final class HyperLabState: ObservableObject {
         if fillOn && fillA > 0 { fillA = max(0, fillA - min(0.05, dt) / Self.fillLen); version &+= 1 }
         if !diveManual {
             let tgt = diveOn ? (drillOn || runOn || tunnelNow ? 0.45 : 1.0) : 0.0                // ドリルの間は少し引いて、殻のあいだを落ちるのを見せる
-            if diveT != tgt && paneStep == 2 { diveT = tgt > diveT ? min(tgt, diveT + dt / 4.8) : max(tgt, diveT - dt / 4.0); version &+= 1; if diveT == tgt { objectWillChange.send() } }
+            if diveT != tgt && paneStep == 2 { diveT = tgt > diveT ? min(tgt, diveT + dt / 4.8) : max(tgt, diveT - dt / 4.0); version &+= 1; if diveT == tgt { paneVis.objectWillChange.send() } }   // パネルへの知らせは、切りかえの終わり（paneStep 0）でまとめて
         }
         tickPane(dt)
         if !smoothReady { thirdK = diveThird ? 1 : 0; chaseDistS = chaseDist; chasePitchS = chasePitch; chaseYawS = chaseYaw; smoothReady = true }

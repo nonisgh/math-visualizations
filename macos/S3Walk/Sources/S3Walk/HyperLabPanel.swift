@@ -65,15 +65,18 @@ extension HyperLabView {
                     Button("線に見せる") { st.gcVar = 0; st.gcLineNow() }
                         .help("今の円（今走っている円、なければ 今まっすぐ歩いている大円、それもなければ 数字の大円）を 真横から見て まっすぐな線に見せる。大円は真ん中を通る線、小円は ずれた線。円の平面が 4D の目を通る角度へ回す")
                     }
-                    HStack(spacing: 3) {                                     // 画面の上へ向ける軸：文字は軸の色
-                        ForEach([(3, "w↑"), (0, "x↑"), (1, "y↑"), (2, "z↑")], id: \.0) { k, n in
+                    HStack(spacing: 3) {                                     // 画面の上へ向ける軸：文字は軸の色。線に見せる時は「正面方向」（その軸の極にいちばん近い点を 線のまん中＝目の真正面に）
+                        let lineK = st.gcLastKind == 2
+                        if lineK { Text("正面方向").font(.system(size: 11)).foregroundStyle(.secondary).padding(.trailing, 2) }
+                        ForEach([(3, "w"), (0, "x"), (1, "y"), (2, "z")], id: \.0) { k, n0 in
+                            let n = lineK ? n0 : n0 + "↑"
                             let c: SIMD3<Float> = k < 4 ? HyperLabRenderer.axisCol[k] : SIMD3<Float>(0.92, 0.92, 0.92), on = st.gcUp == k
                             Button { if st.gcUp == k { st.gcVar += 1 } else { st.gcUp = k; st.gcVar = 0 }; st.gcRedo() } label: {   // 同じ軸をもう一度：別の角度（w の絡む回転がちがう向き）から
                                 Text(n).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
                                     .frame(width: k < 4 ? 34 : 46, height: 20).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 5))
                                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(on ? 0.55 : 0.12), lineWidth: 1))
                             }.buttonStyle(.plain)
-                            .help("この軸を画面の上へ向ける。もう一度押すたびに、同じ円・線を 別の角度から（4D の目の向き w′ がちがう向き。いちばん多くて 8 通りを順に）")
+                            .help(lineK ? "線に見せる時：この軸の極にいちばん近い円の点を、線のまん中（4D の目の真正面）に置く。円がその極を通る時は、極と反対の極が まん中でピタッと重なる。もう一度押すたびに 別の角度から" : "この軸を画面の上へ向ける。もう一度押すたびに、同じ円・線を 別の角度から（4D の目の向き w′ がちがう向き。いちばん多くて 8 通りを順に）")
                         }
                     }
                         .help("大円に見せる・線に見せる 時に、画面の上へ向ける軸。同じ円・同じ線のまま、残りの 3D の向きだけを変える（軸が奥を向いている時は 上にしきれないこともある）")
