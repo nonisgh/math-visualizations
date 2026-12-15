@@ -32,14 +32,17 @@ struct HLUni {
     var halo = SIMD4<Float>(0, 0, 0, 0)                               // 地図のカーソルのまわりを薄くする（画素の位置 xy・半径 z・強さ w）
     var hv = SIMD4<Float>(0, 0, 0, 0)                                 // ヘビーモードの殻：x 入り切り・y 斜めの濃さ（h.t.z）・z ふち（h.r.z）を画素ごとに。w：ダイブ画面の地平線の陰影の強さ
     var sa = SIMD4<Float>(0, 0, 0, 0), sb = SIMD4<Float>(0, 0, 0, 0), sd = SIMD4<Float>(0, 0, 0, 0)   // 赤星・紫星までの視線を開ける（画素の位置 xy・半径 z・強さ w）、sd：カメラから星までの距離
-    var hb = SIMD4<Float>(0, 0, 0, 0)                                 // 殻の半分だけ描く：xyz 殻の中心、w 0 全部・1 奥の半分だけ・2 手前の半分だけ（切り口がこちらを向いている時の重ね順）
+    var ellX = SIMD4<Float>(0, 0, 0, 0), ellY = SIMD4<Float>(0, 0, 0, 0), ellZ = SIMD4<Float>(0, 0, 0, 0)   // だ円体でえぐる：xyz ＝ 軸 × √係数 ／ r（えぐる形の中の点 q ＝ 3 つの内積。|q| ＜ 1 が中）。ellX.w ＝ 1 で使う
+    var hb = SIMD4<Float>(0, 0, 0, 0)
+    var mcN = SIMD4<Float>(0, 0, 0, 0)                                // えぐりまくる：x 残した穴の数（最大 16）・y 今のえぐる球も本当にくいこんでいるか（1）
+    var mc: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))   // 残した穴 1 つに 4 つ：中心と半径・だ円体の 3 本（ellX・Y・Z と同じ形）                                 // 殻の半分だけ描く：xyz 殻の中心、w 0 全部・1 奥の半分だけ・2 手前の半分だけ（切り口がこちらを向いている時の重ね順）
 }
 
 let hlShader = """
 #include <metal_stdlib>
 using namespace metal;
 struct V { float4 p; float4 n; float4 c; };
-struct U { float4x4 mvp; float4x4 model; float4 eye; float4 key; float4 rim; float4 camR; float4 camU; float4 g; float4 cut; float4 cutN; float4 halo; float4 hv; float4 sa; float4 sb; float4 sd; float4 hb; };
+struct U { float4x4 mvp; float4x4 model; float4 eye; float4 key; float4 rim; float4 camR; float4 camU; float4 g; float4 cut; float4 cutN; float4 halo; float4 hv; float4 sa; float4 sb; float4 sd; float4 ellX; float4 ellY; float4 ellZ; float4 hb; float4 mcN; float4 mc[64]; };
 // 地図のカーソルのまわり（u.halo：画素の位置 xy・半径 z・強さ w）：殻と網目だけをやわらかく薄くする（黒く塗らないので、奥の星や空間は見える）
 // 赤星・紫星までの視線を開ける：星のまわりの画面で、星より手前の殻と網目を薄くする（星の奥はそのまま）
 inline float sightK(float2 px, float3 wp, constant U& u) {
@@ -199,8 +202,129 @@ inline bool cellIn(const device float4* base, uint o0, uint ci, uint cj, uint S,
     return holeRad(hproj(base[o0 + ci * M1 + cj], h), h) < lim && holeRad(hproj(base[o0 + (ci + S) * M1 + cj], h), h) < lim
         && holeRad(hproj(base[o0 + ci * M1 + cj + S], h), h) < lim && holeRad(hproj(base[o0 + (ci + S) * M1 + cj + S], h), h) < lim;
 }
+// 三日月切り（cut.x ＝ 8）：ph.x ＞ 0 が太陽に照らされた側、ph.y ＞ 0 が見える側。cut.y の印 1 影の太陽（照らされた所を消す）・2 見える側だけ
+//   4 太陽の光で塗る（cut.w の整数部 くっきり×100・小数部 影のトーン×0.99）・8 月の色
+//   cut.z ＝ 2：球でえぐる（3D の絵の中の えぐる球 cutN.xyz 中心・cutN.w 半径。中に入った所を消す。影の太陽は えぐり取った かたまりだけ残す）
+//   cut.y の小数部 ×8：芯を残す半径（3D の絵の中。えぐる時、ここより内側は消さない）
+// えぐる形の中の座標：球なら (p − 中心)／半径、だ円体なら 軸ごとの内積（|q| ＝ 1 がえぐる面）
+inline float3 ellQ(float3 p, constant U& u) {
+    float3 d = p - u.cutN.xyz;
+    if (u.ellX.w < 0.5) return d / max(u.cutN.w, 1e-6);
+    return float3(dot(d, u.ellX.xyz), dot(d, u.ellY.xyz), dot(d, u.ellZ.xyz));
+}
+// えぐりまくる：残した穴 i の中の座標（|q| ＝ 1 がえぐる面）と、どれかの穴の中か
+inline float3 mcQ(float3 p, constant U& u, int i) {
+    float3 d = p - u.mc[i * 4].xyz;
+    return float3(dot(d, u.mc[i * 4 + 1].xyz), dot(d, u.mc[i * 4 + 2].xyz), dot(d, u.mc[i * 4 + 3].xyz));
+}
+inline bool mcInside(float3 p, constant U& u) {
+    int n = min(16, int(u.mcN.x + 0.5));
+    for (int i = 0; i < n; i++) { float3 q = mcQ(p, u, i); if (dot(q, q) < 1.0) return true; }
+    return false;
+}
+inline bool moonCut(float2 ph, float3 wp, constant U& u) {
+    int fl = int(floor(u.cut.y + 1e-3));
+    if (u.cut.z > 1.5) {
+        bool inside = u.cut.z > 2.5 ? ph.x < 0.0 : (length(ellQ(wp, u)) < 1.0 || mcInside(wp, u));
+        if (length(wp) < fract(u.cut.y) * 8.0) inside = false;          // 芯を残す
+        bool keep = (fl & 1) != 0 ? inside : !inside;   // cut.z ＝ 3＋半径：4D の球でえぐる（ph.x）
+        if ((fl & 4) != 0 && fract(u.cut.w) > 0.004) keep = true;
+        return !keep;
+    }
+    bool lit = ph.x > 0.0, keep = (fl & 1) != 0 ? !lit : lit;
+    if ((fl & 4) != 0 && fract(u.cut.w) > 0.004) keep = true;          // 影のトーン：影の側も切らずに、暗く残す
+    if ((fl & 2) != 0 && ph.y < 0.0) keep = false;
+    return !keep;
+}
+// 太陽の光で塗る：太陽の向きとの cos（ph.x）で明るさを決める。くっきり 0 ふつうの球の陰影（ランバート）〜 1 白と黒にくっきり。
+//   影のトーン：影の側の明るさの底。月の色：殻の虹色をやめて、月の灰色 1 色に（明暗だけで形が読める）。影の太陽は 反対側から照らす
+// くし切りの えぐるふう（試し）：くさびの切れ目（画面に固定 cut.x 1・3D cut.x 6。絵の中の角度）の中か
+inline bool wedgeInside(float3 p, constant U& u) {
+    float a;
+    if (u.cut.x > 5.5) {
+        int k = int(u.cut.w + 0.5);
+        float2 q = k == 0 ? float2(p.y, p.z) : k == 1 ? float2(p.z, p.x) : float2(p.x, p.y);
+        a = atan2(q.y, q.x) - u.cut.y;
+    } else {
+        a = atan2(dot(p, u.camR.xyz), dot(p, cross(u.camR.xyz, u.camU.xyz))) - u.cut.y;
+    }
+    a -= 2.0 * M_PI_F * floor((a + M_PI_F) / (2.0 * M_PI_F));
+    return abs(a) < u.cut.z;
+}
+// 目からこの点への線が、玉の中で切れ目を通る（切れ目ごしに見えている）殻を濃く。裏を向けた面（殻の内側）は おわんの内側のように少し暗い殻の色（球でえぐるの 32 と同じ色づかい）
+inline float4 wedgeInnerTone(float4 c, float3 wp, constant U& u) {
+    float3 E = u.eye.xyz, dv = wp - E;
+    float rb2 = u.cutN.y * u.cutN.y;
+    bool hit = false;
+    for (int i = 1; i < 32 && !hit; i++) {
+        float3 x = E + dv * (float(i) / 32.0);
+        if (dot(x, x) < rb2 && wedgeInside(x, u)) hit = true;
+    }
+    if (!hit) return c;
+    float3 nO = normalize(wp), toE = normalize(E - wp);
+    float fc = dot(nO, toE);
+    float3 ic = c.rgb * (0.42 + 0.38 * abs(fc)) + float3(0.02, 0.015, 0.03);
+    float3 oc = min(c.rgb * 1.15, float3(1.0));
+    return float4(fc < 0.0 ? ic : oc, max(c.a, fc < 0.0 ? 0.82 : 0.6));
+}
+inline float4 moonTone(float4 c, float2 ph, float3 wp, constant U& u) {
+    if (u.cutN.x > 0.5 && u.cut.z > 0.0 && ((u.cut.x > 0.5 && u.cut.x < 1.5) || (u.cut.x > 5.5 && u.cut.x < 6.5))) return wedgeInnerTone(c, wp, u);
+    if (u.cut.x < 7.5) return c;
+    int fl = int(floor(u.cut.y + 1e-3));
+    if (u.cut.z > 1.5 && u.cut.z < 2.5 && (fl & 16) != 0 && length(wp) >= fract(u.cut.y) * 8.0) {   // リボン：クレーターのふちのすぐ外の殻を、その殻の色のまま濃い帯に
+        float d = abs(length(ellQ(wp, u)) - 1.0) * u.cutN.w, bw = 0.05 * u.cutN.w;
+        float k = (u.mcN.x < 0.5 || u.mcN.y > 0.5) ? 1.0 - smoothstep(0.55 * bw, bw, d) : 0.0;
+        int nr = min(16, int(u.mcN.x + 0.5));                          // えぐりまくる：残した穴のふちも
+        for (int i = 0; i < nr; i++) { float ri = u.mc[i * 4].w, di = abs(length(mcQ(wp, u, i)) - 1.0) * ri, bi = 0.05 * ri; k = max(k, 1.0 - smoothstep(0.55 * bi, bi, di)); }
+        c = float4(mix(c.rgb, min(c.rgb * 1.8 + 0.06, float3(1.0)), k), mix(c.a, max(c.a, 0.88), k));
+    }
+    if (u.cut.z > 1.5 && u.cut.z < 2.5 && (fl & 32) != 0) {          // 穴から殻の内側：目からこの点への線がクレーターの球を通る（穴ごしに見えている）殻を濃く。
+        float3 E = u.eye.xyz, dv = wp - E;                              //   裏を向けた面（殻の内側）は おわんの内側のように 少し暗い殻の色で、外を向けた面（穴の底の殻）はそのまま濃く
+        float k = 0.0;
+        if ((fl & 1) != 0) {                                            // 反転（かたまりを残す）：消えたのは「玉の中で、どのえぐる形にも入っていない所」。線がそこを通れば 断面ごしに見えている
+            float rb2 = u.mcN.z * u.mcN.z;
+            for (int i = 1; i < 40 && k < 0.5; i++) {
+                float3 x = E + dv * (float(i) / 40.0);
+                if (dot(x, x) < rb2 && length(ellQ(x, u)) >= 1.0 && !mcInside(x, u)) k = 1.0;
+            }
+        } else {
+        float3 Eq = ellQ(E, u), dq = ellQ(wp, u) - Eq;                  // えぐる形の中の座標で（線はまっすぐのまま）、線と形の中心のいちばん近い所
+        float ts = clamp(dot(-Eq, dq) / max(dot(dq, dq), 1e-8), 0.0, 1.0), dm = (u.mcN.x < 0.5 || u.mcN.y > 0.5) ? length(Eq + dq * ts) : 9.0;
+        int nmc = min(16, int(u.mcN.x + 0.5));                          // えぐりまくる：残した穴を通って見えている殻も
+        for (int i = 0; i < nmc; i++) {
+            float3 e0 = mcQ(E, u, i), d0 = mcQ(wp, u, i) - e0;
+            float t0 = clamp(dot(-e0, d0) / max(dot(d0, d0), 1e-8), 0.0, 1.0);
+            dm = min(dm, length(e0 + d0 * t0));
+        }
+        k = 1.0 - smoothstep(0.97, 1.0, dm);
+        }
+        if (k > 0.0) {
+            float3 nO = normalize(wp), toE = normalize(E - wp);
+            float fc = dot(nO, toE);
+            float3 ic = c.rgb * (0.42 + 0.38 * abs(fc)) + float3(0.02, 0.015, 0.03);
+            float3 oc = min(c.rgb * 1.15, float3(1.0));
+            float3 col = fc < 0.0 ? ic : oc;
+            c = float4(mix(c.rgb, col, k), mix(c.a, max(c.a, fc < 0.0 ? 0.82 : 0.6), k));
+        }
+    }
+    if ((fl & 4) == 0) return c;
+    float x = ph.x;
+    if (u.cut.z > 2.5) x = clamp(ph.x * 2.0, -1.0, 1.0);
+    if (u.cut.z > 1.5 && length(wp) < fract(u.cut.y) * 8.0) x = 1.0;   // 残した芯は明るいまま
+    else if (u.cut.z > 1.5) {                                          // 球でえぐる：見ている人の方を向いた所ほど明るい（ヘッドライト）。穴の中の殻も こちらを向いた所は明るい。
+        x = abs(dot(normalize(wp), normalize(u.eye.xyz - wp)));        //   前は「えぐった球面から離れるほど明るい」で、穴の中（えぐった面のすぐそば）が いつも真っ黒になっていた
+    }
+    if ((fl & 1) != 0) x = -x;
+    float hard = floor(u.cut.w) / 100.0, tone = fract(u.cut.w) / 0.99;
+    float lo = tone * 0.3 + (u.cut.z > 1.5 && u.cut.z < 2.5 ? 0.1 : 0.0);   // 球でえぐる時は 影も切り取らないので、真っ黒にしない底
+    float b = saturate(x / mix(1.0, 0.012, hard)), k = lo + (1.0 - lo) * b;
+    float3 rgb = (fl & 8) != 0 ? float3(0.95, 0.93, 0.88) : c.rgb;
+    return float4(rgb * k, c.a);
+}
 // 断面カットの頂点の成分：くさびは芯の面のまわりの角度の 2 成分、4D ばっさり（cut.x ＝ 5）は、回した後の 4D で超平面 v[軸] ＝ c からのはみ出し（x）
 inline float2 cutPH(float4 b, constant U& u, constant HR& h) {
+    if (u.cut.x > 7.5 && u.cut.z > 2.5) { float4 v = h.m4 * (b * (1.0 - h.ms.w)), d = v - u.cutN; float rr = (u.cut.z - 3.0) * 4.0 * h.r.x; return float2((dot(d, d) - rr * rr) / (h.r.x * h.r.x), 0.0); }   // 4D の球でえぐる：x ＜ 0 がえぐる球の中
+    if (u.cut.x > 7.5) { float4 v = h.m4 * (b * (1.0 - h.ms.w)); return float2(u.cut.z > 0.5 ? dot(v.xyz, u.cutN.xyz) / max(length(v.xyz), 1e-4) : dot(v, u.cutN) / max(length(v), 1e-4), u.cut.z > 0.5 ? dot(v.xyz, cross(u.camR.xyz, u.camU.xyz)) : v.w); }   // 三日月切り：x 太陽の向きとの cos（光の当たり方にも使う）・y 見る側（4D の目 w′ ＞ 0、3D の太陽は 3D のカメラの側）
     if (u.cut.x > 4.5 && u.cut.x < 5.5) { float4 v = h.m4 * (b * (1.0 - h.ms.w)); return float2(v[clamp(int(u.cut.y + 0.5), 0, 3)] - u.cut.w, 0.0); }
     return cutPQ(b, u.cut.w);
 }
@@ -310,7 +434,7 @@ fragment float4 fogf(O in [[stage_in]], constant U& u [[buffer(1)]], constant HR
         else { float tp = -on / dn; if (dn > 0.0) { t1 = min(t1, tp); } else if (tp > t0) { t0 = tp; inFace = true; } }
     }
     if (t1 <= t0) discard_fragment();
-    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 ? 4 : 0)));
+    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 && u.cut.x < 6.5 ? 4 : 0)));
     float hw = abs(u.cut.z); bool both = hw <= 0.5 * M_PI_F, opaque = h.sm.w > 0.5, stop = false, walls = mode >= 2 && h.sm.x > 0.0;
     float2 n1 = float2(-sin(u.cut.y - hw), cos(u.cut.y - hw)), n2 = float2(sin(u.cut.y + hw), -cos(u.cut.y + hw));
     const int N = 20; float dt = (t1 - t0) / float(N), len = 0.0, pg0 = 0.0, pg1 = 0.0, kq = 3.2 * dt * 0.5 / (2.0 * Rb);   // kq：数えた長さ（len）→ もやの濃さの指数
@@ -431,7 +555,7 @@ fragment float4 solidf(O in [[stage_in]], constant U& u [[buffer(1)]], constant 
         else { float tp = -on / dn; if (dn > 0.0) { t1 = min(t1, tp); } else { t0 = max(t0, tp); } }
     }
     if (t1 <= t0) discard_fragment();
-    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 ? 4 : 0)));
+    int mode = (u.cut.x > 4.5 && u.cut.x < 5.5) ? 1 : ((u.cut.x > 0.5 && u.cut.x < 1.5) ? 2 : ((u.cut.x > 1.5 && u.cut.x < 2.5) ? 3 : (u.cut.x > 5.5 && u.cut.x < 6.5 ? 4 : 0)));
     int ca = clamp(int(u.cut.y + 0.5), 0, 3); float hw = abs(u.cut.z); bool both = hw <= 0.5 * M_PI_F;
     float2 n1 = float2(-sin(u.cut.y - hw), cos(u.cut.y - hw)), n2 = float2(sin(u.cut.y + hw), -cos(u.cut.y + hw));
     float4 l1v = fogL(n1, u.cut.w), l2v = fogL(n2, u.cut.w);
@@ -567,7 +691,8 @@ inline bool cut3D(float3 p, constant U& u) {
 }
 fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) {
     if (halfCut(in.wp, u)) discard_fragment();
-    if (u.cut.x > 5.5) { if (cut3D(in.wp, u)) discard_fragment(); }   // 3D のくさび
+    if (u.cut.x > 7.5) { if (moonCut(in.ph, in.wp, u)) discard_fragment(); }   // 三日月切り
+    else if (u.cut.x > 5.5) { if (cut3D(in.wp, u)) discard_fragment(); }   // 3D のくさび
     else if (u.cut.x > 4.5) { if ((in.ph.x > 0.0) != (u.cut.z < 0.0)) discard_fragment(); }   // 4D ばっさり：超平面の向こう側を消す（cut.z が負：向こう側だけ描く。分けた半分）
     else if (u.cut.x > 3.5) { if (dot(in.wp, u.cutN.xyz) > 0.0 && dot(in.wp, u.cut.yzw) > 0.0) discard_fragment(); }   // 2 枚の面の両方の側（地球の断面図のくさび）
     else if (u.cut.x > 2.5) { if (dot(in.wp, u.cutN.xyz) > u.cutN.w) discard_fragment(); }
@@ -579,7 +704,7 @@ fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) {
     float a = clamp((in.hw + 0.5 + in.sf * 0.5 - abs(in.side)) / (1.0 + in.sf), 0.0, 1.0);   // ふちは 1 画素（ぼかしの時は、そのぶん広く）やわらかく
     if (in.sf > 0.01) a = a * a * (3.0 - 2.0 * a);
     if (a <= 0.0) discard_fragment();
-    return float4(in.c.rgb, in.c.a * a * haloK(in.pos.xy, u) * sightK(in.pos.xy, in.wp, u));
+    return moonTone(float4(in.c.rgb, in.c.a * a * haloK(in.pos.xy, u) * sightK(in.pos.xy, in.wp, u)), in.ph, in.wp, u);
 }
 // 名前の札：文字の絵（色・ふちどり済み、アルファを掛けてある）を、いつも画面に向く板に貼る。奥行きは見ない（いつも見える）
 struct LVert { float4 p; float4 uv; };
@@ -768,6 +893,7 @@ vertex SO stv(uint vid [[vertex_id]], uint iid [[instance_id]], const device Sta
         vis = mix(0.45 + 0.55 * smoothstep(-0.1, 0.05, (v.w - R * R / h.q.z) / R), 1.0, h.bc.y) * hzA(s.p, h);
         float dp = dep4(v.w, h), bl = h.e.y * pow(dp, 1.5);
         vis *= (1.0 - 0.6 * h.e.x * pow(dp, 1.3)) / (1.0 + 3.0 * bl); sblur = bl;
+        if (u.cut.x > 7.5) { float4 mv = h.m4 * (s.p * R); float4 md = mv - u.cutN; float mr = (u.cut.z - 3.0) * 4.0 * R; if (moonCut(u.cut.z > 2.5 ? float2((dot(md, md) - mr * mr) / (R * R), 0.0) : float2(dot(mv, u.cutN), u.cut.z > 0.5 ? dot(mv.xyz, cross(u.camR.xyz, u.camU.xyz)) : mv.w), P, u)) vis = 0.0; }   // 三日月切り：星も
         if (u.cut.x > 4.5 && u.cut.x < 5.5) { float sv = (h.m4 * (s.p * R))[clamp(int(u.cut.y + 0.5), 0, 3)] - u.cut.w; if ((sv > 0.0) != (u.cut.z < 0.0)) vis = 0.0; }   // 4D ばっさり：刃の向こう側の星も消す（分けた半分は向こう側だけ）
     } else if (k.y > 1.5) {                                             // 4D で切る：超平面（法線 h.r.w の軸）＝ h.r.z のすぐそばの星だけ（切り口の 3D の中に、遠近なしで。切った軸の所に w を置く）
         float4 v = h.m4 * (s.p * R); int ax = int(h.r.w + 0.5) % 4; float vk = v[ax];   // r.w：軸（4 を足してあれば w′ の向きが −1）
@@ -1352,10 +1478,11 @@ vertex O sfv(uint vid [[vertex_id]], constant V* vs [[buffer(0)]], constant U& u
 fragment float4 sff(O in [[stage_in]], constant U& u [[buffer(1)]], constant SL& s [[buffer(2)]], const device float4* lc [[buffer(3)]], const device float4* cz [[buffer(4)]]) {
     return sliceInner(sliceShade(sliceWobble(float4(in.c.xyz, in.ph.x), s), in, u, s, lc, cz), s);   // c に物体の点の x・y・z
 }
-fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) {
+inline float4 hlfBody(O in, constant U& u) {
     if (in.hole > 0.5 || halfCutN(in.wp, in.n, u)) discard_fragment();
     // 断面カット（ウェブ版と同じ）：画面に固定は、画面から見た向き（0 ＝ 手前・右回りに 90° ＝ 右）、物体に固定は殻の経度。くさびの中は描かない
-    if (u.cut.x > 5.5) { if (cut3D(in.wp, u)) discard_fragment(); }   // 3D のくさび
+    if (u.cut.x > 7.5) { if (moonCut(in.ph, in.wp, u)) discard_fragment(); }   // 三日月切り
+    else if (u.cut.x > 5.5) { if (cut3D(in.wp, u)) discard_fragment(); }   // 3D のくさび
     else if (u.cut.x > 4.5) { if ((in.ph.x > 0.0) != (u.cut.z < 0.0)) discard_fragment(); }   // 4D ばっさり：超平面の向こう側を消す（cut.z が負：向こう側だけ描く。分けた半分）
     else if (u.cut.x > 3.5) { if (dot(in.wp, u.cutN.xyz) > 0.0 && dot(in.wp, u.cut.yzw) > 0.0) discard_fragment(); }   // 2 枚の面の両方の側（地球の断面図のくさび）
     else if (u.cut.x > 2.5) { if (dot(in.wp, u.cutN.xyz) > u.cutN.w) discard_fragment(); }   // 平面で切る：向きの側（手前）を消す
@@ -1387,4 +1514,5 @@ fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) {
     }
     return lightHL(in.n, in.wp, in.c, max(max(dxy.x, dxy.y), dxy.z), u);
 }
+fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) { return moonTone(hlfBody(in, u), in.ph, in.wp, u); }   // 三日月切りの太陽の光で塗る
 """

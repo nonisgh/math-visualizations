@@ -274,6 +274,10 @@ extension HyperLabState {
     func rot2SwapSpeeds() { let a: Double = rot2XY, b: Double = 0 - rot2ZW; rot2XY = b; rot2ZW = 0 - a; bump() }
     /// 毎コマ（受け持ちの画面が呼ぶ）：視点切りかえ・3D 回転・2 重回転・4D 回転（ウェブ版の「複合」：前後と左右を 1 : 0.67 の速さで）の順に角度を進める
     func tick(_ dt: Double) {
+        meteorStep()                                                   // 隕石：動いている間は描き直しと音
+        gcCoverStep()                                                  // 大円：さんぽが通った所から金の線を消していく
+        gcAutoStep()                                                   // 今の道が大円なら、自動でその大円に見せる
+        gcStep()                                                       // 大円に見せる角度へ回す
         swapStep()                                                     // 右の札で入れかえた x・y の角度を動かす
         if demoOn { return }                                           // デモは大きな画面の 1 コマごとに進める（tickDive）
         if shotOn { tickShot(dt) }

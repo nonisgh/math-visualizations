@@ -200,6 +200,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// 最後に歩いた向きと時刻（地図の黄色の円すいが、歩いている間はこの向きを指す。ウェブ版の W.lastDir）
     var lastDir: V4?, lastDirT = 0.0
     var railCache: (key: String, pts: [V4]) = ("", [])                  // 先に描く道（railPath。道を始めた時だけ作り直す）
+    var gcRide: RingS3? = nil                                           // 大円・小円から出発した時の円。予定の道と赤い線を この円で描く。はずれたら消す（小円は この円の上を走らせる）
+    var ringAz = 0.0, ringEl = 0.0                                      // 小円を走り始めた時の 方位・仰角（変わったら ハンドルを切ったので 小円をやめる）
     var railGen = 0                                                     // 先に描く道を作り直すたびに進む（同じ点の数でも、別の線だと分かるように）
     var planCache: (frame: Int, pts: [V4]) = (-1, [])   // 決まった道・自分の道の、これから先の道（plannedPath。歩いたコマごとに 1 回だけ作る）
     /// 前を見ている途中（leveling：見回しを 0 へ。levelEl なら仰角も 0 へ）・この向きへ進む途中（headGoing）
@@ -1051,6 +1053,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let L2 = w2.f * ca + w2.r * sa, R2 = simd_normalize(w2.f * -sa + w2.r * ca), h2 = (mv.x * mv.x + mv.z * mv.z).squareRoot()
             if h2 > 1e-6 { s2 *= h2 / simd_length(mv); moveAlong2(&journey.w2, simd_normalize(R2 * mv.x + L2 * mv.z), s2) }
             moveAlong(&cam.w, d, s2)
+            ringFollow(d, s2, side: abs(mv.x) > 1e-9 || abs(mv.y) > 1e-9)   // 小円の上を走っている時は、円の上へ置き直す
             lastDir = nrm(d - cam.w.p * dot4(d, cam.w.p)); lastDirT = CACurrentMediaTime()
             let wt = MapRenderer.worldTag(set.stageK); journey.worldTag = wt.isEmpty ? "" : " " + wt
             journey.walked(cam.w.p, s2, footOn: set.foot) { [weak self] m in
@@ -1141,9 +1144,64 @@ final class Renderer: NSObject, MTKViewDelegate {
         journey.trail = []; journey.trail2 = []; journey.foot = []; journey.foot2 = []
         say?("軌跡（道すじ・足あと）を消した")
     }
+    /// 好きな所から出発：点 p から 向き f へまっすぐ（＝ その大円の上を）自動で走る。跡は消す。進む向き（方位 az・仰角 el）はそのままで、
+    ///   見ている向き L がちょうど f になるよう 体の枠を作る（体の上は 今の上にいちばん近い向き。左右の向きは アナ極の体と同じ回り）
+    /// 小円（size ＜ 1）：出発点で 向き f に接して、曲がる向き turn（0° 左・90° 上・180° 右・270° 下）へ曲がっていく、半径 size（4D の中のまっすぐな長さ。1 が大円）の円
+    func takeOff(p p0: V4, f f0: V4, size: Double = 1, turn: Double = 0) {
+        let p: V4 = nrm(p0)
+        var F: V4 = f0 - p * dot4(f0, p); guard simd_length(F) > 1e-9 else { return }; F = nrm(F)
+        cam.w = bodyFrame(p: p, F: F); cam.hy = 0; cam.hp = 0
+        var ring = RingS3(c: V4(0, 0, 0, 0), e1: p, e2: F, rho: 1)
+        if size < 0.999 {
+            let rho: Double = max(0.05, size), h: Double = (1 - rho * rho).squareRoot(), lf = cam.lookFrame(), th: Double = turn * d2r
+            var n: V4 = lf.U * sin(th) - lf.R * cos(th)
+            n = nrm(n - p * dot4(n, p) - F * dot4(n, F))
+            ring = RingS3(c: (p * h + n * rho) * h, e1: p * rho - n * h, e2: F, rho: rho)
+        }
+        gcRide = ring; ringAz = cam.az; ringEl = cam.el
+        railCache = (ring.isGreat ? "大円の上を自由に" : "小円の上を走る", (0...240).map { k in ring.point(Double(k) / 240 * 2 * .pi) }); railGen &+= 1
+        planCache = (-1, [])
+        journey.trail = []; journey.trail2 = []; journey.foot = []; journey.foot2 = []
+        pathMode = .none; roaming = false; walking = true; stopping = false; autoCruise = true; autoSpeed = max(0.2, set.cruise)
+        say?(ring.isGreat ? "大円の上から出発（自動で走る。Y でやめる）" : String(format: "小円（大きさ ×%.2f）の上から出発（自動で走る。Y でやめる・ハンドルを切ると まっすぐに）", ring.rho))
+    }
+    /// 小円の上を走る：まっすぐ進んだ分だけ、円の上を進めて 体を円の上へ置き直す（横・上下へ動いたり、方位・仰角を変えたら 小円をやめる）
+    func ringFollow(_ d: V4, _ s: Double, side: Bool) {
+        guard var g = gcRide, !g.isGreat, pathMode == .none else { return }
+        if side || abs(cam.az - ringAz) > 1e-6 || abs(cam.el - ringEl) > 1e-6 { gcRide = nil; planCache = (-1, []); return }
+        let sg: Double = dot4(d, g.tangent(g.t)) >= 0 ? 1 : -1
+        g.t += sg * s / g.rho
+        cam.w = bodyFrame(p: g.point(g.t), F: g.tangent(g.t))
+        gcRide = g
+    }
+    /// 点 p で 見ている向き L がちょうど F になる体の枠（進む向き 方位・仰角はそのまま。体の上は今の上にいちばん近い向き。左右の向きは アナ極の体と同じ回り）
+    func bodyFrame(p: V4, F: V4) -> Walker {
+        var X: V4 = cam.w.u - p * dot4(cam.w.u, p) - F * dot4(cam.w.u, F)
+        if simd_length(X) < 0.1 {
+            for e in [V4(1, 0, 0, 0), V4(0, 1, 0, 0), V4(0, 0, 1, 0), V4(0, 0, 0, 1)] {
+                let v: V4 = e - p * dot4(e, p) - F * dot4(e, F); if simd_length(v) > 0.3 { X = v; break }
+            }
+        }
+        X = nrm(X)
+        var Y = V4(0, 0, 0, 0)
+        for e in [V4(1, 0, 0, 0), V4(0, 1, 0, 0), V4(0, 0, 1, 0), V4(0, 0, 0, 1)] {
+            let v: V4 = e - p * dot4(e, p) - F * dot4(e, F) - X * dot4(e, X); if simd_length(v) > 0.3 { Y = nrm(v); break }
+        }
+        let ca = cos(cam.az * d2r), sa = sin(cam.az * d2r), ce = cos(cam.el * d2r), se = sin(cam.el * d2r)
+        func frame(_ Yv: V4) -> Walker {
+            let u: V4 = F * se + X * ce, H: V4 = F * ce - X * se          // L ＝ H·ce ＋ u·se ＝ F
+            return Walker(p: p, r: H * sa + Yv * ca, u: u, f: H * ca - Yv * sa)   // H ＝ f·ca ＋ r·sa
+        }
+        func det(_ w: Walker) -> Double { simd_double4x4(columns: (w.p, w.r, w.u, w.f)).determinant }
+        var w = frame(Y)
+        if (det(w) > 0) != (det(Walker.north) > 0) { w = frame(-Y) }
+        orthoFrame(&w)
+        return w
+    }
     /// アナ極に戻る（ウェブ版の resetNorth・R キー）。置いた目印は残す
     func resetNorth() {
         let marks = journey.marks, marks2 = journey.marks2, kinds = journey.markKinds
+        gcRide = nil; planCache = (-1, [])
         cam = Camera(); journey = Journey(); journey.marks = marks; journey.marks2 = marks2; journey.markKinds = kinds   // 目印の模型の種類も残す
         walking = false; roaming = false; pathMode = .none
     }
@@ -1444,4 +1502,18 @@ final class Renderer: NSObject, MTKViewDelegate {
 extension Settings: Equatable {}
 struct FrameSig: Equatable {
     var set: Settings, cam: Camera, marks: Int, kinds: [Int], foot: Int, w2: V3, demo: V4?, grid: Double, w: Int, h: Int, edr: Double, sceneScale: Double
+}
+
+/// 超球面の上の円：c ＋ ρ(cos t·e1 ＋ sin t·e2)。大円は c ＝ 0・ρ ＝ 1（e1・e2 は直交する長さ 1 の向き、c はどちらにも垂直）
+struct RingS3 {
+    var c: V4, e1: V4, e2: V4, rho: Double, t = 0.0
+    func point(_ t: Double) -> V4 { c + (e1 * cos(t) + e2 * sin(t)) * rho }
+    func tangent(_ t: Double) -> V4 { e2 * cos(t) - e1 * sin(t) }
+    var isGreat: Bool { rho > 0.999 }
+    /// 点 p に いちばん近い円の上の角度と、円からのずれ
+    func locate(_ p: V4) -> (t: Double, off: Double) {
+        let q: V4 = p - c, x: Double = dot4(q, e1), y: Double = dot4(q, e2)
+        let rest: V4 = q - e1 * x - e2 * y, r: Double = (x * x + y * y).squareRoot()
+        return (atan2(y, x), simd_length(rest) + abs(r - rho))
+    }
 }

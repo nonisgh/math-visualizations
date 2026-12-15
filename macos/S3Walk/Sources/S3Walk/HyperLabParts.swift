@@ -311,11 +311,25 @@ struct HLScaled<C: View>: View {
 private struct HLPanelWKey: EnvironmentKey { static let defaultValue: CGFloat = .infinity }
 extension EnvironmentValues { var hlPanelW: CGFloat { get { self[HLPanelWKey.self] } set { self[HLPanelWKey.self] = newValue } } }
 /// 横に並べて、幅を越える所で次の行へ折り返す（各行は縦の真ん中でそろえる）
+/// 長い説明の文：横に並べる段では 幅 380 で折り返す。右の縦のパネル（カード）では カードの幅いっぱいで折り返す（幅を広げない）
+struct HLNoteWidth: ViewModifier {
+    @Environment(\.hlVertical) private var vert
+    func body(content: Content) -> some View {
+        content.fixedSize(horizontal: false, vertical: true).frame(width: vert ? nil : 380, alignment: .leading)
+    }
+}
+extension View { func hlNoteWidth() -> some View { modifier(HLNoteWidth()) } }
+/// HLFlow の改行：ここで次の行へ（大きさ 0。縦のパネルでは何もしない）
+struct HLBreakKey: LayoutValueKey { static let defaultValue = false }
+struct HLBreak: View {
+    var body: some View { Color.clear.frame(width: 0, height: 0).layoutValue(key: HLBreakKey.self, value: true) }
+}
 struct HLFlow: Layout {
     var spacing: CGFloat = 8, lineSpacing: CGFloat = 6, maxW: CGFloat = .infinity
     private func lines(_ sv: Subviews, _ w: CGFloat) -> [[(Int, CGSize)]] {
         var out: [[(Int, CGSize)]] = [[]], x: CGFloat = 0
         for (i, v) in sv.enumerated() {
+            if v[HLBreakKey.self] { if !out[out.count - 1].isEmpty { out.append([]); x = 0 }; continue }
             let sz = v.sizeThatFits(.unspecified)
             if !out[out.count - 1].isEmpty && x + spacing + sz.width > w { out.append([]); x = 0 }
             x += (out[out.count - 1].isEmpty ? 0 : spacing) + sz.width

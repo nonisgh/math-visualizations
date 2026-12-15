@@ -176,11 +176,11 @@ extension HyperLabRenderer {
         }
         drawAxisTris(e, u0, tri, depthTest: true)
     }
-    func drawAxisTris(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ tri: [HLVert], depthTest: Bool, flat: Bool = false) {
+    func drawAxisTris(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ tri: [HLVert], depthTest: Bool, flat: Bool = false, ghost: Bool = false) {
         guard !tri.isEmpty else { return }
         var u = u0; u.model = matrix_identity_float4x4; u.cut = .zero
         if st.axThin || flat { u.g.z = 0; e.setRenderPipelineState(alphaPipe) } else { u.g.z = 1; u.g.w = 1; e.setRenderPipelineState(opaquePipe) }
-        e.setDepthStencilState(depthWrite)
+        e.setDepthStencilState(ghost ? depthAlways : depthWrite)       // ghost：前の物にかくれていても描く（うすく透かす）
         tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
@@ -191,16 +191,66 @@ extension HyperLabRenderer {
         let cw = camWBase(), v = xf(e4), sc = cw / max(0.6, cw - v.w) * Self.SCALE
         return SIMD3(v.x, v.y, v.z) * sc
     }
+    /// 右の軸の矢印の長さの割合：先の文字の置き場が窓の外へ出る軸だけ短くして、矢じりが窓の中に見えるように（はみ出さない軸は 1 のまま）
+    func axFitS(_ k: Int, _ mvp: simd_float4x4) -> Double {
+        guard side == .right, !overview, dvT <= 0 else { return 1 }
+        func out(_ s: Double) -> Bool {
+            let p: SIMD3<Double> = axis4(k, s), d: SIMD3<Double> = simd_normalize(p + SIMD3<Double>(1e-9, 0, 0))
+            let q: SIMD4<Float> = mvp * SIMD4<Float>(SIMD3<Float>(p + d * 0.2), 1)
+            guard q.w > 1e-4 else { return false }
+            return abs(q.x / q.w) > 0.93 || abs(q.y / q.w) > 0.88
+        }
+        guard out(1) else { return 1 }
+        var lo = 0.25, hi = 1.0
+        for _ in 0..<14 { let m: Double = (lo + hi) / 2; if out(m) { hi = m } else { lo = m } }
+        return lo
+    }
     func drawAxes4(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.axes else { return }
         let (eye, _, _, _) = camBasis()
         var tri: [HLVert] = []
+        if mainPane { HyperLabState.rightArrowSeg = [:] }
         for k in 0..<4 {
-            let a = axis4(k, st.axPlus ? 0 : -1), b = axis4(k, 1)
+            let a = axis4(k, st.axPlus ? 0 : -1), b = axis4(k, axFitS(k, u0.mvp))
+            if mainPane && dvT <= 0 {                                   // 矢印の画面の線分（つかんで回す。ダイブ中はつかめない）
+                func sp(_ p: SIMD3<Double>) -> CGPoint? { let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(p), 1); return q.w > 1e-4 ? CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) : nil }
+                if let p0 = sp(axis4(k, 0)), let p1 = sp(b) { HyperLabState.rightArrowSeg[k] = (p0, p1) }
+            }
             let zoom = side == .right && dvT > 0                     // ダイブ：寄っても細い線のまま（立体の矢印も、この間は線に）
-            tri += st.axThin || zoom ? Self.flatArrow(a, b, Self.axisCol[k], eye: eye, w: zoom ? 0.012 : 0.007, plus: st.axPlus, perspW: zoom ? st.viewDist : nil) : Self.arrow(a, b, Self.axisCol[k], plus: st.axPlus)
+            let hot = side == .right && !overview && st.axGlow(k), col: SIMD3<Float> = hot ? Self.neon(Self.axisCol[k]) : Self.axisCol[k]
+            tri += st.axThin || zoom ? Self.flatArrow(a, b, col, eye: eye, w: zoom ? 0.012 : (hot ? 0.011 : 0.007), plus: st.axPlus, perspW: zoom ? st.viewDist : nil) : Self.arrow(a, b, col, r: hot ? 0.022 : 0.016, plus: st.axPlus)
         }
         drawAxisTris(e, u0, tri, depthTest: true)
+
+    }
+    /// 蛍光色：白っぽさをぬいて、色をぐっと濃く（次元おりがみの選んだ軸の色と同じ）
+    static func neon(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        let m: Float = max(c.x, c.y, c.z), lo: Float = min(c.x, c.y, c.z); guard m > 1e-4 else { return c }
+        let sat: SIMD3<Float> = (c - SIMD3<Float>(repeating: lo)) * 1.6 + SIMD3<Float>(repeating: lo * 0.35)
+        return simd_clamp(sat / max(sat.x, sat.y, sat.z), SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+    }
+    /// にじみの帯：線 a→b のまわりに、真ん中は色・外へ向かって消える光（はしは半円で丸く）
+    static func neonRibbon(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ col: SIMD3<Float>, eye: SIMD3<Double>, w: Double, k: Float) -> [HLVert] {
+        let d: SIMD3<Double> = b - a, m: SIMD3<Double> = (a + b) * 0.5, vd: SIMD3<Double> = simd_normalize(eye - m)
+        var sd: SIMD3<Double> = simd_cross(d, vd); let sl: Double = simd_length(sd), dl: Double = simd_length(d)
+        guard sl > 1e-9, dl > 1e-9 else { return [] }
+        sd = sd / sl * w
+        let cIn = SIMD4<Float>(col, k), cOut = SIMD4<Float>(col, 0)
+        func V(_ p: SIMD3<Double>, _ c: SIMD4<Float>) -> HLVert { HLVert(p: SIMD4(SIMD3<Float>(p), 1), n: .zero, c: c) }
+        var v: [HLVert] = []
+        for sg in [-1.0, 1.0] {
+            let a2: SIMD3<Double> = a + sd * sg, b2: SIMD3<Double> = b + sd * sg
+            v += [V(a, cIn), V(b, cIn), V(b2, cOut), V(a, cIn), V(b2, cOut), V(a2, cOut)]
+        }
+        let dh: SIMD3<Double> = d / dl * w, N = 12
+        for (c, sgn) in [(a, -1.0), (b, 1.0)] {
+            for i in 0..<N {
+                let t0: Double = Double(i) / Double(N) * .pi, t1: Double = Double(i + 1) / Double(N) * .pi
+                let p0: SIMD3<Double> = c + sd * cos(t0) + dh * (sgn * sin(t0)), p1: SIMD3<Double> = c + sd * cos(t1) + dh * (sgn * sin(t1))
+                v += [V(c, cIn), V(p0, cOut), V(p1, cOut)]
+            }
+        }
+        return v
     }
     /// 2 重回転の 2 つの円：X-Y の円（東・北・西・南）と Z-W の円（アナ・天・カタ・地）。超球と一緒に回すので、円の形は動かず、点線が円に沿って流れる
     func drawRot2Rings(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
@@ -457,6 +507,27 @@ extension HyperLabRenderer {
     func drawAxisLabels(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.axes else { return }
         let (eye, Rv, Uv, _) = camBasis(), lr = leftRot()
+        if side == .right && !overview && dvT <= 0 && !sinkRightView() {   // 殻のうしろにかくれた矢印も見えるように：殻を描いたあと（ここ）で、細い平たい矢印を上に重ねる（上を向いた y の矢じりなど。黒いふちはつけない）
+            var ghost: [HLVert] = [], glow: [HLVert] = []
+            for k in 0..<4 {
+                let a: SIMD3<Double> = axis4(k, st.axPlus ? 0 : -1), b: SIMD3<Double> = axis4(k, axFitS(k, u0.mvp))
+                let hot: Bool = st.axGlow(k), col: SIMD3<Float> = hot ? Self.neon(Self.axisCol[k]) : Self.axisCol[k]
+                ghost += Self.flatArrow(a, b, col, eye: eye, w: hot ? 0.011 : 0.008, plus: st.axPlus).map { var v = $0; v.c.w = 0.85; return v }
+                if hot {                                                 // 選んだ・回している矢印のまわりの光（次元おりがみと同じ 足し算の光。殻の上に重ねて、黒くにごらない）
+                    glow += Self.neonRibbon(a, b, col, eye: eye, w: 0.05, k: 0.5)
+                    let d: SIMD3<Double> = b - a, dl: Double = simd_length(d)
+                    if dl > 1e-6 { glow += Self.neonRibbon(b - d / dl * 0.1, b, col, eye: eye, w: 0.075, k: 0.4) }   // 矢じりのまわりも少し強く
+                }
+            }
+            if !glow.isEmpty {
+                var ug = u0; ug.model = matrix_identity_float4x4; ug.cut = .zero; ug.g.z = 0
+                e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthAlways)
+                glow.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+                e.setVertexBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: glow.count)
+            }
+            drawAxisTris(e, u0, ghost, depthTest: false, flat: true, ghost: true)
+        }
         var items: [(String, SIMD3<Float>, SIMD3<Double>)] = []
         var itemAxis: [Int] = []                                         // 投影（新）：札ごとの軸（クリック用）
         var glowIdx = Set<Int>()                                         // 光らせる札（マウスを乗せた札）
@@ -509,33 +580,39 @@ extension HyperLabRenderer {
                 items.append((k == 2 ? (vz ? "z" : "z(w)") : (k == zk ? "z" : Self.axisName[k]), Self.axisCol[k == 2 ? (vz ? 2 : 3) : (k == zk ? 2 : k)], lr * d))
             }
         }
-        else { for k in 0..<4 { let tip = axis4(k, 1), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); if side == .right { rightItem[items.count] = k }; items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
+        else { for k in 0..<4 { let tip = axis4(k, axFitS(k, u0.mvp)), dir = simd_normalize(tip + SIMD3(1e-9, 0, 0)); if side == .right { rightItem[items.count] = k }; items.append((Self.axisName[k], Self.axisCol[k], tip + dir * 0.2)) } }
         if zwItem >= 0 && pairV && side == .left && !overview { glowIdx.insert(zwItem) }   // 右の z・w を指している・入れかえた直後：縦の札を光らせる
-        if side == .right && !overview { for (ii, k) in rightItem where k == st.rightHover { glowIdx.insert(ii) } }   // 右で指している札
+        if side == .right && !overview { for (ii, k) in rightItem where k == st.rightHover || st.axGlow(k) { glowIdx.insert(ii) } }   // 右で指している札・選んだ矢印の札
 
         var u = u0; u.model = matrix_identity_float4x4
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         if side == .left && !overview { HyperLabState.leftAxisHit = [:] }
-        if side == .right && !overview { HyperLabState.rightAxisHit = [:] }
+        if mainPane { HyperLabState.rightAxisHit = [:] }
         for (ii, (s, col0, c0)) in items.enumerated() {
             let glow = glowIdx.contains(ii), col = glow ? simd_mix(col0, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: 0.55)) : col0   // 光らせる札は白っぽく明るく
             guard let tex = labelTexture(s, col) else { continue }
             var c = c0
             let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * (overview ? 0.72 : 1) * (glow ? 1.45 : 1), wid = hgt * Double(tex.width) / Double(tex.height)   // 画面の上でだいたい同じ大きさに（地図は小さめ）
             let rx = Rv * (wid / 2 * mirrorX), uy = Uv * (hgt / 2)
-            // 文字が画面の外へ切れないよう、内側へ寄せる（地図の左上の見出しにも重ねない）
+            func ndc(_ p: SIMD3<Double>) -> SIMD2<Double>? { let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(p), 1); return q.w > 1e-4 ? SIMD2(Double(q.x / q.w), Double(q.y / q.w)) : nil }
+            // 右の札が軸の根もと（画面の真ん中のアナ極の星）に重なる時（軸がこちらを向いている。初期位置の z など）：右下へずらして見える所に
+            if side == .right && !overview && dvT <= 0 && rightItem[ii] != nil, let n0 = ndc(c), let nz = ndc(.zero), simd_distance(n0, nz) < 0.09 {
+                c += Rv * (hgt * 1.5 * mirrorX) - Uv * (hgt * 1.1)
+            }
+            // 文字が画面の外へ切れないよう、内側へ寄せる（地図の左上の見出しにも重ねない。右のパネルを透かして重ねている時は、パネルの下にももぐらせない）
             if overview || dvT <= 0 {
-                func ndc(_ p: SIMD3<Double>) -> SIMD2<Double>? { let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(p), 1); return q.w > 1e-4 ? SIMD2(Double(q.x / q.w), Double(q.y / q.w)) : nil }
                 if let n0 = ndc(c), let nr = ndc(c + rx), let nu = ndc(c + uy) {
                     let sx = nr.x - n0.x, sy = nu.y - n0.y, mx = 1 - abs(sx) * 1.2, my = 1 - abs(sy) * 1.2
-                    let nx = max(-mx, min(mx, n0.x)); var ny = max(-my, min(my, n0.y))
+                    let vw: Double = Double(HyperLabState.rightViewSize.width), cover: Double = mainPane && vw > 1 ? min(0.8, Double(st.seeTrailW) / vw) : 0
+                    let mxR: Double = mx - 2 * cover
+                    let nx = max(-mx, min(mxR, n0.x)); var ny = max(-my, min(my, n0.y))
                     if overview && nx < -0.66 && ny > 0.7 { ny = 0.7 }
                     if abs(sx) > 1e-9 { c += rx * ((nx - n0.x) / sx) }
                     if abs(sy) > 1e-9 { c += uy * ((ny - n0.y) / sy) }
                 }
             }
-            if side == .right && !overview && dvT <= 0, let k = rightItem[ii] {   // 右の札の画面の位置（押して w と入れかえる。ダイブ中は押せない）
+            if mainPane && dvT <= 0, let k = rightItem[ii] {   // 右の札の画面の位置（押して w と入れかえる。ダイブ中は押せない）
                 let q = u0.mvp * SIMD4<Float>(SIMD3<Float>(c), 1)
                 if q.w > 1e-4 { HyperLabState.rightAxisHit[k] = CGPoint(x: Double(q.x / q.w + 1) / 2, y: Double(1 - q.y / q.w) / 2) }
             }
@@ -633,6 +710,7 @@ extension HyperLabRenderer {
     /// くさびの 2 枚の切り口の向き（物体の 4D。d：面が広がる向き、dp：面の法線）と、ふちの大円の 2 本の軸。
     ///   物体に固定・ポリゴンカット：芯の面のまわりの角度。3D：絵の x・y・z 軸のまわり（芯は その軸と 見る人の w′。回した後の向きを物体へ戻す）
     func wedgeFaces() -> (faces: [(d: SIMD4<Double>, dp: SIMD4<Double>)], rim: (SIMD4<Double>, SIMD4<Double>)) {
+        if st.moonNow { let m = moonGeom(); return (m.faces, m.rim) }
         let half: Double = st.cutWDeg * .pi / 360
         func e4(_ i: Int) -> SIMD4<Double> { var v = SIMD4<Double>(); v[i] = 1; return v }
         if st.cutRef == 0 {
@@ -705,6 +783,627 @@ extension HyperLabRenderer {
     /// くさびの切り口だけ（右。物体に固定・ポリゴンカット・3D）：超球面 S³ をくさびで切った 2 枚の切り口。どちらも半球のドームで、芯の面の大円をふちに共有する。
     ///   超球と同じ 4D の回転・遠近で写す（取り出した まんまの形）。芯に w′ が入る時（3D のくさびはいつも）、w′ を真横から見るので 平らな板 2 枚（開いた本）、
     ///   物体に固定は 4D で回すとふくらむ。殻の所は殻の色の帯、あいだは うすいガラス。なめらかは 4 軸の色まぜ
+    /// 超球の 3D の絵のいちばん外の半径（4D の遠近で写した いちばん外の殻の輪郭）
+    func ballRadius3D() -> Double {
+        let R: Double = Self.R; var m: Double = 0
+        for i in 0...240 {
+            let w: Double = -R + 2 * R * Double(i) / 240
+            m = max(m, (max(0, R * R - w * w)).squareRoot() * effCamW / max(effClamp, effCamW - w) * Self.SCALE)
+        }
+        return m
+    }
+    /// 球でえぐる：えぐる球（3D の絵の中の中心・半径）。満ち欠け 0° は外で触れるだけ（えぐらない）・180° は真ん中。180° を越えると反対の側から
+    func moonCarveBall() -> (c: SIMD3<Double>, r: Double) { let sh = craterShape(); return (sh.c, sh.r) }
+    typealias CraterShape = (c: SIMD3<Double>, r: Double, ax: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), k: SIMD3<Double>)
+    var craterK: SIMD3<Double> { SIMD3(max(0.05, st.moonEllA), max(0.05, st.moonEllB), max(0.05, st.moonEllC)) }
+    /// だ円体の向き：x 進む向き（隕石は 飛んできた向き、それ以外は えぐる向き）・y 地面を走る向き（隕石の道を表面にうつした向き。まっすぐ当たった時・隕石でない時は 絵の上）・z 横
+    func craterAxes(_ n: SIMD3<Double>, fly: SIMD3<Double>?) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let ex: SIMD3<Double> = simd_normalize(fly ?? n)
+        var y: SIMD3<Double> = n - ex * simd_dot(ex, n)
+        if fly == nil || simd_length(y) < 0.05 {
+            let up: SIMD3<Double> = abs(ex.y) < 0.95 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
+            y = up - ex * simd_dot(ex, up)
+        }
+        let ey: SIMD3<Double> = simd_normalize(y)
+        return (ex, ey, simd_cross(ex, ey))
+    }
+    /// 向き n へ、だ円体（半径 1 あたり）がどこまで出ているか（支える面までの距離）
+    static func craterReach(_ n: SIMD3<Double>, _ ax: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), _ k: SIMD3<Double>) -> Double {
+        let a: Double = simd_dot(n, ax.0), b: Double = simd_dot(n, ax.1), c: Double = simd_dot(n, ax.2)
+        let s: Double = a * a / k.x + b * b / k.y + c * c / k.z
+        return s.squareRoot()
+    }
+    /// えぐる形の上の点（u は長さ 1 の向き。球なら 中心 ＋ u × 半径）・中の座標・面の向き
+    static func craterPt(_ sh: CraterShape, _ u: SIMD3<Double>) -> SIMD3<Double> {
+        let a: SIMD3<Double> = sh.ax.0 * (u.x / sh.k.x.squareRoot()), b: SIMD3<Double> = sh.ax.1 * (u.y / sh.k.y.squareRoot()), c: SIMD3<Double> = sh.ax.2 * (u.z / sh.k.z.squareRoot())
+        return sh.c + (a + b + c) * sh.r
+    }
+    static func craterQ(_ sh: CraterShape, _ p: SIMD3<Double>) -> SIMD3<Double> {
+        let d: SIMD3<Double> = (p - sh.c) / max(sh.r, 1e-9)
+        return SIMD3(simd_dot(d, sh.ax.0) * sh.k.x.squareRoot(), simd_dot(d, sh.ax.1) * sh.k.y.squareRoot(), simd_dot(d, sh.ax.2) * sh.k.z.squareRoot())
+    }
+    static func craterNormal(_ sh: CraterShape, _ p: SIMD3<Double>) -> SIMD3<Double> {
+        let q: SIMD3<Double> = craterQ(sh, p)
+        let a: SIMD3<Double> = sh.ax.0 * (q.x * sh.k.x.squareRoot()), b: SIMD3<Double> = sh.ax.1 * (q.y * sh.k.y.squareRoot()), c: SIMD3<Double> = sh.ax.2 * (q.z * sh.k.z.squareRoot())
+        let g: SIMD3<Double> = a + b + c
+        return simd_length(g) > 1e-12 ? simd_normalize(g) : sh.ax.0
+    }
+    /// 隕石の飛ぶ道を、右の窓のカメラで 1 度だけ決める（落とした時。確かめの時は はじめて描く時）
+    func meteorPathEnsure() {
+        guard let n = st.meteorDir, st.meteorC == nil, side == .right, !overview else { return }
+        let Rb: Double = ballRadius3D(), cbs = camBasis(), eye: SIMD3<Double> = cbs.0, cR: SIMD3<Double> = cbs.1, cU: SIMD3<Double> = cbs.2, I: SIMD3<Double> = n * Rb
+        let sg: Double = simd_dot(n, cR) >= 0 ? 1 : -1, toEy: SIMD3<Double> = eye - I, dE: Double = simd_length(toEy), tE: SIMD3<Double> = toEy / max(dE, 1e-9)
+        let s1: SIMD3<Double> = tE * (dE * 0.45), s2: SIMD3<Double> = cR * (-Rb * 0.7 * sg), s3: SIMD3<Double> = cU * (Rb * 0.55)
+        let c1: SIMD3<Double> = tE * (dE * 0.2), c2: SIMD3<Double> = cR * (-Rb * 0.15 * sg), c3: SIMD3<Double> = cU * (Rb * 0.45)
+        let C: SIMD3<Double> = I + c1 + c2 + c3
+        st.meteorS = I + s1 + s2 + s3; st.meteorC = C
+        st.meteorFly = simd_normalize(I - C)                             // 当たる時の向き（ベジェの終わりの向き）
+    }
+    /// えぐる形（中心・大きさ・向き・係数）。満ち欠け・太陽の向き・隕石で決まる。だ円体の時は、表面から もぐる深さが 球と同じになるよう、向きごとの出かたで置く
+    func craterShape() -> CraterShape {
+        let k = craterK
+        if st.meteorDir != nil { meteorPathEnsure() }
+        if let mb = meteorShape(k) { return mb }
+        let Rb: Double = ballRadius3D(), rc: Double = Rb * max(0.1, st.moonCarveR)
+        var ph: Double = st.moonPhase.truncatingRemainder(dividingBy: 360); if ph < 0 { ph += 360 }
+        let t: Double = ph <= 180 ? ph / 180 : (360 - ph) / 180, sg: Double = ph <= 180 ? 1 : -1
+        let D: SIMD3<Double> = moonSunDir(), ax = craterAxes(D, fly: nil), h: Double = rc * Self.craterReach(D, ax, k)
+        return (-D * ((Rb + h) * (1 - t) * sg), rc, ax, k)
+    }
+    /// 4D の球でえぐる：えぐる球（回した後の 4D の中心・半径）。向きは 横（−太陽の向き）と w′ の間（moonCarveW）。ずれは 3D と同じく満ち欠けで
+    func moonCarveBall4() -> (c: SIMD4<Double>, r: Double) {
+        let R: Double = Self.R, rc: Double = R * max(0.1, st.moonCarveR), D: SIMD3<Double> = moonSunDir(), ps: Double = st.moonCarveW * .pi / 180
+        var ph: Double = st.moonPhase.truncatingRemainder(dividingBy: 360); if ph < 0 { ph += 360 }
+        let t: Double = ph <= 180 ? ph / 180 : (360 - ph) / 180, sg: Double = ph <= 180 ? 1 : -1
+        let dir = SIMD4<Double>(-D.x * cos(ps), -D.y * cos(ps), -D.z * cos(ps), sin(ps))
+        return (dir * ((R + rc) * (1 - t) * sg), rc)
+    }
+    /// 4D でえぐった穴のふち：いちばん外の超球面（S³）と えぐる球の境目は S³ の上の小さな球面（2 次元）。4D の遠近で写して、うっすら光らせる
+    func drawMoonCarve4(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        let R: Double = Self.R, cb = moonCarveBall4(), dl: Double = simd_length(cb.c)
+        guard dl > 1e-6 else { return }
+        let k: Double = (R * R + dl * dl - cb.r * cb.r) / (2 * dl), rho2: Double = R * R - k * k
+        guard rho2 > 1e-6 else { return }
+        let rho: Double = rho2.squareRoot(), ch: SIMD4<Double> = cb.c / dl, mi = effM.inverse, eye = camBasis().0
+        var bs: [SIMD4<Double>] = []                                      // ĉ に垂直な 3 本（グラム・シュミット）
+        for i in 0..<4 {
+            var v = SIMD4<Double>(); v[i] = 1; v -= ch * simd_dot(v, ch); for b in bs { v -= b * simd_dot(v, b) }
+            if simd_length(v) > 1e-6 && bs.count < 3 { bs.append(simd_normalize(v)) }
+        }
+        guard bs.count == 3 else { return }
+        let nA = 40, nB = 80
+        var P: [SIMD3<Double>] = []
+        for i in 0...nA { for j in 0...nB {
+            let th: Double = Double(i) / Double(nA) * .pi, ph: Double = Double(j) / Double(nB) * 2 * .pi
+            let v: SIMD4<Double> = ch * k + (bs[0] * (sin(th) * cos(ph)) + bs[1] * (sin(th) * sin(ph)) + bs[2] * cos(th)) * rho
+            P.append(walkPlace(mi * v / R).0)
+        } }
+        func at(_ i: Int, _ j: Int) -> Int { i * (nB + 1) + j }
+        var tri: [HLVert] = []
+        func vert(_ i: Int, _ j: Int) -> HLVert {
+            let p = P[at(i, j)], a = P[at(min(nA, i + 1), j)] - P[at(max(0, i - 1), j)], b = P[at(i, (j + 1) % (nB + 1))] - P[at(i, (j + nB - 1) % (nB + 1))]
+            var n: SIMD3<Double> = simd_cross(a, b); n = simd_length(n) > 1e-12 ? simd_normalize(n) : SIMD3<Double>(0, 0, 1)
+            let fres: Double = pow(1 - abs(simd_dot(n, simd_normalize(eye - p))), 2)
+            return HLVert(p: SIMD4<Float>(SIMD3<Float>(p), 1), n: .zero, c: SIMD4<Float>(0.55, 0.8, 1.0, Float(0.015 + 0.22 * pow(fres, 1.5))))   // うすく（穴の中の裏側の殻が見えるように）。ふちだけ少し光る
+        }
+        for i in 0..<nA { for j in 0..<nB { tri += [vert(i, j), vert(i + 1, j), vert(i + 1, j + 1), vert(i, j), vert(i + 1, j + 1), vert(i, j + 1)] } }
+        guard let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthRead)
+        e.setVertexBuffer(buf, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+    }
+    /// えぐれ面の断面：えぐる球の球面（超球の絵の中）の 1 升ごとに、そこへ写る超球の点（4D の遠近を逆にたどる。表 w′ 大・裏 w′ 小の 2 つ）を求め、
+    ///   その点が殻（物体の w ＝ 一定の球面）のそばなら殻の色、あいだなら すき間の色で塗る。殻はうすい膜なので、この面が「玉ねぎの輪切り」の断面になる
+    func drawMoonSection(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard st.coordModel != 6 else { return }
+        let R: Double = Self.R, C: Double = effCamW, K: Double = Self.SCALE, shp = craterShape(), Rb: Double = ballRadius3D(), mi = effM.inverse
+        let list = layerList(); guard !list.isEmpty else { return }
+        let ths: [Double] = list.map { (sh) -> Double in let t: Double = acos(min(1, abs(sh.w) / R)); return sh.w < 0 ? .pi - t : t }
+        let uq: [Double] = Array(Set(list.map { (acos(min(1, abs($0.w) / R)) * 1e6).rounded() / 1e6 })).sorted()
+        let del: Double = 0.24 * (uq.count > 1 ? uq[1] - uq[0] : 0.2)
+        let cols: [SIMD3<Float>] = list.map { simd_min($0.col * 1.25, SIMD3<Float>(repeating: 1)) }
+        let gapC = SIMD3<Float>(0.035, 0.04, 0.055)
+        // 3D の絵の点 p から、超球の点（回した後の 4D、平行移動こみ）を 2 つ：|xyz|·C／(C − w) ＝ |p|／K、|v| ＝ R の 2 次方程式
+        func pre(_ p: SIMD3<Double>) -> [SIMD4<Double>] {
+            let rho: Double = simd_length(p) / K, A: Double = C * C + rho * rho, disc: Double = C * C * (C * C * R * R + rho * rho * R * R - C * C * rho * rho)
+            guard disc >= 0, rho > 1e-9 else { return [] }
+            let sq: Double = disc.squareRoot()
+            return [(rho * rho * C + sq) / A, (rho * rho * C - sq) / A].map { (w: Double) -> SIMD4<Double> in   // 0 表（w 大）・1 裏
+                let xy: SIMD3<Double> = simd_normalize(p) * max(0, R * R - w * w).squareRoot()
+                return SIMD4<Double>(xy.x, xy.y, xy.z, w)
+            }
+        }
+        func cls(_ v: SIMD4<Double>) -> Int {                             // 殻の番号（すき間は −1）
+            let o: SIMD4<Double> = mi * (v - effTr), th: Double = acos(max(-1, min(1, o.w / R)))
+            var best = -1, bd: Double = del
+            for i in 0..<ths.count { let d: Double = abs(th - ths[i]); if d < bd { bd = d; best = i } }
+            return best
+        }
+        func clsAt(_ p: SIMD3<Double>, _ sd: Int) -> Int? { let vs = pre(p); return vs.count == 2 ? cls(vs[sd]) : nil }
+        // 升の 4 すみが同じ殻（すき間）なら 1 枚で、ちがえば 6×6 に分けて 小さな升ごとに塗る（帯のふちが階段にならない）
+        let nA = 90, nB = 180, sub = 6, sides: [Int] = st.moonSect == 3 ? [1, 0] : [st.moonSect == 2 ? 1 : 0]
+        var tri: [HLVert] = []; tri.reserveCapacity(60000)
+        func pt(_ a: Double, _ b: Double) -> SIMD3<Double> {
+            let th: Double = a / Double(nA) * .pi, ph: Double = b / Double(nB) * 2 * .pi
+            return Self.craterPt(shp, SIMD3<Double>(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)))
+        }
+        func inside(_ p: SIMD3<Double>) -> Bool { let d: Double = simd_length(p); return d < Rb * 0.995 && d > st.moonCore * Rb }
+        for sd in sides {
+            var g = [[Int?]](repeating: [Int?](repeating: nil, count: nB + 1), count: nA + 1)
+            for i in 0...nA { for j in 0...nB { let p = pt(Double(i), Double(j)); g[i][j] = inside(p) ? clsAt(p, sd) : nil } }
+            let k: Float = sd == 0 ? 1 : 0.75
+            func emit(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, _ d: SIMD3<Double>, _ ci: Int) {
+                let col: SIMD3<Float> = ci >= 0 ? cols[ci] : gapC
+                let al: Float = ci >= 0 ? (sd == 0 ? 0.92 : 0.7) : (st.moonSectGap ? (sd == 0 ? 0.85 : 0.5) : 0.12)
+                func V(_ p: SIMD3<Double>) -> HLVert { HLVert(p: SIMD4<Float>(SIMD3<Float>(p), 1), n: .zero, c: SIMD4<Float>(col * k, al)) }
+                tri += [V(a), V(c), V(d), V(a), V(d), V(b)]
+            }
+            for i in 0..<nA { for j in 0..<nB {
+                let q = [g[i][j], g[i][j + 1], g[i + 1][j], g[i + 1][j + 1]]
+                if q.allSatisfy({ $0 == nil }) { continue }
+                if let c0 = q[0], q.allSatisfy({ $0 == c0 }) {
+                    emit(pt(Double(i), Double(j)), pt(Double(i), Double(j + 1)), pt(Double(i + 1), Double(j)), pt(Double(i + 1), Double(j + 1)), c0); continue
+                }
+                let f: Double = 1 / Double(sub)
+                for si in 0..<sub { for sj in 0..<sub {
+                    let a0: Double = Double(i) + Double(si) * f, b0: Double = Double(j) + Double(sj) * f
+                    let m = pt(a0 + f / 2, b0 + f / 2); guard inside(m), let ci = clsAt(m, sd) else { continue }
+                    emit(pt(a0, b0), pt(a0, b0 + f), pt(a0 + f, b0), pt(a0 + f, b0 + f), ci)
+                } }
+            } }
+        }
+        guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)
+        e.setVertexBuffer(buf, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+    }
+    /// クレーター（3D でえぐった球面）と殻のぶつかる輪：殻ごとに、えぐる球面の上で 殻の高さ（物体の w の角度 θ）が その殻の θ になる線。
+    ///   えぐる球面を升目に分け、升の辺で θ が殻をまたぐ所を 二分探しでぴったり求めて（なめらか）、辺の番号でつないで線にする。
+    ///   4D の遠近を逆にたどると 表（w′ 大）・裏の 2 つの点があるので、どちらの殻の輪も。XW などで 4D を回すと輪はゆがむが、そのまま正しい
+    func craterCurves(_ given: CraterShape? = nil) -> [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)] {
+        guard st.coordModel != 6 else { return [] }
+        let R: Double = Self.R, C: Double = effCamW, K: Double = Self.SCALE, shp = given ?? craterShape(), cb = (c: shp.c, r: shp.r), Rb: Double = ballRadius3D(), m = effM, mi = m.inverse, tr = effTr
+        let list = layerList(); guard !list.isEmpty else { return [] }
+        var key: [Double] = []
+        for k in 0..<4 { for j in 0..<4 { key.append(m[k][j]) } }
+        key += [shp.ax.0.x, shp.ax.0.y, shp.ax.0.z, shp.ax.1.x, shp.ax.1.y, shp.ax.1.z, shp.k.x, shp.k.y, shp.k.z]
+        key += [cb.c.x, cb.c.y, cb.c.z, cb.r, C, K, st.moonCore, Double(list.count), tr.x, tr.y, tr.z, tr.w, Double(st.shellModeNow)]
+        if given == nil, let ca = craterCache, ca.key == key { return ca.curves }
+        if given != nil, let cm = craterCacheMany[key] { return cm }
+        let ths: [Double] = list.map { (sh) -> Double in acos(max(-1, min(1, sh.w / R))) }
+        let cols: [SIMD3<Float>] = list.map { simd_min($0.col * 1.25, SIMD3<Float>(repeating: 1)) }
+        let nA = 72, nB = 144
+        func pt(_ a: Double, _ b: Double) -> SIMD3<Double> {
+            let th: Double = a / Double(nA) * .pi, ph: Double = b / Double(nB) * 2 * .pi
+            return Self.craterPt(shp, SIMD3<Double>(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)))
+        }
+        // 絵の点 → 超球の点（物体の 4D）。sd 0 表・1 裏。超球の絵の外・芯の中は nil
+        func obj(_ p: SIMD3<Double>, _ sd: Int) -> SIMD4<Double>? {
+            let d: Double = simd_length(p); guard d < Rb * 0.999, d > st.moonCore * Rb else { return nil }
+            let rho: Double = d / K, A: Double = C * C + rho * rho, disc: Double = C * C * (C * C * R * R + rho * rho * R * R - C * C * rho * rho)
+            guard disc >= 0, rho > 1e-9 else { return nil }
+            let sq: Double = disc.squareRoot(), w: Double = sd == 0 ? (rho * rho * C + sq) / A : (rho * rho * C - sq) / A
+            let xy: SIMD3<Double> = simd_normalize(p) * max(0, R * R - w * w).squareRoot()
+            return mi * (SIMD4<Double>(xy.x, xy.y, xy.z, w) - tr)
+        }
+        func theta(_ o: SIMD4<Double>) -> Double { acos(max(-1, min(1, o.w / R))) }
+        var out: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)] = []
+        for sd in 0..<2 {
+            var T = [[Double?]](repeating: [Double?](repeating: nil, count: nB + 1), count: nA + 1)
+            for i in 0...nA { for j in 0...nB { if let o = obj(pt(Double(i), Double(j)), sd) { T[i][j] = theta(o) } } }
+            for (si, tk) in ths.enumerated() {
+                // 辺の番号：横の辺（i, j）—（i, j＋1）は 2·id、縦の辺（i, j）—（i＋1, j）は 2·id＋1。j は nB で 0 へ戻す（経度の継ぎ目でもつながる）
+                func gid(_ i: Int, _ j: Int) -> Int { i * nB + (j % nB) }
+                var pos: [Int: (SIMD3<Double>, SIMD4<Double>)] = [:]
+                var adj: [Int: [Int]] = [:]
+                func cross(_ i0: Int, _ j0: Int, _ i1: Int, _ j1: Int, _ id: Int) -> Bool {
+                    guard let t0 = T[i0][j0], let t1 = T[i1][j1], (t0 - tk >= 0) != (t1 - tk >= 0) else { return false }
+                    if pos[id] == nil {
+                        var a0: Double = 0, a1: Double = 1, f0: Double = t0 - tk
+                        for _ in 0..<7 {
+                            let am: Double = (a0 + a1) / 2, p: SIMD3<Double> = pt(Double(i0) + Double(i1 - i0) * am, Double(j0) + Double(j1 - j0) * am)
+                            guard let o = obj(p, sd) else { break }
+                            let fm: Double = theta(o) - tk
+                            if (fm >= 0) == (f0 >= 0) { a0 = am; f0 = fm } else { a1 = am }
+                        }
+                        let am: Double = (a0 + a1) / 2, p: SIMD3<Double> = pt(Double(i0) + Double(i1 - i0) * am, Double(j0) + Double(j1 - j0) * am)
+                        guard let o = obj(p, sd) else { return false }
+                        pos[id] = (p, o)
+                    }
+                    return true
+                }
+                for i in 0..<nA { for j in 0..<nB {
+                    let e0 = 2 * gid(i, j), e1 = 2 * gid(i + 1, j), e2 = 2 * gid(i, j) + 1, e3 = 2 * gid(i, j + 1) + 1
+                    var hit: [Int] = []
+                    if cross(i, j, i, j + 1, e0) { hit.append(e0) }
+                    if cross(i, j + 1, i + 1, j + 1, e3) { hit.append(e3) }
+                    if cross(i + 1, j + 1, i + 1, j, e1) { hit.append(e1) }
+                    if cross(i + 1, j, i, j, e2) { hit.append(e2) }
+                    var k = 0
+                    while k + 1 < hit.count { adj[hit[k], default: []].append(hit[k + 1]); adj[hit[k + 1], default: []].append(hit[k]); k += 2 }
+                } }
+                // つなぐ：はしのある線（超球の絵のふち・芯で切れる）から先に、残りは輪
+                var used = Set<Int>()
+                func walk(_ s: Int) -> [Int] {
+                    var line: [Int] = [s]; used.insert(s); var cur = s
+                    while let nx = adj[cur]?.first(where: { !used.contains($0) }) { line.append(nx); used.insert(nx); cur = nx }
+                    return line
+                }
+                let starts: [Int] = adj.keys.filter { (adj[$0]?.count ?? 0) == 1 }.sorted() + adj.keys.sorted()
+                for s in starts where !used.contains(s) {
+                    let line = walk(s); guard line.count > 2 else { continue }
+                    let closed: Bool = adj[line.last!]?.contains(line[0]) ?? false
+                    var P: [SIMD3<Double>] = line.compactMap { pos[$0]?.0 }, Q: [SIMD4<Double>] = line.compactMap { pos[$0]?.1 }
+                    if closed, let p0 = P.first, let q0 = Q.first { P.append(p0); Q.append(q0) }
+                    out.append((P, Q, cols[si], closed))   // 3D の模型として：表（4D の手前）の殻も裏の殻も同じに
+                }
+            }
+        }
+        if given == nil { craterCache = (key, out) } else { if craterCacheMany.count > 48 { craterCacheMany = [:] }; craterCacheMany[key] = out }
+        return out
+    }
+    /// えぐりまくる：残した穴（シェーダーの 4 つ組）を えぐる形に戻す（|ex| ＝ √k ／ r）
+    func storedCraters() -> [CraterShape] {
+        guard st.carveMany else { return [] }
+        return st.carveList.compactMap { (v: [SIMD4<Float>]) -> CraterShape? in
+            guard v.count == 4 else { return nil }
+            let r: Double = Double(v[0].w)
+            func ax(_ q: SIMD4<Float>) -> (SIMD3<Double>, Double) {
+                let e3 = SIMD3<Double>(Double(q.x), Double(q.y), Double(q.z)), l: Double = simd_length(e3)
+                return (l > 1e-12 ? e3 / l : SIMD3<Double>(1, 0, 0), (l * r) * (l * r))
+            }
+            let a = ax(v[1]), b = ax(v[2]), c = ax(v[3])
+            return (SIMD3<Double>(Double(v[0].x), Double(v[0].y), Double(v[0].z)), r, (a.0, b.0, c.0), SIMD3<Double>(a.1, b.1, c.1))
+        }
+    }
+    /// 切り口の輪のうち、ほかの穴の中に入った所（もう殻がない）を切り取る
+    func clipCurves(_ cv: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)], _ others: [CraterShape]) -> [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)] {
+        guard !others.isEmpty else { return cv }
+        var out: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)] = []
+        for c in cv {
+            var P: [SIMD3<Double>] = [], Q: [SIMD4<Double>] = [], broke = false
+            for i in 0..<min(c.P.count, c.Q.count) {
+                if others.contains(where: { simd_length(Self.craterQ($0, c.P[i])) < 0.999 }) {
+                    if P.count > 1 { out.append((P, Q, c.col, false)) }
+                    P = []; Q = []; broke = true
+                } else { P.append(c.P[i]); Q.append(c.Q[i]) }
+            }
+            if P.count > 1 { out.append((P, Q, c.col, c.closed && !broke)) }
+        }
+        return out
+    }
+    /// 今の穴と残した穴の、切り口の輪（穴ごと。重なった所は切り取る）
+    func craterGroups() -> [(shp: CraterShape, cv: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)])] {
+        let main = craterShape(), stored = storedCraters()
+        var out: [(shp: CraterShape, cv: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)])] = [(main, clipCurves(craterCurves(), stored))]
+        for (i, s) in stored.enumerated() {
+            var others: [CraterShape] = [main]
+            for (j, t) in stored.enumerated() where j != i { others.append(t) }
+            out.append((s, clipCurves(craterCurves(s), others)))
+        }
+        return out
+    }
+    /// 隕石のクレーター：満ち欠けの角度と同じ深さ・同じ大きさのクレーターを、隕石の向きに。飛んでいる間は前のクレーター（無ければ外で触れない所）、
+    ///   ぶつかってから 1.4 秒で、小さく浅い穴から 少し行きすぎて戻るように広がる
+    func meteorShape(_ k: SIMD3<Double>) -> CraterShape? {
+        guard let n = st.meteorDir else { return nil }
+        let Rb: Double = ballRadius3D(), rc: Double = Rb * max(0.1, st.moonCarveR)
+        var ph: Double = st.moonPhase.truncatingRemainder(dividingBy: 360); if ph < 0 { ph += 360 }
+        let t: Double = ph <= 180 ? ph / 180 : (360 - ph) / 180
+        let ax = craterAxes(n, fly: st.meteorFly), hs: Double = Self.craterReach(n, ax, k)
+        let pen: Double = (Rb + rc * hs) * t                             // えぐる形が表面から もぐる深さ
+        let a: Double = st.meteorAge - HyperLabState.meteorFly
+        if a < 0 {
+            if let p = st.meteorPrevDir {
+                let axp = craterAxes(p, fly: st.meteorPrevFly), hp: Double = rc * Self.craterReach(p, axp, k)
+                return (p * ((Rb + hp) * (1 - t)), rc, axp, k)
+            }
+            return (n * (Rb + rc * 0.3 * hs + 0.05), rc * 0.3, ax, k)     // まだ当たっていない：外に置いて、どこもえぐらない
+        }
+        let u: Double = min(1, a / HyperLabState.meteorGrow)
+        let c1: Double = 1.70158, c3: Double = c1 + 1
+        let e: Double = 1 + c3 * pow(u - 1, 3) + c1 * pow(u - 1, 2)       // 少し行きすぎて戻る
+        let r: Double = rc * (0.3 + 0.7 * min(1.06, e)), p: Double = max(0, pen * e)
+        return (n * (Rb + r * hs - p), r, ax, k)
+    }
+    /// えぐる球が 超球の絵に本当にくいこんでいるか（隕石が飛んでいる間などは外に置くので、穴から内側を見せる塗りもしない）
+    /// えぐりまくる：えぐる形を シェーダーの 4 つ組（中心と半径・だ円体の 3 本）に
+    func craterUni(_ sh: CraterShape) -> [SIMD4<Float>] {
+        let ir: Double = 1 / max(sh.r, 1e-9)
+        let ex: SIMD3<Double> = sh.ax.0 * (sh.k.x.squareRoot() * ir), ey: SIMD3<Double> = sh.ax.1 * (sh.k.y.squareRoot() * ir), ez: SIMD3<Double> = sh.ax.2 * (sh.k.z.squareRoot() * ir)
+        return [SIMD4<Float>(Float(sh.c.x), Float(sh.c.y), Float(sh.c.z), Float(sh.r)), SIMD4<Float>(SIMD3<Float>(ex), 1), SIMD4<Float>(SIMD3<Float>(ey), 0), SIMD4<Float>(SIMD3<Float>(ez), 0)]
+    }
+    /// 今のえぐる球が本当にくいこんでいれば、残した穴に足す
+    func carvePin() { if moonCarveCuts() { st.carveAdd(craterUni(craterShape())) } }
+    /// 残した穴をシェーダーへ（えぐりまくるの時だけ）
+    func fillCarve(_ u: inout HLUni, mainCuts: Bool) {
+        let L = Array(st.carveList.suffix(HyperLabState.carveMax))
+        var flat: [SIMD4<Float>] = L.flatMap { $0 }
+        while flat.count < 64 { flat.append(SIMD4<Float>(0, 0, 0, 0)) }
+        withUnsafeMutableBytes(of: &u.mc) { mb in flat.withUnsafeBytes { fb in mb.copyMemory(from: UnsafeRawBufferPointer(rebasing: fb[0..<mb.count])) } }
+        u.mcN = SIMD4<Float>(Float(L.count), mainCuts ? 1 : 0, 0, 0)
+    }
+    func moonCarveCuts() -> Bool { let sh = craterShape(); return simd_length(sh.c) < ballRadius3D() + sh.r / max(0.05, min(sh.k.x, sh.k.y, sh.k.z)).squareRoot() - 1e-3 }
+    /// 押された所を 3D の向きに直して、隕石を落とす（画面の点から まっすぐ奥への線が、超球の絵に当たる所。当たらなければ いちばん近い所）
+    func meteorTakeClick(_ u0: HLUni) {
+        guard let ck = st.meteorClick, side == .right, !overview else { return }
+        st.meteorClick = nil
+        let inv = u0.mvp.inverse, x = Float(ck.x * 2 - 1), y = Float(1 - ck.y * 2)
+        let q0: SIMD4<Float> = inv * SIMD4<Float>(x, y, 0, 1), q1: SIMD4<Float> = inv * SIMD4<Float>(x, y, 1, 1)
+        guard abs(q0.w) > 1e-9, abs(q1.w) > 1e-9 else { return }
+        let o = SIMD3<Double>(Double(q0.x / q0.w), Double(q0.y / q0.w), Double(q0.z / q0.w))
+        let o1 = SIMD3<Double>(Double(q1.x / q1.w), Double(q1.y / q1.w), Double(q1.z / q1.w))
+        let d: SIMD3<Double> = simd_normalize(o1 - o), Rb: Double = ballRadius3D()
+        let b: Double = simd_dot(o, d), c: Double = simd_dot(o, o) - Rb * Rb, disc: Double = b * b - c
+        let hit: SIMD3<Double> = disc >= 0 ? o + d * (-b - disc.squareRoot()) : o + d * (-b)
+        guard simd_length(hit) > 1e-9 else { return }
+        if st.carveMany && !(st.meteorDir != nil && st.meteorAge < HyperLabState.meteorFly) { carvePin() }   // えぐりまくる：今の穴を残してから 次の隕石（前の隕石がまだ飛んでいる時は残さない）
+        st.meteorDrop(hit); meteorPathEnsure()
+    }
+    /// 隕石：飛んでくる火の玉と尾 → ぶつかった時の光と衝撃の輪 → 飛び散るかけら（どれも光を足す帯）
+    func drawMeteor(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard side == .right, !overview, dvT == 0 else { return }
+        meteorTakeClick(u0)
+        if st.carvePinReq { st.carvePinReq = false; if st.moonCarveNow { carvePin() } }
+        guard let n = st.meteorDir, st.moonCarveNow else { return }
+        let age: Double = st.meteorAge, fly: Double = HyperLabState.meteorFly
+        guard age < fly + 2.2 else { return }
+        let Rb: Double = ballRadius3D(), cbs = camBasis(), eye: SIMD3<Double> = cbs.0, cR: SIMD3<Double> = cbs.1, cU: SIMD3<Double> = cbs.2
+        let upG: SIMD3<Double> = abs(n.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
+        let e1: SIMD3<Double> = simd_normalize(simd_cross(n, upG)), e2: SIMD3<Double> = simd_cross(n, e1)
+        var rng = st.meteorSeed
+        func rnd() -> Double { rng = rng &* 6364136223846793005 &+ 1442695040888963407; return Double(rng >> 11) / Double(1 << 53) }
+        var glow: [HLVert] = [], core: [HLVert] = []
+        let I: SIMD3<Double> = n * Rb
+        func circle(_ c: SIMD3<Double>, _ r: Double, _ a1: SIMD3<Double>, _ a2: SIMD3<Double>, _ k: Int = 48) -> [SIMD3<Double>] {
+            (0...k).map { i in let t: Double = Double(i) / Double(k) * 2 * .pi; return c + (a1 * cos(t) + a2 * sin(t)) * r }
+        }
+        let toE: SIMD3<Double> = simd_normalize(eye - I)
+        let b1: SIMD3<Double> = simd_normalize(simd_cross(toE, abs(toE.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0))), b2: SIMD3<Double> = simd_cross(toE, b1)
+        if age < fly {
+            // 飛ぶ：カメラと当たる所の間の手前の空から（画面の真ん中の側・上から）、少し曲がりながら（だんだん速く）。
+            //   横へ大きくずらすと 絵の外を飛んで、最後の一瞬しか見えなかった
+            meteorPathEnsure()
+            let S: SIMD3<Double> = st.meteorS ?? I + cU * Rb, C: SIMD3<Double> = st.meteorC ?? I + cU * (Rb * 0.5)
+            func P(_ s: Double) -> SIMD3<Double> {
+                let v: Double = max(0, min(1, s)), k0: Double = (1 - v) * (1 - v), k1: Double = 2 * v * (1 - v), k2: Double = v * v
+                let A: SIMD3<Double> = S * k0, B: SIMD3<Double> = C * k1, D: SIMD3<Double> = I * k2
+                return A + B + D
+            }
+            let s: Double = pow(age / fly, 1.5)
+            var tail: [SIMD3<Double>] = []
+            for k in 0...30 { tail.append(P(s - Double(k) * 0.011)) }
+            tail.reverse()
+            glow += Self.ribbon(tail, SIMD4<Float>(0.55, 0.16, 0.03, 1), w: 0.05, eye: eye)
+            glow += Self.ribbon(Array(tail.suffix(18)), SIMD4<Float>(0.8, 0.45, 0.1, 1), w: 0.022, eye: eye)
+            core += Self.ribbon(Array(tail.suffix(10)), SIMD4<Float>(1, 0.95, 0.8, 1), w: 0.007, eye: eye)
+            let H: SIMD3<Double> = P(s), hE: SIMD3<Double> = simd_normalize(eye - H)
+            let h1: SIMD3<Double> = simd_normalize(simd_cross(hE, SIMD3(0, 1, 0) + SIMD3(0.01, 0, 0))), h2: SIMD3<Double> = simd_cross(hE, h1)
+            for (r, k) in [(0.012, 1.0), (0.024, 0.6), (0.045, 0.3), (0.08, 0.14)] as [(Double, Double)] {
+                glow += Self.ribbon(circle(H, r * Rb / 1.6, h1, h2, 24), SIMD4<Float>(Float(k), Float(k * 0.7), Float(k * 0.3), 1), w: r * 0.9, eye: eye)
+            }
+            // 火の粉：尾のまわりに
+            for _ in 0..<26 {
+                let q: Double = rnd() * 0.25, j1: SIMD3<Double> = e1 * (rnd() - 0.5), j2: SIMD3<Double> = e2 * (rnd() - 0.5)
+                let j: SIMD3<Double> = (j1 + j2) * (Rb * 0.12 * q * 4)
+                let A: SIMD3<Double> = P(s - q) + j, B: SIMD3<Double> = P(s - q - 0.012) + j
+                glow += Self.ribbon([B, A], SIMD4<Float>(0.9, 0.5, 0.15, 1) * Float(1 - q * 3.5), w: 0.004, eye: eye)
+            }
+        } else {
+            let a: Double = age - fly
+            // ぶつかった光：当たった所の まぶしい玉（はじめの 0.5 秒）
+            if a < 0.5 {
+                let f: Double = 1 - a / 0.5
+                for (r, k) in [(0.03, 1.0), (0.07, 0.75), (0.13, 0.45), (0.2, 0.2)] as [(Double, Double)] {
+                    let kk: Double = k * f * f, rr: Double = r * Rb * (0.6 + 0.8 * (1 - f))
+                    let col = SIMD4<Float>(Float(kk), Float(kk * (0.95 - r)), Float(kk * (0.75 - 2 * r)), 1)
+                    glow += Self.ribbon(circle(I + toE * 0.02, rr, b1, b2, 32), col, w: r * Rb * 0.7, eye: eye)
+                }
+            }
+            // 衝撃の輪：超球の表面を、当たった所から広がる（2 本）
+            for (dl, col) in [(0.0, SIMD3<Float>(1, 0.75, 0.35)), (0.18, SIMD3<Float>(0.6, 0.85, 1))] as [(Double, SIMD3<Float>)] {
+                let b: Double = a - dl
+                guard b > 0 && b < 1.1 else { continue }
+                let th: Double = 1.25 * (b / 1.1).squareRoot(), f: Float = Float(1 - b / 1.1)
+                var ring: [SIMD3<Double>] = []
+                let ct: Double = cos(th) * Rb * 1.004, stR: Double = sin(th) * Rb * 1.004
+                for i in 0...96 {
+                    let t: Double = Double(i) / 96 * 2 * .pi
+                    let side: SIMD3<Double> = e1 * cos(t) + e2 * sin(t)
+                    ring.append(n * ct + side * stR)
+                }
+                glow += Self.ribbon(ring, SIMD4<Float>(col * f * 0.55, 1), w: 0.03, eye: eye)
+                core += Self.ribbon(ring, SIMD4<Float>(simd_min(col * 1.2, SIMD3(repeating: 1)), f), w: 0.004, eye: eye)
+            }
+            // かけら：当たった所から外へ飛び散って、少し落ちながら消える
+            if a < 2.0 {
+                for _ in 0..<150 {
+                    let vn: SIMD3<Double> = n * (0.35 + rnd()), v1: SIMD3<Double> = e1 * ((rnd() - 0.5) * 1.8), v2: SIMD3<Double> = e2 * ((rnd() - 0.5) * 1.8)
+                    let v: SIMD3<Double> = simd_normalize(vn + v1 + v2)
+                    let sp: Double = Rb * (0.5 + 1.4 * rnd()), life: Double = 0.9 + 1.1 * rnd(), hue: Double = rnd()
+                    guard a < life else { continue }
+                    func X(_ t: Double) -> SIMD3<Double> {
+                        let tt: Double = max(0, t), go: Double = sp * tt * (1 - 0.3 * tt), fall: Double = Rb * 0.35 * tt * tt
+                        let out: SIMD3<Double> = v * go, down: SIMD3<Double> = n * fall
+                        return I + out - down
+                    }
+                    let f: Float = Float(1 - a / life)
+                    let col = SIMD3<Float>(1, Float(0.45 + 0.45 * hue), Float(0.12 + 0.3 * hue)) * f
+                    glow += Self.ribbon([X(a - 0.05), X(a)], SIMD4<Float>(col * 0.35, 1), w: 0.014, eye: eye)
+                    core += Self.ribbon([X(a - 0.03), X(a)], SIMD4<Float>(simd_min(col * 1.3, SIMD3(repeating: 1)), f), w: 0.0035, eye: eye)
+                }
+            }
+        }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        func draw(_ tri: [HLVert], _ pipe: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
+            guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+            e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
+            e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+        draw(glow, tunAddPipe, depthRead); draw(core, tunAddPipe, depthRead)
+    }
+    /// ぶつかった時のゆれ（右の窓の 3D のカメラだけ。0.5 秒）
+    func meteorShake() -> (Double, Double) {
+        guard side == .right, st.meteorDir != nil, st.meteorAgeFix == nil else { return (0, 0) }
+        let a: Double = st.meteorAge - HyperLabState.meteorFly
+        guard a > 0 && a < 0.5 else { return (0, 0) }
+        let k: Double = 0.02 * pow(1 - a / 0.5, 2)
+        return (k * sin(a * 63), k * 0.7 * cos(a * 51))
+    }
+    /// 大円に見せる：アナから 方位・仰角 へ進む大円（アナ → その向き → カタ → 反対の向き）を、金色の光る線で
+    func drawGreatCircle(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard st.gcShow, side == .right, !overview, dvT == 0 else { return }
+        let ring = st.gcRingNow()
+        var pts: [SIMD3<Double>] = []
+        for i in 0...240 { let t: Double = Double(i) / 240 * 2 * .pi; pts.append(walkPlace(ring.point(t)).0) }
+        // さんぽが通った所は 1.5 秒かけて消える（明るさを 6 段に分けて、同じ段の続きを 1 本の線に）
+        let now = CACurrentMediaTime(), gold = SIMD3<Float>(1, 0.82, 0.3), n = st.gcCover.count
+        func level(_ i: Int) -> Int {
+            let t0 = st.gcCover[i % n]; guard t0 >= 0 else { return 6 }
+            let f: Double = 1 - min(1, (now - t0) / 1.5); return Int((f * 6).rounded(.up))
+        }
+        var rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = []
+        if st.gcCover.allSatisfy({ $0 < 0 }) { rings = [(pts, gold, true)] }
+        else {
+            var i = 0
+            while i < 240 {
+                let lv = level(i); var j = i
+                while j + 1 < 240 && level(j + 1) == lv { j += 1 }
+                if lv > 0 { rings.append((Array(pts[i...(j + 1)]), gold * Float(lv) / 6, false)) }
+                i = j + 1
+            }
+            if st.gcCover.contains(where: { $0 >= 0 && now - $0 < 1.6 }) { st.version &+= 1 }   // 消えている間は描き直す
+        }
+        // 進む向きの矢印：金の線の上に 12 個の「›」（出発点から走り出す向き。まだ消えていない所だけ）
+        let cbA = camBasis(), sA: Double = 0.03
+        for k in 0..<12 {
+            let i: Int = k * 20 + 10
+            if !st.gcCover.allSatisfy({ $0 < 0 }) && level(i) < 6 { continue }
+            let Pm: SIMD3<Double> = pts[i], d3: SIMD3<Double> = pts[i + 1] - pts[i - 1]
+            guard simd_length(d3) > 1e-9 else { continue }
+            let T: SIMD3<Double> = simd_normalize(d3)
+            var side: SIMD3<Double> = simd_cross(T, cbA.3)
+            if simd_length(side) < 1e-6 { side = cbA.1 }
+            side = simd_normalize(side)
+            let tip: SIMD3<Double> = Pm + T * (sA * 0.5), back: SIMD3<Double> = Pm - T * (sA * 0.5)
+            let w1: SIMD3<Double> = back + side * (sA * 0.6), w2: SIMD3<Double> = back - side * (sA * 0.6)
+            rings.append(([w1, tip, w2], SIMD3<Float>(1, 0.9, 0.45), false))
+        }
+        // 出発点：小さな輪（さんぽで歩いていない時の目印）
+        let sp = st.gcStartPoint(), P: SIMD3<Double> = walkPlace(sp.p).0, cb = camBasis(), rr: Double = 0.035
+        var mark: [SIMD3<Double>] = []
+        let ex: SIMD3<Double> = cb.1 * rr, ey: SIMD3<Double> = cb.2 * rr
+        for k in 0...24 { let a: Double = Double(k) / 24 * 2 * .pi; let o: SIMD3<Double> = ex * cos(a) + ey * sin(a); mark.append(P + o) }
+        rings.append((mark, SIMD3<Float>(1, 0.95, 0.7), true))
+        drawNeonRings(e, u0, effM, tube: 0, center: .zero, shade: 0, rings3: rings, place: { _ in .zero })
+    }
+    /// クレーターの切り口の線を、いつもの切り口の見た目で：光る線（ばっさりの切り口の輪と同じ）・ネオン（色ガラスの管）・ビーズ
+    func drawCraterEdges(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        let groups = craterGroups(), cv = groups.flatMap { $0.cv }; guard !cv.isEmpty else { return }   // えぐりまくる：残した穴の輪も
+        if st.moonEdge == 3 {
+            let step: Double = Self.beadR * (st.beadLongNow ? 4.3 : 2.7)
+            var hits: [BeadHit] = [], dirs: [SIMD3<Double>] = []
+            for c in cv where c.P.count > 1 {
+                var s: Double = step * 0.5
+                for i in 1..<c.P.count {
+                    let a = c.P[i - 1], b = c.P[i], L: Double = simd_length(b - a), d3: SIMD3<Double> = L > 1e-12 ? (b - a) / L : .zero
+                    while s < L { let f: Double = s / L; hits.append((a + (b - a) * f, c.Q[i - 1] + (c.Q[i] - c.Q[i - 1]) * f, c.col, 1, 1)); dirs.append(d3); s += step }
+                    s -= L
+                }
+            }
+            drawBeadHits(e, u0, effM, hits: hits, rr: Self.R, count: 8000, center: nil, fade: 1, heat: 0, crisp: true, star: st.spaceNow, dirs: st.beadLongNow ? dirs : nil)
+            return
+        }
+        if st.moonEdge == 5 {                                            // スペースリボン：輪をはさんで、クレーターの球面にそった うすい帯（くし切りのスペースリボンと同じ：光るふち・うすい塗り・にじみ）
+            // 帯の幅：輪切り（ばっさり）のスペースリボンと同じ（切り口の厚さ 2 ％ × ribbonThin。くし切りの帯 wedgeRibbonHalf では太すぎて、線が分かりにくかった）
+            let eye = camBasis().0, del: Double = 0.02 * Double(Self.ribbonThin) * Self.R * Self.SCALE
+            func bright(_ c: SIMD3<Float>, _ white: Float, _ k: Float) -> SIMD3<Float> { simd_min(simd_mix(c, SIMD3<Float>(repeating: 1), SIMD3<Float>(repeating: white)) * k, SIMD3<Float>(repeating: 1)) }
+            var solid: [HLVert] = [], glass: [HLVert] = [], glow: [HLVert] = []
+            for g in groups { let shp = g.shp; for c in g.cv where c.P.count > 1 {
+                let n = c.P.count
+                var A: [SIMD3<Double>] = [], B: [SIMD3<Double>] = []
+                for i in 0..<n {
+                    let p = c.P[i], tg: SIMD3<Double> = c.P[min(i + 1, n - 1)] - c.P[max(i - 1, 0)], nc: SIMD3<Double> = Self.craterNormal(shp, p)
+                    var q: SIMD3<Double> = simd_cross(nc, tg); let ql: Double = simd_length(q)
+                    if ql < 1e-12 { A.append(p); B.append(p); continue }
+                    q = q / ql
+                    A.append(Self.craterPt(shp, simd_normalize(Self.craterQ(shp, p + q * del)))); B.append(Self.craterPt(shp, simd_normalize(Self.craterQ(shp, p - q * del))))
+                }
+                let fill = SIMD4<Float>(c.col * 0.7, 0.32)
+                func fv(_ P: SIMD3<Double>) -> HLVert { HLVert(p: SIMD4<Float>(SIMD3<Float>(P), 1), n: .zero, c: fill) }
+                for i in 1..<n { glass += [fv(A[i - 1]), fv(B[i - 1]), fv(B[i]), fv(A[i - 1]), fv(B[i]), fv(A[i])] }
+                let edge = SIMD4<Float>(bright(c.col, 0.4, 1.3), 1)
+                solid += Self.ribbon(A, edge, w: 0.0026, eye: eye); solid += Self.ribbon(B, edge, w: 0.0026, eye: eye)
+                glow += Self.ribbon(A, SIMD4<Float>(c.col * 0.2, 1), w: 0.009, eye: eye); glow += Self.ribbon(B, SIMD4<Float>(c.col * 0.2, 1), w: 0.009, eye: eye)
+            } }
+            var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+            func draw(_ tri: [HLVert], _ pipe: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
+                guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+                e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
+                e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            }
+            draw(solid, alphaPipe, depthWrite); draw(glass, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
+            return
+        }
+        let rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = cv.map { ($0.P, $0.col, $0.closed) }
+        drawNeonRings(e, u0, effM, tube: st.moonEdge == 2 ? 1 : 0, center: moonCarveBall().c, shade: 0, rings3: rings, place: { _ in .zero })
+    }
+    /// えぐった面：えぐる球の球面のうち、超球の絵の中にある所を、エネルギーの球のように うっすら光らせる（ふちほど明るく）
+    func drawMoonCarve(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard st.moonCarveNow, side == .right, !overview, dvT == 0 else { return }
+        if !st.moonCarve4D && st.moonSect > 0 { drawMoonSection(e, u0) }
+        if !st.moonCarve4D && (st.moonEdge == 1 || st.moonEdge == 2 || st.moonEdge == 3 || st.moonEdge == 5) { drawCraterEdges(e, u0) }
+        guard st.moonCarveGlow else { return }
+        if st.moonCarve4D { drawMoonCarve4(e, u0); return }
+        let shp = craterShape(), Rb: Double = ballRadius3D(), eye = camBasis().0, nA = 48, nB = 96
+        var P: [SIMD3<Double>] = [], C: [SIMD4<Float>] = [], ok: [Bool] = []
+        for i in 0...nA { for j in 0...nB {
+            let th: Double = Double(i) / Double(nA) * .pi, ph: Double = Double(j) / Double(nB) * 2 * .pi
+            let u3 = SIMD3<Double>(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)), p: SIMD3<Double> = Self.craterPt(shp, u3), n: SIMD3<Double> = Self.craterNormal(shp, p)
+            let d: Double = simd_length(p), te: SIMD3<Double> = simd_normalize(eye - p)
+            let fres: Double = pow(1 - abs(simd_dot(n, te)), 2), rim: Double = exp(-pow((Rb - d) / (0.035 * Rb), 2))
+            let sect: Bool = st.moonSect > 0 && !st.moonCarve4D
+            let a: Double = d < Rb && d > st.moonCore * Rb ? (sect ? 0.5 * rim : 0.06 + 0.32 * fres + 0.7 * rim) : 0   // 芯の中には膜を張らない。断面を描く時は ふちの光だけ
+            P.append(p); C.append(SIMD4<Float>(0.55, 0.8, 1.0, Float(a))); ok.append(d < Rb * 1.01)
+        } }
+        var tri: [HLVert] = []
+        func v(_ k: Int) -> HLVert { HLVert(p: SIMD4<Float>(SIMD3<Float>(P[k]), 1), n: .zero, c: C[k]) }
+        for i in 0..<nA { for j in 0..<nB {
+            let a = i * (nB + 1) + j, b = a + 1, c = a + nB + 1, d = c + 1
+            guard ok[a] || ok[b] || ok[c] || ok[d] else { continue }
+            tri += [v(a), v(c), v(d), v(a), v(d), v(b)]
+        } }
+        guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthRead)
+        e.setVertexBuffer(buf, offset: 0, index: 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+    }
+    /// 三日月切りの「つのの輪」：明暗の境目（v·s ＝ 0）と見えるふち（w′ ＝ 0）が交わる大円（2 枚の境目の芯）。
+    ///   3D の月の 2 つのつのが、4D では この輪になる。光る金色の細い輪で
+    func drawMoonRing(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard st.moonNow, !st.moonCarve, st.moonSee, st.moonRing, st.coordModel != 6, side == .right, !overview, dvT == 0 else { return }
+        let rim = moonGeom().rim, eye = camBasis().0
+        let pts: [SIMD3<Double>] = (0...144).map { (k: Int) -> SIMD3<Double> in
+            let t: Double = Double(k) / 144 * 2 * .pi; return walkPlace(rim.0 * cos(t) + rim.1 * sin(t)).0
+        }
+        let glow: [HLVert] = Self.ribbon(pts, SIMD4<Float>(1.0, 0.72, 0.3, 0.35), w: 0.03, eye: eye)
+        let core: [HLVert] = Self.ribbon(pts, SIMD4<Float>(1.0, 0.95, 0.8, 0.95), w: 0.007, eye: eye)
+        var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
+        for (tri, pipe) in [(glow, tunAddPipe), (core, alphaPipe)] where !tri.isEmpty {
+            e.setRenderPipelineState(pipe!); e.setDepthStencilState(depthAlways)
+            tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+            e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+    }
     func drawWedgeFaces(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         let R = Self.R, (eye, _, _, _) = camBasis()
         let wf = wedgeFaces()
@@ -757,7 +1456,7 @@ extension HyperLabRenderer {
         let rim: [SIMD3<Double>] = (0...144).map { (j: Int) -> SIMD3<Double> in
             let f: Double = Double(j) / 144 * 2 * .pi; return place(wf.rim.0 * cos(f) + wf.rim.1 * sin(f))
         }
-        if look != 2 { solid += Self.ribbon(rim, SIMD4<Float>(0.95, 0.97, 1.0, 0.9), w: 0.011, eye: eye) }
+        if look != 2 && !(st.moonNow && st.moonSee && st.moonRing) { solid += Self.ribbon(rim, SIMD4<Float>(0.95, 0.97, 1.0, 0.9), w: 0.011, eye: eye) }   // 三日月切りの つのの輪 は金色で別に
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
         for (tri, write) in [(solid, true), (glass, false)] where !tri.isEmpty {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(write ? depthWrite : depthRead)
@@ -892,7 +1591,46 @@ extension HyperLabRenderer {
     /// リボンの帯の半分の幅（R に対する割合）
     static let wedgeRibbonHalf = 0.03
     /// くし切りの 1 切れの真ん中の向き（物体の 4D）。切り口の面の表（1 切れの側を向いた側）を決める
+    /// 三日月切りの 2 枚の境目（物体の 4D）。回した後の (太陽の軸 a, w′) の面の中で：
+    ///   明暗の境目 d1 ＝ s に垂直で w′ ≥ 0 の向き・見えるふち d2 ＝ ±a（照らされた側、影の太陽なら影の側）。
+    ///   見える側だけでない時は、明暗の境目の両半分（d1 と −d1）。芯（つのの輪）は残りの 2 軸の大円
+    /// 太陽が回る 3D の向き（回した後の 4D の x′y′z′）。画面に固定：見る人から見た向き（横の角度・縦の角度）。物体に固定：x′・y′・z′
+    func moonSunDir() -> SIMD3<Double> {
+        if st.moonRef == 0 {
+            let cb = camBasis(), Rv: SIMD3<Double> = cb.1, Uv: SIMD3<Double> = cb.2, Bv: SIMD3<Double> = simd_cross(Rv, Uv)
+            let az: Double = st.moonAz * .pi / 180, el: Double = st.moonEl * .pi / 180
+            let v: SIMD3<Double> = (Bv * cos(az) + Rv * sin(az)) * cos(el) + Uv * sin(el)
+            return simd_length(v) > 1e-9 ? simd_normalize(v) : Bv
+        }
+        var v = SIMD3<Double>(); v[max(0, min(2, st.moonAxis))] = 1; return v
+    }
+    /// 三日月切りの向き（回した後の 4D）：E 見る向き（4D の太陽 w′・3D の太陽 3D のカメラの向き）・A 太陽が回る向き（E に垂直）・芯の 2 本。
+    ///   太陽 s ＝ cos(満ち欠け)・E ＋ sin(満ち欠け)・A。3D の太陽は w を含まない超平面で切る（3D の絵では原点を通る平らな面）
+    func moonBasis() -> (E: SIMD4<Double>, A: SIMD4<Double>, o0: SIMD4<Double>, o1: SIMD4<Double>) {
+        var D: SIMD3<Double> = moonSunDir()
+        if st.moon3D {
+            let cb = camBasis(), B: SIMD3<Double> = simd_normalize(simd_cross(cb.1, cb.2))
+            D -= B * simd_dot(D, B); D = simd_length(D) > 1e-6 ? simd_normalize(D) : cb.1      // 手前・奥のプリセットは見る向きと重なるので、右から
+            let o: SIMD3<Double> = simd_normalize(simd_cross(B, D))
+            return (SIMD4<Double>(B.x, B.y, B.z, 0), SIMD4<Double>(D.x, D.y, D.z, 0), SIMD4<Double>(o.x, o.y, o.z, 0), SIMD4<Double>(0, 0, 0, 1))
+        }
+        let o0: SIMD3<Double> = simd_normalize(simd_cross(D, abs(D.y) < 0.9 ? SIMD3<Double>(0, 1, 0) : SIMD3<Double>(1, 0, 0))), o1: SIMD3<Double> = simd_cross(D, o0)
+        return (SIMD4<Double>(0, 0, 0, 1), SIMD4<Double>(D.x, D.y, D.z, 0), SIMD4<Double>(o0.x, o0.y, o0.z, 0), SIMD4<Double>(o1.x, o1.y, o1.z, 0))
+    }
+    func moonGeom() -> (faces: [(d: SIMD4<Double>, dp: SIMD4<Double>)], rim: (SIMD4<Double>, SIMD4<Double>), mid: SIMD4<Double>) {
+        let mi = effM.inverse, ph: Double = st.moonPhase * .pi / 180, mb = moonBasis()
+        func ob(_ v: SIMD4<Double>) -> SIMD4<Double> { simd_normalize(mi * v) }
+        let Ea = ob(mb.A), Ew = ob(mb.E)
+        let sn: Double = sin(ph), cs: Double = cos(ph), sg: Double = sn >= 0 ? 1 : -1, shadow: Double = st.moonShadow ? -1 : 1
+        let s: SIMD4<Double> = Ea * sn + Ew * cs
+        let d1: SIMD4<Double> = (Ea * (-cs) + Ew * sn) * sg
+        let rim = (ob(mb.o0), ob(mb.o1))
+        if !st.moonSee { return ([(d1, s), (-d1, s)], rim, s * shadow) }
+        let d2: SIMD4<Double> = Ea * (sg * shadow), m: SIMD4<Double> = s * shadow + Ew
+        return ([(d1, s), (d2, Ew)], rim, simd_length(m) > 1e-9 ? simd_normalize(m) : Ew)
+    }
     func wedgeMid() -> SIMD4<Double> {
+        if st.moonNow { return moonGeom().mid }
         if st.cutRef == 0 {                                               // 画面に固定：0° ＝ 手前・90° ＝ 右
             let cb = camBasis(), a: Double = st.cutAngDeg * .pi / 180, v: SIMD3<Double> = simd_cross(cb.1, cb.2) * cos(a) + cb.1 * sin(a)
             return simd_normalize(effM.inverse * SIMD4<Double>(v.x, v.y, v.z, 0))
@@ -1153,7 +1891,7 @@ extension HyperLabRenderer {
         }
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        if side == .right && !overview { HyperLabState.sliceAxisHit = [:]; HyperLabState.sliceCenterHit = nil }
+        if mainPane { HyperLabState.sliceAxisHit = [:]; HyperLabState.sliceCenterHit = nil }
         // 名前：のびた軸は先に。つぶれた軸は真ん中に（いくつもある時は縦にならべる）。つぶれた軸がなくても、真ん中に小さな点（押すとばっさりへ戻る）
         var marks: [(k: Int, name: String, col: SIMD3<Float>, at: SIMD3<Double>, center: Bool)] = tips.map { ($0.0, Self.axisName[$0.0], Self.axisCol[$0.0], $0.1, false) }
         let cn = flat.isEmpty ? [(-1, "•", SIMD3<Float>(0.92, 0.92, 0.95))] : flat.map { ($0, Self.axisName[$0], Self.axisCol[$0]) }
@@ -1172,7 +1910,7 @@ extension HyperLabRenderer {
                 if abs(sx) > 1e-9 { cpos += rx * ((max(-mx, min(mx, n0.x)) - n0.x) / sx) }
                 if abs(sy) > 1e-9 { cpos += uy * ((max(-my, min(my, n0.y)) - n0.y) / sy) }
             }
-            if side == .right && !overview, let nc = ndc(mk.center ? .zero : cpos) {
+            if mainPane, let nc = ndc(mk.center ? .zero : cpos) {
                 let pt = CGPoint(x: (nc.x + 1) / 2, y: (1 - nc.y) / 2)
                 if mk.center { HyperLabState.sliceCenterHit = pt } else { HyperLabState.sliceAxisHit[k] = pt }   // 軸の名前：その軸で切る。真ん中：元のばっさりへ戻る
             }
@@ -1311,7 +2049,7 @@ extension HyperLabRenderer {
                 if ppu > 1e-6 {
                     let off = (Rv * Double(st.faceDrag.width) - Uv * Double(st.faceDrag.height)) / ppu
                     if simd_length(off) > 1e-9 { for idx in P.indices { P[idx] += off }; ctr += off; nOff = off }
-                    if st.faceMode == 0 {                                 // つかめる所：画面に写った切り口の面の内側（面の点の外側の輪郭）
+                    if st.faceMode == 0 && mainPane {                     // つかめる所：画面に写った切り口の面の内側（面の点の外側の輪郭）
                         let pts = P.compactMap { ndc($0) }.map { CGPoint(x: ($0.x + 1) / 2, y: (1 - $0.y) / 2) }
                         let hull = Self.hull2D(pts)
                         HyperLabState.faceHit = hull.count >= 3 ? hull : nil
@@ -1589,12 +2327,12 @@ extension HyperLabRenderer {
         return out
     }
     /// ネオン：切り口の座標の面の線を、宙に浮く光る管（画面を向いたリボン）で。place：物体の 4D の点 → 画面の 3D（ばっさり・引きはがす途中・切り口だけの球）
-    func drawNeonRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, tube: Double, center: SIMD3<Double>, shade: Double, inset: Double = 0, place: (SIMD4<Double>) -> SIMD3<Double>) {
+    func drawNeonRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, tube: Double, center: SIMD3<Double>, shade: Double, inset: Double = 0, rings3: [([SIMD3<Double>], SIMD3<Float>, Bool)]? = nil, place: (SIMD4<Double>) -> SIMD3<Double>) {
         let (eye, cRv, cUv, _) = camBasis(), hw = Self.neonHalfWidth(st.spaceNow)
         let glassT = !st.spaceNow                                       // 通常の姿（宇宙モードでない）：光らない色ガラスの管（外へのにじみなし。光の来る側のふちに白い照り返し）
         let Lsc: SIMD3<Double> = simd_normalize(cUv - cRv)              // 照り返しの光の向き（画面の左上から）
-        var rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = []
-        for cv in neonCurves(m) {
+        var rings: [([SIMD3<Double>], SIMD3<Float>, Bool)] = rings3 ?? []
+        for cv in (rings3 == nil ? neonCurves(m) : []) {
             var pts = cv.p.map(place)
             if inset > 0 && cv.closed {                                // 輪を殻の面より内側へ（輪の真ん中へ 少し縮める。輪は殻の球の上なので、縮めると殻の内側に入る）
                 let rc = pts.dropLast().reduce(SIMD3<Double>.zero, +) / Double(max(1, pts.count - 1))
@@ -1876,6 +2614,16 @@ extension HyperLabRenderer {
             //   黒いつやつやは 面が奥行きを書いて向こうを隠すので そのまま。宇宙モード（殻が線）も今まで通り
             guard st.cut4Keep == 1, st.cut4Axis < 3, st.sliceGapNow != 0, !st.spaceNow else { return false }
             return camBasis().0[st.cut4Axis] > st.cutPos * Self.R * Self.SCALE
+        case 3:
+            // 三日月の 3D でえぐる・穴から殻の内側を見せる：輪切りと同じく、クレーターがこちらを向いている時は 殻を奥の半分（外から内）→ 手前の半分（内から外）の順に。
+            //   ふだんの順だと、外の殻の奥の壁（内側を濃くした所）が 中の殻の上にかぶさって、入れ子のおわんが見えなかった（外の殻の色ののっぺりした面）
+            guard st.moonCarve, !st.moonCarve4D, st.moonInner else { return false }
+            let eye: SIMD3<Double> = camBasis().0, sg: Double = st.moonShadow ? -1 : 1   // 反転：かたまりの断面は 玉の真ん中の側を向くので、穴が向こうを向いている時に
+            if sg * simd_dot(moonCarveBall().c, eye) > 0 { return true }
+            if st.carveMany {                                            // えぐりまくる：残した穴のどれかが こちらを向いていても（前は今の穴だけで決めて、古い穴を正面から見ると 中のおわんが外の殻の奥の壁にかくれた）
+                for v in st.carveList where v.count == 4 { if sg * simd_dot(SIMD3<Double>(Double(v[0].x), Double(v[0].y), Double(v[0].z)), eye) > 0 { return true } }
+            }
+            return false
         default: return false
         }
     }

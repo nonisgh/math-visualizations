@@ -97,23 +97,22 @@ final class HyperLabState: ObservableObject {
     var zSwapOK: Bool { [0, 1, 2, 4].contains(lzw) || (p3 && hide3 == 2) }
     func pressRightAxis(_ k: Int) {
         guard (0...2).contains(k), k != 2 || zSwapOK else { return }
-        //   z の入れかえは、ふだんの形（base：3D球アナロジーを入れていれば wHide 切、切っていれば入）から反対へ。もう一度で base へ戻す
-        let base = !analogyOn
-        if swapAxis == 2 && wHide == base { swapAxis = -1 }             // ほかの所で z の入れかえが切れていた
+        //   z も x・y と同じく 全体の Z-W を ＋90°（wzDeg。アナ極を z の先へ。左の 3D 球もいっしょに回る：アナロジーを入れていれば縦に潰れ、切っていれば w が消える）。
+        //   左の表示の形（札の名前・⇧ で潰す軸）は 3D球アナロジーのトグルだけが切りかえる（前は z の札がトグルと同じ wHide も切りかえていた。2026-12-15）
         let prev = swapAxis
         if prev >= 0 {                                                   // 前の入れかえを戻す
-            if prev == 2 { if wHide != base { toggleWHide() } } else { swapTween(prev, swapKeep) }
+            swapTween(prev, swapKeep)
             swapAxis = -1
         }
         if prev != k {
             swapAxis = k
-            if k == 2 { if wHide == base { toggleWHide() } } else { swapKeep = k == 0 ? wxDeg : wyDeg; swapTween(k, 90) }
+            swapKeep = k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg; swapTween(k, 90)
         }
         bump()
     }
     func swapTween(_ k: Int, _ to: Double) {
         swapTw.removeAll { $0.axis == k }
-        swapTw.append(SwapTween(axis: k, from: k == 0 ? wxDeg : wyDeg, to: to, t0: CACurrentMediaTime()))
+        swapTw.append(SwapTween(axis: k, from: k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg, to: to, t0: CACurrentMediaTime()))
     }
     /// 毎コマ：x・y の入れかえを 0.6 秒でなめらかに（近い回り方で）
     func swapStep() {
@@ -122,7 +121,7 @@ final class HyperLabState: ObservableObject {
         swapTw = swapTw.filter { tw in
             let u = min(1, max(0, (now - tw.t0) / 0.6)), e = u * u * (3 - 2 * u)
             let v = remainder(tw.from + remainder(tw.to - tw.from, 360) * e, 360)
-            if tw.axis == 0 { wxDeg = v } else { wyDeg = v }
+            if tw.axis == 0 { wxDeg = v } else if tw.axis == 1 { wyDeg = v } else { wzDeg = v }
             return u < 1
         }
         version &+= 1
@@ -137,7 +136,6 @@ final class HyperLabState: ObservableObject {
     @Published var analogyOn = true
     func setAnalogy(_ on: Bool) {
         analogyOn = on
-        if swapAxis == 2 { swapAxis = -1 }
         if wHide == on { toggleWHide() }                                 // wHide ＝ アナロジーを切っている（0.6 秒でなめらかに）
         bump()
     }
@@ -216,6 +214,110 @@ final class HyperLabState: ObservableObject {
     static var leftAxisHit: [Int: CGPoint] = [:]
     static var leftViewSize = CGSize.zero
     static var rightAxisHit: [Int: CGPoint] = [:]                    // 右の超球の札の画面の位置（0〜1。押して w と入れかえる）
+    static var rightArrowSeg: [Int: (CGPoint, CGPoint)] = [:]        // 右の超球の矢印の画面の線分（0〜1。根もと → 先。つかんで回す）
+    var axSel: [Int] = []                                              // 右の矢印で選んだ軸（クリックで選ぶ・外す。2 本まで。0 x・1 y・2 z・3 w）
+    var axGrabK = -1                                                   // 今つかんでいる矢印の軸（ドラッグ中だけ。−1 なし）
+    var axGrabPlane: (Int, Int)? = nil                                 //   つかんでいる間に回す面（i を j の方へ）
+    var axSelUsed = false                                              // 今の選び方で回した（このあとのクリックは選び直し。次元おりがみと同じ）
+    /// 右の画面の点（ピクセル）にいちばん近い矢印（14 ピクセルより遠ければ nil）
+    func axArrowHit(_ p: CGPoint) -> Int? { axArrowHitD(p)?.k }
+    func axArrowHitD(_ p: CGPoint) -> (k: Int, d: CGFloat)? {
+        let sz = Self.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return nil }
+        var best: Int? = nil, bd: CGFloat = 14
+        for (k, sg) in Self.rightArrowSeg {
+            let ax: CGFloat = sg.0.x * sz.width, ay: CGFloat = sg.0.y * sz.height, bx: CGFloat = sg.1.x * sz.width, by: CGFloat = sg.1.y * sz.height
+            let vx: CGFloat = bx - ax, vy: CGFloat = by - ay, l2: CGFloat = vx * vx + vy * vy
+            let t: CGFloat = l2 > 1e-6 ? max(0, min(1, ((p.x - ax) * vx + (p.y - ay) * vy) / l2)) : 0
+            let dd: CGFloat = hypot(ax + vx * t - p.x, ay + vy * t - p.y)
+            if dd < bd { bd = dd; best = k }
+        }
+        return best.map { ($0, bd) }
+    }
+    /// 矢印のクリック：選ぶ・外す（2 本まで。3 本目はいちばん古いのと入れかえ）。回したあとのクリックは選び直し（その軸だけに。その 1 本だけを選んでいた時は外す）
+    func axSelToggle(_ k: Int) {
+        if axSelUsed && axSel != [k] { axSel = [k] }
+        else if let i = axSel.firstIndex(of: k) { axSel.remove(at: i) } else { axSel.append(k); if axSel.count > 2 { axSel.removeFirst() } }
+        axSelUsed = false
+        bump()
+    }
+    /// ドラッグを始めた：回す面を決める。矢印を選んでいる間は 超球のどこをドラッグしても その面の 4D 回転（3D の見る向きは回さない）。
+    ///   選んだ 2 本ならその面、1 本ならその軸と w（w だけなら Z-W。次元おりがみと同じ）。何も選んでいない時は、つかんだ矢印の軸と w（矢印の上から始めた時だけ）
+    func axGrabStart(_ p: CGPoint) -> Bool {
+        let k: Int = axArrowHit(p) ?? -1
+        guard k >= 0 || !axSel.isEmpty else { return false }
+        let A: [Int] = axSel.isEmpty ? [k] : axSel
+        var pl: (Int, Int)
+        axTilt = false
+        if A.count == 2 { pl = A.contains(k) ? (k, A[0] == k ? A[1] : A[0]) : (A[0], A[1]) }
+        else if A[0] != 3 { pl = (A[0], 3) }
+        else { pl = (3, 2); axTilt = true }                            // w だけ：引いた方へ w を倒す
+        axGrabK = k; axGrabPlane = pl; bump()
+        return true
+    }
+    var axTilt = false                                                 // w を引いた方へ倒している（axGrabPlane の 2 つめは、いちばんまざっている軸。光らせる用）
+    /// w を引いた方へ倒す：画面の右・上（右の超球の見る向きで）を 3D の向きにして、見えている座標で w の向きをその方へ回す（w の先がカーソルについてくる）。
+    ///   左の 3D の球（x・y・w）にも、物体の座標での x・y の分だけ倒す
+    func axTiltDrag(_ dx: Double, _ dy: Double) {
+        let len: Double = (dx * dx + dy * dy).squareRoot()
+        guard len > 0 else { return }
+        let f = SIMD3<Double>(sin(viewYaw) * cos(viewPitch), sin(viewPitch), cos(viewYaw) * cos(viewPitch))
+        let Rr = SIMD3<Double>(cos(viewYaw), 0, -sin(viewYaw)), Ur: SIMD3<Double> = simd_cross(f, Rr)
+        let m3: SIMD3<Double> = Rr * dx - Ur * dy
+        let T: simd_double4x4 = extraR * angleM()
+        let tw: SIMD4<Double> = simd_normalize(T[3])                   // 見えている座標での w の向き
+        var u = SIMD4<Double>(m3.x, m3.y, m3.z, 0)
+        u -= tw * simd_dot(u, tw)
+        guard simd_length(u) > 1e-9 else { return }
+        u = simd_normalize(u)
+        let a: Double = len * 0.012, s: Double = sin(a), c1: Double = cos(a) - 1
+        func outer(_ p: SIMD4<Double>, _ q: SIMD4<Double>) -> simd_double4x4 { simd_double4x4(columns: (p * q.x, p * q.y, p * q.z, p * q.w)) }
+        let G: simd_double4x4 = matrix_identity_double4x4 + (outer(u, tw) - outer(tw, u)) * s + (outer(tw, tw) + outer(u, u)) * c1
+        let m: simd_double4x4 = G * extraR
+        var cc: [SIMD4<Double>] = [m[0], m[1], m[2], m[3]]
+        for i in 0..<4 {
+            for j in 0..<i { cc[i] -= cc[j] * simd_dot(cc[i], cc[j]) }
+            cc[i] = simd_normalize(cc[i])
+        }
+        extraR = simd_double4x4(columns: (cc[0], cc[1], cc[2], cc[3]))
+        let uo: SIMD4<Double> = T.transpose * u                       // 物体の座標での倒す向き（w に垂直）
+        var mix = 0; for i in 1..<3 where abs(uo[i]) > abs(uo[mix]) { mix = i }
+        axGrabPlane = (3, mix)
+        let hxy: Double = (uo.x * uo.x + uo.y * uo.y).squareRoot()
+        if hxy > 1e-6 {                                                // 左の球（x・y・w）：w を (x, y) の向きへ a·|xy| だけ倒す
+            let ul = SIMD3<Double>(uo.x / hxy, uo.y / hxy, 0), wl = SIMD3<Double>(0, 0, 1), al: Double = a * hxy
+            func o3(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> simd_double3x3 { simd_double3x3(columns: (p * q.x, p * q.y, p * q.z)) }
+            leftSpin(matrix_identity_double3x3 + (o3(ul, wl) - o3(wl, ul)) * sin(al) + (o3(wl, wl) + o3(ul, ul)) * (cos(al) - 1))
+        }
+        if !axSel.isEmpty { axSelUsed = true }
+        version &+= 1
+    }
+    /// 矢印以外の所をクリック：選ぶのをやめる（4D 回転をおしまいに）
+    func axSelClear() { if !axSel.isEmpty { axSel = []; axSelUsed = false; bump() } }
+    /// つかんだ矢印のドラッグ：面 (i, j) で回す（i の矢印が j の矢印の向きへドラッグすると i が j の方へ）。物体の座標で回すので、矢印がそのままついてくる。
+    ///   左の 3D の球（x・y・w）にも入る面（X-Y・X-W・Y-W）は、左の球も同じだけ回す
+    func axGrabDrag(_ dx: Double, _ dy: Double) {
+        guard let pl = axGrabPlane else { return }
+        let i: Int = pl.0, j: Int = pl.1
+        let a: Double = (dx - dy) * 0.012                              // 左右でも上下でも回る。→ と ↑ がプラス（i が j の方へ）
+        guard a != 0 else { return }
+        if !axSel.isEmpty { axSelUsed = true }
+        objSpin(Self.planeRot(i, j, a))
+        let lm: [Int: Int] = [0: 0, 1: 1, 3: 2]                       // 左の球の座標（x・y・w）
+        if let li = lm[i], let lj = lm[j] {
+            var m = matrix_identity_double3x3; let c: Double = cos(a), s: Double = sin(a)
+            m[li][li] = c; m[lj][lj] = c; m[li][lj] = s; m[lj][li] = -s
+            leftSpin(m)
+        }
+        version &+= 1
+    }
+    func axGrabEnd() { if axGrabPlane != nil { axGrabK = -1; axGrabPlane = nil; axTilt = false; bump() } }
+    /// 光らせる矢印：回している面の 2 本。回していない時は 選んだ軸の面の 2 本（1 本だけ選んだ時は相方の w も。次元おりがみと同じ）
+    func axGlow(_ k: Int) -> Bool {
+        if let pl = axGrabPlane { return pl.0 == k || pl.1 == k }
+        if axSel == [3] { return k == 3 }                             // w だけ：引いた方へ倒す（倒している間は、いちばんまざっている軸も）
+        if axSel.count == 1 { return axSel[0] == k || k == 3 }
+        return axSel.contains(k)
+    }
     static var rightViewSize = CGSize.zero
     @Published var lzw = 0                                            // Z-W 傾きを左の球でどう見せる：0 断面（z′＝0 で切る）・1 影（投影）・2 両方・4 投影（回転）（輪の束ごと傾ける）・3 投影（新）（まっすぐの影＋見えない z を等角の斜めへ少しずらす）
     // 断面カット（くさび形に切り欠いて中をのぞく。ウェブ版の「断面カット」）：基準 0 画面に固定・1 物体に固定（超球の経度）・2 ポリゴンカット
@@ -238,12 +340,13 @@ final class HyperLabState: ObservableObject {
     /// くさびの切り口だけ（物体に固定・ポリゴンカット）：殻を出さず、2 枚の切り口（超球面を切った半球のドーム。芯の面の大円をふちに共有）だけを描く。
     ///   ふだんの向きでは w の向きを真横から見ているので平らな板 2 枚（開いた本）。4D で回すと 半球にふくらむ。開き 180° で 1 つの球（ばっさりの切り口）
     @Published var wedgeOnly = false
+    @Published var wedgeInner = false                                 // くし切りの ミラーボール（前の名前「えぐるふう（試し）」。2026-12-15）：切れ目ごしに見える殻を濃く、殻の内側は おわんの内側の色に（球でえぐるの「穴から殻の内側」と同じ。画面に固定・3D だけ）
     var wedgeOnlyNow: Bool { cutOn && cutKind == 0 && wedgeOnly }   // 画面に固定（cutRef 0）でも
     /// くさびの切り口だけの見た目（4D の切り口の sliceGap と同じ番号）：0 黒・1 ガラス・2 帯だけ・3 宇宙（面なし。殻の切れ目の光る線）・7 リボン（切れ目のまわりの殻のうすい帯）・9 ビーズ
     @Published var wedgeLook = 1
     @Published var wedgeFaceNone = false                              // くさび（切り口だけでない時）：切り口の面を描かない（殻が切れ目で終わるだけ。前の見え方）
     @Published var cutFaceNone = false                                // 輪切り（4D の半分を残す）：切り口の面を描かない
-    var wedgeFaceNow: Bool { cutOn && cutKind == 0 && !wedgeOnly && !wedgeFaceNone && coordModel != 6 }   // くさびの本体に、切り口の面（2 枚の半球）を重ねる
+    var wedgeFaceNow: Bool { cutOn && ((cutKind == 0 && !wedgeOnly) || (cutKind == 3 && !moonCarve)) && !wedgeFaceNone && coordModel != 6 }   // くさびの本体に、切り口の面（2 枚の半球）を重ねる
     var wedgeLookNow: Int { coordModel == 6 ? 1 : wedgeLook }          // なめらかは 線なしの色まぜのまま
     static let spineNames = ["W-X", "W-Y", "W-Z", "X-Y", "X-Z", "Y-Z"]
     /// 芯 s の角度をはかる面の 2 本（P, Q）：角度 φ の向きは −cosφ·P ＋ sinφ·Q（芯 W-Y で SphereGeometry の経度 x ＝ −cosφ・z ＝ sinφ と同じ）。シェーダーの cutPQ と同じ表
@@ -262,6 +365,450 @@ final class HyperLabState: ObservableObject {
         didSet { if cutKind == 1 { let ax = cutRef == 1 ? planeAx : [2, 0, 1][max(0, min(2, planeDir))]; cutKind = 2; cut4Axis = max(0, min(2, ax)); cut4Keep = 1 } }   // 手前 → z′・右 → x′・上 → y′
     }
     @Published var planeDir = 0                                       // 平面の向き（画面に固定）：0 手前・1 右・2 上
+    // 三日月切り（cutKind 3）：4D の太陽に照らされた半分（v·s ＞ 0）と、右の超球の 4D の目から見える半分（v.w ＞ |v|²／目の距離）の重なりだけを残す。
+    //   月の満ち欠けの 4 次元版。2 つの境目（明暗の境・見えるふち）が交わる「つの」は、3D の月では 2 点、4D では輪（大円の仲間）になる。
+    //   s ＝ cos(満ち欠け)・w′ ＋ sin(満ち欠け)・（x′・y′・z′ のどれか）。0° 満月（太陽が目のうしろ）・90° 半月・180° 新月
+    //   見える側は w′ ＞ 0 の半分（本当の地平線より少し奥）。こうすると 2 つの境目は どちらも芯の面（つのの輪）を通る半分の超平面になり、
+    //   くし切りの 2 枚の切り口と同じ形なので、切り口の見た目（黒・ガラス・帯だけ・宇宙・リボン・ビーズ）をそのまま使える
+    @Published var moonPhase = 140.0
+    @Published var moonAxis = 0                                       // 太陽が回る向き（物体に固定）：0 x′・1 y′・2 z′
+    @Published var moon3D = false                                     // 3D の太陽：照らされた所も見える側も、画面に描いた 3D の絵で決める（4D の目の w′ の代わりに 3D のカメラの向き）。
+                                                                      //   4D の表と裏は 3D の同じ場所に重なっているので、4 次元の裏側もいっしょに残る。殻 1 枚ずつが ふつうの 3D の月の形に
+    @Published var moonCarve = false                                  // 球でえぐる：平らな境目でなく、3D の絵に もう 1 つの球（えぐる球）を重ねて、重なった所をきれいに えぐり取る。
+                                                                      //   少しずらすと 残りが立体の三日月（2 つの球のちがい）。満ち欠けで ずれが変わる（0° 重ならない・180° 真ん中）
+    @Published var moonCarveR = 1.0                                   //   えぐる球の大きさ（超球の 3D の絵の大きさに対して）
+    @Published var moonCarve4D = false                                //   4D でえぐる：4D の球でえぐる（重なった 4D の表と裏は 別々。S³ の上では本物の球の穴。絵では 4D の遠近でたまご形）
+    @Published var moonCarveW = 45.0                                  //   4D でえぐる向き：0° 横（えぐる向きの軸）〜 90° 4D の目の側（w′。穴は絵の真ん中から）
+    @Published var moonCore = 0.0                                     //   芯を残す：えぐる時、3D の絵の真ん中から この割合（絵の半径に対して）より内側の殻は消さない（外の殻だけ くりぬいて、中の殻をのぞく）
+    /// 大円に見せる：アナから 方位 gcAz・仰角 gcEl（「向きから作る道」と同じ決まり：方位 0 東 +x・90 北 +y、仰角 90 天 +z）へ進む大円を、
+    ///   外の球面（w ＝ 0）いっぱいの円に写す角度へ回す。面内 X-Y ＝ −方位（進む向きを x・z の面へ）、W-Y ＝ 90°（y を 4D の奥へかくし、アナを +y へ）、
+    ///   W-X・W-Z ＝ 0。大円の面は y と (cos 仰角, 0, sin 仰角) なので、カメラは その法線から（見る向き ＝ −仰角、見下ろし 0）
+    @Published var gcAz = 45.0
+    @Published var gcEl = 45.0
+    @Published var gcShow = false
+    @Published var gcUp = 3                                           // 大円・線に見せる時に 画面の上にする軸（0 x・1 y・2 z・3 w）
+    @Published var gcBack = false                                     //   裏から見る（左右が鏡のように入れかわる）
+    var gcLastKind = 0                                                 // 最後に押した見せ方（0 なし・1 大円・小円に見せる・2 線に見せる）
+    /// 隕石を落とす：クレーター（3D でえぐる）を、隕石が飛んできてぶつかった所に作る。向き（3D の絵の中の単位ベクトル）・落とした時刻。
+    ///   飛ぶ 0.75 秒 → ドカン（光・衝撃の輪・かけら・ゆれ）→ 1.4 秒でクレーターが広がる。できたクレーターは 次の隕石か「元の向きへ」まで残る
+    /// だ円体でえぐる：a·x² + b·y² + c·z² = r²（x 進む向き・y 地面を走る向き・z 横。半径は r／√a など。1・1・1 で球）
+    @Published var moonEllA = 1.0
+    @Published var moonEllB = 1.0
+    @Published var moonEllC = 1.0
+    var meteorS: SIMD3<Double>? = nil, meteorC: SIMD3<Double>? = nil   // 隕石の飛ぶ道（2 次のベジェ：S → C → 当たる所）。落とした時のカメラで決めて、あとは動かさない
+    var meteorFly: SIMD3<Double>? = nil, meteorPrevFly: SIMD3<Double>? = nil   // 当たった時に飛んでいた向き（だ円体の x）
+    @Published var meteorArm = false                                  // 超球をクリックすると、その所へ隕石を落とす
+    var meteorDir: SIMD3<Double>? = nil, meteorPrevDir: SIMD3<Double>? = nil, meteorT0 = -99.0, meteorSeed: UInt64 = 1
+    var meteorAgeFix: Double? = nil                                   // 確かめ用：落としてからの秒をこの値に
+    var meteorClick: CGPoint? = nil                                   // 押された所（右の窓の中の 0〜1）。次のコマで 描く側が 3D の向きに直して落とす
+    var meteorSnd = 0                                                 // 鳴らした音の番号（同じ音を 2 度鳴らさない）
+    static let meteorFly = 0.75, meteorGrow = 1.4
+    var meteorAge: Double { meteorAgeFix ?? (CACurrentMediaTime() - meteorT0) }
+    func meteorDrop(_ n: SIMD3<Double>) {
+        if let d = meteorDir, meteorAge > Self.meteorFly { meteorPrevDir = d; meteorPrevFly = meteorFly } else if meteorDir == nil { meteorPrevDir = nil; meteorPrevFly = nil }
+        meteorS = nil; meteorC = nil; meteorFly = nil
+        meteorDir = simd_normalize(n); meteorT0 = CACurrentMediaTime(); meteorSeed = UInt64.random(in: 1...UInt64.max); meteorSnd = 0
+        cutOn = true; cutKind = 3; moonCarve = true; moonCarve4D = false
+        bump()
+    }
+    /// 隕石のクレーターをやめて、太陽の向き・軸で決まる いつものクレーターへ（太陽の置き方・向き・軸を動かした時も）
+    func meteorClear() { meteorDir = nil; meteorPrevDir = nil; meteorClick = nil; meteorS = nil; meteorC = nil; meteorFly = nil; meteorPrevFly = nil; bump() }
+    /// 毎コマ：動いている間は描き直し、音（シュパッ → ドン → 殻をぬくたびにチ）
+    func meteorStep() {
+        guard meteorDir != nil, meteorAgeFix == nil else { return }
+        let a = meteorAge
+        guard a < Self.meteorFly + Self.meteorGrow + 1.6 else { return }
+        version &+= 1
+        let snd = HyperSound.shared
+        guard snd.running else { return }
+        if meteorSnd == 0 { snd.icePop(); meteorSnd = 1 }
+        if meteorSnd == 1 && a >= Self.meteorFly { snd.shellPass(); snd.kickAgain(); meteorSnd = 2 }
+        if meteorSnd >= 2 && meteorSnd < 7 && a >= Self.meteorFly + Self.meteorGrow * Double(meteorSnd - 1) / 5 { snd.layerPass(); meteorSnd += 1 }
+    }
+    @Published var gcOff = 0.0                                        // アナから離す（度）：0° アナを通る・90° 赤道（w ＝ 0）だけを通る。大円のいちばん高い所の w ＝ cos(離す)
+    @Published var gcOffDir = 0.0                                     // 離す向き（度）：0° 進む向きの左（水平）・90° 上
+    @Published var gcCI: CoordInput = { var c = CoordInput(); c.v = [0, 0, 0, 1]; c.set(0, 0); c.set(1, 0); c.set(2, 0); return c }()   // 座標から出発（はじめはアナ）
+    @Published var gcStartDeg = 0.0
+    @Published var circSize = 1.0                                     // 小円：円の大きさ（4D の中のまっすぐな半径。1 ＝ 大円・小さいほど急に曲がる）
+    @Published var circTurn = 0.0                                     // 小円：曲がる向き（0° 左・90° 上・180° 右・270° 下。出発の時の体から見て）
+    var gcSmall: RingS3? = nil                                        // 小円から出発した時の円（金の線をこの円に。大円の面を変えると消える）                                   // 大円の上の出発点（0° ＝ 大円の面の 1 本め（アナから の時はアナ）。進む向きの側へ）
+    var gcCover: [Double] = Array(repeating: -1, count: 240)          // 大円を 240 に分けて、さんぽが通った時刻（−1 まだ）。通った所から金の線が消えていく
+    var gcCoverKey: SIMD4<Double> = .zero                              // 通った所の記録がどの大円のものか（面が変わったら消す）
+    var gcCoverLast: Double? = nil                                     // 前のコマで大円の上にいた時の角度
+    @Published var gcAuto = true                                      // 今の道が大円だと分かったら、自動でその大円に見せる（道が別の大円に変わった時だけ）
+    var gcPlane: (a: SIMD4<Double>, b: SIMD4<Double>)? = nil { didSet { gcSmall = nil } }          // どこからでも：大円の面（a → b の向きに進む。nil ならアナから 方位・仰角）
+    var gcLast: [Double]? = nil                                        // 最後に向かった角度（zw・yaw・pitch・roll・viewYaw・viewPitch。パネルの表示用）
+    var gcNote = ""                                                    // 今の道の判定（パネルの表示用）
+    var gcCheckT = 0.0, gcCand: (a: SIMD4<Double>, b: SIMD4<Double>)? = nil
+    var gcTw: (from: [Double], to: [Double], t0: Double)? = nil
+    func gcTarget() -> [Double] {
+        if let s = gcSmall { return gcPlaneTarget(s.e1, s.e2) }       // 小円は、面を正面に（まん丸の輪に見える）
+        if let p = gcPlane { return gcPlaneTarget(p.a, p.b) }
+        if gcOff != 0 { let p = gcAnaPlane(); return gcPlaneTarget(p.a, p.b) }
+        let p = gcAnaPlane(); return gcPlaneTarget(p.a, p.b)          // アナを通る大円も同じ決め方で（上にする軸を画面の上へ）
+    }
+    /// 4 つの数字から作る大円の面：a ＝ いちばんアナに近い所（アナから 離す の角度だけ 離す向きへ）、b ＝ そこで進む向き（方位・仰角）。離す 0° なら アナ → 向き d
+    func gcAnaPlane() -> (a: SIMD4<Double>, b: SIMD4<Double>) { Self.gcPlaneOf(az: gcAz, el: gcEl, off: gcOff, offDir: gcOffDir) }
+    static func gcPlaneOf(az azD: Double, el elD: Double, off gcOff: Double, offDir gcOffDir: Double) -> (a: SIMD4<Double>, b: SIMD4<Double>) {
+        let az: Double = azD * .pi / 180, el: Double = elD * .pi / 180
+        let d = SIMD3<Double>(cos(el) * cos(az), cos(el) * sin(az), sin(el)), e1 = SIMD3<Double>(-sin(az), cos(az), 0), e2: SIMD3<Double> = simd_cross(d, e1)
+        let ps: Double = gcOffDir * .pi / 180, dl: Double = gcOff * .pi / 180
+        let e: SIMD3<Double> = e1 * cos(ps) + e2 * sin(ps)
+        let a = SIMD4<Double>(e.x * sin(dl), e.y * sin(dl), e.z * sin(dl), cos(dl))
+        return (a, SIMD4(d.x, d.y, d.z, 0))
+    }
+    /// 大円の面から 4 つの数字（方位・仰角・離す・離す向き。度）：アナを面にうつした所が いちばんアナに近い所、そこで進む向き（a → b の回り方）が 方位・仰角
+    static func gcParams(_ p: (a: SIMD4<Double>, b: SIMD4<Double>), keepDir: Double) -> (az: Double, el: Double, off: Double, offDir: Double) {
+        let a: SIMD4<Double> = simd_normalize(p.a), bb: SIMD4<Double> = p.b - a * simd_dot(p.b, a), b: SIMD4<Double> = simd_normalize(bb)
+        let q: SIMD4<Double> = a * a.w + b * b.w, cq: Double = simd_length(q)
+        var A: SIMD4<Double> = a, B: SIMD4<Double> = b
+        if cq > 1e-6 { A = q / cq; B = b * simd_dot(A, a) - a * simd_dot(A, b) }
+        let d: SIMD3<Double> = simd_normalize(SIMD3(B.x, B.y, B.z))
+        let az: Double = atan2(d.y, d.x), el: Double = asin(max(-1, min(1, d.z)))
+        let off: Double = acos(max(-1, min(1, cq)))
+        var offDir: Double = keepDir
+        if off > 1e-4 {
+            let e1 = SIMD3<Double>(-sin(az), cos(az), 0), e2: SIMD3<Double> = simd_cross(d, e1)
+            let ev = SIMD3<Double>(A.x, A.y, A.z)
+            offDir = atan2(simd_dot(ev, e2), simd_dot(ev, e1)) * 180 / .pi
+            if offDir < 0 { offDir += 360 }
+        }
+        return (az * 180 / .pi, el * 180 / .pi, off * 180 / .pi, offDir)
+    }
+    /// どこからでも：面 (a, b) の大円を、外の球面（w′ ＝ 0）いっぱいの円に写す角度。
+    ///   回した後の w′ は  w′ ＝ r·v、r ＝ (sin p sin y, sin p cos y, cos p sin zw, cos p cos zw)（roll ＝ 0 の時。Z-W → X-Y → Y-W の順）。
+    ///   r は 4 次元のどんな向きにもなれるので、r を 大円の面に垂直（a・b の両方に垂直）に選べば、大円はまるごと w′ ＝ 0 に入る（4D の遠近でゆがまない、本当の円）。
+    ///   r の選び方は 1 つの輪（a・b に垂直な 2 次元の中）ぶんあるので、カメラが真上・真下にならず、今の回し方に近いものを選ぶ。カメラは 3D の大円の面の正面から
+    func gcPlaneTarget(_ a0: SIMD4<Double>, _ b0: SIMD4<Double>) -> [Double] {
+        let a: SIMD4<Double> = simd_normalize(a0)
+        let bb: SIMD4<Double> = b0 - a * simd_dot(b0, a), b: SIMD4<Double> = simd_normalize(bb)
+        // a・b に垂直な 2 本（グラム・シュミット）
+        var cs: [SIMD4<Double>] = []
+        for i in 0..<4 {
+            var e = SIMD4<Double>(0, 0, 0, 0); e[i] = 1
+            var v: SIMD4<Double> = e - a * simd_dot(e, a) - b * simd_dot(e, b)
+            for c in cs { v -= c * simd_dot(v, c) }
+            if simd_length(v) > 0.3 { cs.append(simd_normalize(v)) }
+            if cs.count == 2 { break }
+        }
+        guard cs.count == 2 else { return [zw, yaw, pitch, roll, viewYaw, viewPitch] }
+        let rCur: SIMD4<Double> = gcCurR()
+        var best: [Double] = [zw, yaw, pitch, roll, viewYaw, viewPitch], bestS = -Double.infinity
+        // r の候補：輪を 90 等分 ＋ どれかの成分がちょうど 0 になる所（アナを通る大円などは、そこでだけ Z-W・X-Y の角度が自由になり、上にする軸を上へ向けられる）
+        var ths: [Double] = (0..<90).map { Double($0) / 90 * 2 * .pi }
+        for i in 0..<4 { let t0: Double = atan2(-cs[0][i], cs[1][i]); ths += [t0, t0 + .pi] }
+        for th in ths {
+            var r: SIMD4<Double> = cs[0] * cos(th) + cs[1] * sin(th)
+            for i in 0..<4 where abs(r[i]) < 1e-9 { r[i] = 0 }
+            for g in gcSolveAll(r) {
+                let ra: SIMD4<Double> = rot4(a, g), rb: SIMD4<Double> = rot4(b, g)
+                guard abs(ra.w) < 1e-6, abs(rb.w) < 1e-6 else { continue }
+                // カメラは面の正面。表 ＝ 円が反時計回りに見える側（裏から なら反対側）
+                var n: SIMD3<Double> = simd_cross(SIMD3(ra.x, ra.y, ra.z), SIMD3(rb.x, rb.y, rb.z))
+                guard simd_length(n) > 1e-6 else { continue }
+                n = simd_normalize(n); if gcBack { n = -n }
+                let vp: Double = asin(max(-1, min(1, n.y))), vy: Double = atan2(n.x, n.z)
+                let sc: Double = gcUpScore(g, n) + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0)
+                if sc > bestS { bestS = sc; best = [g[0], g[1], g[2], g[3], vy, vp] }
+            }
+        }
+        return best
+    }
+    /// 今の回し方で w′ になっている 4D の向き（つながりのよい角度を選ぶため）
+    func gcCurR() -> SIMD4<Double> {
+        let cur = SIMD4<Double>(zw, yaw, pitch, roll)
+        var rCur = SIMD4<Double>(0, 0, 0, 0)
+        for i in 0..<4 { var e = SIMD4<Double>(0, 0, 0, 0); e[i] = 1; rCur[i] = rot4(e, cur).w }
+        return rCur
+    }
+    /// 4D の向き r を w′（4D の目の方）へ回す角度 (zw, yaw, pitch, roll) を、roll（X-W）の 24 通り × 2 通りぶん。
+    ///   roll を ρ にすると、Z-W → X-Y → Y-W のあとで r が (−sin ρ, 0, 0, cos ρ) になればよい：Z-W で z を 0 に、X-Y で x を −sin ρ に、Y-W で y を 0 に。
+    ///   同じ r でも 残りの 3D の向きが変わるので、「上にする軸」を画面の上へ向けられる
+    func gcSolveAll(_ r: SIMD4<Double>) -> [SIMD4<Double>] {
+        var out: [SIMD4<Double>] = []
+        let h01: Double = (r[0] * r[0] + r[1] * r[1]).squareRoot(), h23: Double = (r[2] * r[2] + r[3] * r[3]).squareRoot()
+        let zs: [Double] = h23 > 1e-9 ? [atan2(r[2], r[3])] : (0..<12).map { Double($0) / 12 * 2 * .pi }   // z・w が 0 なら Z-W は自由
+        let al: Double = atan2(r[1], r[0])
+        for z in zs {
+        for j in 0..<24 {
+            let rho: Double = (Double(j) / 24 - 0.5) * 2 * .pi
+            let t0: Double = -sin(rho), t3: Double = cos(rho)
+            guard abs(t0) <= h01 + 1e-12 else { continue }
+            let ca: Double = h01 > 1e-9 ? acos(max(-1, min(1, t0 / h01))) : .pi / 2
+            let ys: [Double] = h01 > 1e-9 ? [ca - al, -ca - al] : (0..<12).map { Double($0) / 12 * 2 * .pi }   // x・y が 0 なら X-Y は自由
+            for y in ys {
+                let r1: Double = h01 * sin(al + y)
+                var p: Double = atan2(r1, h23)
+                if t3 < 0 { p += .pi }
+                let g = SIMD4<Double>(z, y, p, rho)
+                let v: SIMD4<Double> = rot4(r, g)
+                guard abs(v.x) + abs(v.y) + abs(v.z) < 1e-6, v.w > 0.999 else { continue }
+                out.append(g)
+            }
+        }
+        }
+        return out
+    }
+    /// 「上にする軸」（gcUp：0 x・1 y・2 z・3 w）が、カメラ（向き n の側から見る。上は y）の画面で どれだけ上を向くか
+    func gcUpScore(_ g: SIMD4<Double>, _ n: SIMD3<Double>) -> Double {
+        var e = SIMD4<Double>(0, 0, 0, 0); e[max(0, min(3, gcUp))] = 1
+        let v4: SIMD4<Double> = rot4(e, g), v = SIMD3<Double>(v4.x, v4.y, v4.z)
+        var up: SIMD3<Double> = SIMD3<Double>(0, 1, 0) - n * n.y
+        guard simd_length(up) > 1e-6 else { return -9 }
+        up = simd_normalize(up)
+        let vs: SIMD3<Double> = v - n * simd_dot(v, n)
+        return simd_dot(vs, up)
+    }
+    /// 今の道（球面さんぽで歩いている道）が大円かどうか：今いる所と進む向きの面から、跡と先の道がはなれていないか。
+    ///   大円なら その面（進む向き つき）。短すぎて分からない時・曲がっている時は nil。note はパネルに出す文
+    func gcDetect() -> (plane: (a: SIMD4<Double>, b: SIMD4<Double>)?, note: String) {
+        guard let w = walkFrame() else { return (nil, "道なし") }
+        let a: SIMD4<Double> = simd_normalize(w.pos)
+        let f: SIMD4<Double> = w.fwd - a * simd_dot(w.fwd, a)
+        guard simd_length(f) > 1e-6 else { return (nil, "向きが分からない") }
+        let b: SIMD4<Double> = simd_normalize(f)
+        func off(_ v: SIMD4<Double>) -> Double { simd_length(v - a * simd_dot(v, a) - b * simd_dot(v, b)) }
+        var span: Double = 0, dev: Double = 0, prev = a
+        for v in w.trail.reversed() {                                    // 今から後ろへ 0.8 ラジアンぶん（約 46°）
+            dev = max(dev, off(v)); span += acos(max(-1, min(1, simd_dot(prev, v)))); prev = v
+            if span > 0.8 { break }
+        }
+        prev = a
+        var ahead: Double = 0
+        for v in w.plan.prefix(400) { dev = max(dev, off(v)); ahead += acos(max(-1, min(1, simd_dot(prev, v)))); prev = v; if ahead > 0.8 { break } }
+        if span + ahead < 0.5 { return (nil, "道が短くて、まだ分からない") }
+        if dev > 0.004 { return (nil, String(format: "大円ではない（ずれ %.3f）", dev)) }
+        return ((a, b), "大円 ✓")
+    }
+    /// 大円の面がアナを通る時の、アナから進む向き（方位・仰角。度。方位は −180〜180）
+    static func gcAnaDir(_ p: (a: SIMD4<Double>, b: SIMD4<Double>)) -> (az: Double, el: Double)? {
+        let ana = SIMD4<Double>(0, 0, 0, 1), ca: Double = p.a.w, cb: Double = p.b.w
+        guard ca * ca + cb * cb > 0.9999 else { return nil }
+        let t: SIMD4<Double> = p.b * ca - p.a * cb                       // 面の中で アナから 進む向き（a → b の回り方）に 90°
+        let d: SIMD4<Double> = t - ana * simd_dot(t, ana)
+        guard simd_length(d) > 1e-6 else { return nil }
+        let n = simd_normalize(d)
+        return (atan2(n.y, n.x) * 180 / .pi, asin(max(-1, min(1, n.z))) * 180 / .pi)
+    }
+    /// 毎コマ（0.3 秒ごと）：自動の時、今の道が 2 回続けて同じ大円なら、その大円に見せる（前に見せた大円と同じなら何もしない）
+    func gcAutoStep() {
+        let now = CACurrentMediaTime()
+        guard now - gcCheckT > 0.3 else { return }
+        gcCheckT = now
+        let d = gcDetect()
+        var note = d.note
+        func same(_ p: (a: SIMD4<Double>, b: SIMD4<Double>), _ q: (a: SIMD4<Double>, b: SIMD4<Double>)) -> Bool {
+            func pr(_ v: SIMD4<Double>) -> Double { let x = simd_dot(v, q.a), y = simd_dot(v, q.b); return x * x + y * y }
+            return pr(p.a) + pr(p.b) > 2 - 2e-4
+        }
+        if let p = d.plane {
+            let g = Self.gcParams(p, keepDir: gcOffDir)
+            if g.off < 0.5 { note += String(format: "　アナを通る：方位 %+.0f°・仰角 %+.0f°", g.az, g.el) }
+            else { note += String(format: "　アナから %.0f° 離れて通る：方位 %+.0f°・仰角 %+.0f°・離す向き %.0f°", g.off, g.az, g.el, g.offDir) }
+            if gcAuto && gcTw == nil {
+                let shown = gcPlane ?? gcAnaPlane()
+                if !(gcShow && same(p, shown)) {
+                    if let c = gcCand, same(p, c) { gcCand = nil; gcFromPlane(p) } else { gcCand = p }
+                }
+            }
+        } else { gcCand = nil }
+        if note != gcNote { gcNote = note; objectWillChange.send() }
+    }
+    /// 面から：アナを通れば 方位・仰角 の数字も入れて、その大円に見せる
+    func gcFromPlane(_ p: (a: SIMD4<Double>, b: SIMD4<Double>), instant: Bool = false) {
+        gcPlane = p
+        let g = Self.gcParams(p, keepDir: gcOffDir)
+        gcAz = g.az; gcEl = g.el; gcOff = g.off; gcOffDir = g.offDir
+        gcGo(instant: instant)
+    }
+    func gcGo(instant: Bool = false) {
+        extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3   // 4D 変身で積んだ回転は外す（角度だけで決まるように）
+        gcShow = true; gcCoverReset(); gcLastKind = 1
+        let to = gcTarget()
+        gcLast = to
+        if instant { gcTw = nil; gcSet(to) } else { gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime()) }
+        bump()
+    }
+    /// 「大円に見せる」：今さんぽが走っている円（出発した大円・小円）→ 今まっすぐ歩いている大円 → スライダーの数字の大円 の順に、見つかったものを見せる
+    func gcShowNow() {
+        if let r = HyperLabState.walkRendererGet?(), let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 {
+            if g.isGreat { gcFromPlane((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s; gcGo() }
+            return
+        }
+        if let p = gcDetect().plane { gcFromPlane(p); return }
+        gcPlane = nil; gcGo()
+    }
+    /// 「線に見せる」：見せたい円（今走っている円 → 今まっすぐ歩いている大円 → 数字の大円・小円）を選んで、円を真横から見る角度へ回す
+    func gcLineNow() {
+        if let r = HyperLabState.walkRendererGet?(), let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 {
+            if g.isGreat { gcPlaneSet((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s }
+        } else if let p = gcDetect().plane { gcPlaneSet(p) }
+        extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3
+        gcShow = true; gcCoverReset(); gcLastKind = 2
+        let to = gcLineTarget(gcRingNow())
+        gcLast = to
+        gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime())
+        bump()
+    }
+    /// 面を覚えて、4 つの数字も入れる（回さない）
+    func gcPlaneSet(_ p: (a: SIMD4<Double>, b: SIMD4<Double>)) {
+        gcPlane = p
+        let g = Self.gcParams(p, keepDir: gcOffDir)
+        gcAz = g.az; gcEl = g.el; gcOff = g.off; gcOffDir = g.offDir
+    }
+    /// 円を線に見せる角度：円の平面が 4D の目（回したあとの (0, 0, 0, camW)）を通るように回す。
+    ///   w′ ＝ r·v なので、目に写る元の点は camW·r。それが円の平面（c ＋ e1・e2 の広がり）に入るよう r ＝ (c ＋ α e1 ＋ β e2) / camW、α² ＋ β² ＝ camW² − |c|²。
+    ///   α・β の選び方（1 つの輪）の中から、今の回し方に近く、3D のカメラが線を横から見られるものを選ぶ（大円なら 真ん中を通る線、小円なら ずれた線）
+    func gcLineTarget(_ g: RingS3) -> [Double] {
+        let cw: Double = max(1.05, camW / HyperLabRenderer.R), h: Double = simd_length(g.c), k2: Double = cw * cw - h * h   // 目の距離は 半径 1 の超球で測る（絵の超球の半径は R）
+        guard k2 > 0 else { return [zw, yaw, pitch, roll, viewYaw, viewPitch] }
+        let k: Double = k2.squareRoot()
+        let rCur: SIMD4<Double> = gcCurR()
+        var best: [Double] = [zw, yaw, pitch, roll, viewYaw, viewPitch], bestS = -Double.infinity
+        func place(_ x: SIMD4<Double>, _ gg: SIMD4<Double>) -> SIMD3<Double> {
+            let v: SIMD4<Double> = rot4(x, gg), s: Double = cw / max(0.05, cw - v.w)
+            return SIMD3<Double>(v.x, v.y, v.z) * s
+        }
+        for kk in 0..<90 {
+            let ph: Double = Double(kk) / 90 * 2 * .pi
+            let rr: SIMD4<Double> = g.c + g.e1 * (k * cos(ph)) + g.e2 * (k * sin(ph))
+            let r: SIMD4<Double> = simd_normalize(rr)
+            for gg in gcSolveAll(r) {
+                // 写した線の向き（円の 3 点から、いちばん長い差）
+                let P0: SIMD3<Double> = place(g.point(0), gg), P1: SIMD3<Double> = place(g.point(2.1), gg), P2: SIMD3<Double> = place(g.point(4.2), gg)
+                var dl: SIMD3<Double> = P1 - P0
+                if simd_length(P2 - P0) > simd_length(dl) { dl = P2 - P0 }
+                guard simd_length(dl) > 1e-6 else { continue }
+                dl = simd_normalize(dl)
+                var u1: SIMD3<Double> = simd_cross(dl, SIMD3<Double>(0, 1, 0))
+                if simd_length(u1) < 1e-3 { u1 = simd_cross(dl, SIMD3<Double>(1, 0, 0)) }
+                u1 = simd_normalize(u1)
+                let u2: SIMD3<Double> = simd_cross(dl, u1)
+                // カメラは線に垂直な向きの中から（線を横から見る）
+                for q in 0..<16 {
+                    let fq: Double = Double(q) / 16 * 2 * .pi
+                    var n: SIMD3<Double> = u1 * cos(fq) + u2 * sin(fq)
+                    if gcBack { n = -n }
+                    let vp: Double = asin(max(-1, min(1, n.y))), vy: Double = atan2(n.x, n.z)
+                    let sc: Double = gcUpScore(gg, n) + 0.05 * simd_dot(r, rCur) - (abs(vp) > 1.1 ? 3 + abs(vp) : 0) - (gcBack ? 0 : 0.01 * fq)
+                    if sc > bestS { bestS = sc; best = [gg[0], gg[1], gg[2], gg[3], vy, vp] }
+                }
+            }
+        }
+        return best
+    }
+    /// 上にする軸・裏から を変えた時：最後に押した見せ方（大円・小円に見せる／線に見せる）をやり直す
+    func gcRedo() {
+        if gcLastKind == 2 { gcLineNow() } else if gcLastKind == 1 { gcGo() } else { bump() }
+    }
+    /// 出発した円が小円なら、金の線をその円に
+    func gcSmallFrom(_ r: Renderer) { if let g = r.gcRide, !g.isGreat { var s = g; s.t = 0; gcSmall = s } else { gcSmall = nil } }
+    /// 金の線の円（小円で出発していれば その小円、ふだんは大円）
+    func gcRingNow() -> RingS3 {
+        if let s = gcSmall { return s }
+        let pl = gcPlane ?? gcAnaPlane()
+        return RingS3(c: .zero, e1: pl.a, e2: pl.b, rho: 1)
+    }
+    func gcCoverReset() { gcCover = Array(repeating: -1, count: 240); gcCoverLast = nil }
+    /// 大円の上の出発点と 進む向き
+    func gcStartPoint() -> (p: SIMD4<Double>, f: SIMD4<Double>) {
+        let pl = gcPlane ?? gcAnaPlane(), t: Double = gcStartDeg * .pi / 180
+        return (pl.a * cos(t) + pl.b * sin(t), pl.b * cos(t) - pl.a * sin(t))
+    }
+    /// ここから出発：さんぽを 大円の上の出発点へ置いて、大円にそって自動で走らせる
+    func gcTakeOff() {
+        guard let r = HyperLabState.walkRendererGet?() else { return }
+        let s = gcStartPoint()
+        r.takeOff(p: s.p, f: s.f, size: circSize, turn: circTurn); gcSmallFrom(r)
+        gcShow = true; gcCoverReset(); gcCand = nil
+        bump()
+    }
+    /// 座標から出発：入れた座標の点から、方位・仰角の赤道の点へ向かう大円を まっすぐ。その大円を金の線に（見る角度は変えない）
+    func gcCoordTakeOff() {
+        guard let r = HyperLabState.walkRendererGet?() else { return }
+        gcCI.setR(worldR)
+        let p = gcCI.point, f = CoordInput.headTo(p, az: gcAz, el: gcEl)
+        let P = SIMD4<Double>(p[0], p[1], p[2], p[3]), F = SIMD4<Double>(f[0], f[1], f[2], f[3])
+        gcPlane = (P, F); gcStartDeg = 0
+        r.takeOff(p: P, f: F, size: circSize, turn: circTurn); gcSmallFrom(r)
+        gcShow = true; gcCoverReset(); gcCand = nil
+        bump()
+    }
+    /// 真ん中から出発：絵の真ん中（手前）に見えている点から、画面の上の向きへ。その大円を金の線にして（見る角度は変えない）、出発点は 0°
+    func gcCenterTakeOff() {
+        guard let hr = HyperLabRenderer.liveMain, let r = HyperLabState.walkRendererGet?(), let c = hr.centerPoint() else { return }
+        gcPlane = (c.p, c.f)
+        let g = Self.gcParams((c.p, c.f), keepDir: gcOffDir)
+        gcAz = g.az; gcEl = g.el; gcOff = g.off; gcOffDir = g.offDir; gcStartDeg = 0
+        r.takeOff(p: c.p, f: c.f, size: circSize, turn: circTurn); gcSmallFrom(r)
+        gcShow = true; gcCoverReset(); gcCand = nil
+        bump()
+    }
+    /// 毎コマ：さんぽが大円の上を進んだら、通った所に時刻を付ける（大円からはずれている間は 付けない。金の線は消さない）
+    func gcCoverStep() {
+        guard gcShow, let w = walkFrame() else { gcCoverLast = nil; return }
+        let ring = gcRingNow(), v: SIMD4<Double> = w.pos
+        let key: SIMD4<Double> = ring.e1 + ring.e2 * 2.17 + ring.c * 3.1
+        if simd_length(key - gcCoverKey) > 1e-9 { gcCoverReset(); gcCoverKey = key }
+        let loc = ring.locate(v)
+        guard loc.off < 0.012 else { gcCoverLast = nil; return }
+        var t: Double = loc.t; if t < 0 { t += 2 * .pi }
+        let now = CACurrentMediaTime(), n = gcCover.count
+        func mark(_ a: Double) {
+            let fr: Double = a / (2 * Double.pi) * Double(n)
+            let i: Int = ((Int(fr.rounded(.down)) % n) + n) % n
+            if gcCover[i] < 0 { gcCover[i] = now }
+        }
+        if let t0 = gcCoverLast {
+            let d: Double = remainder(t - t0, 2 * .pi)
+            if abs(d) < 0.6 {
+                let steps: Double = abs(d) / (2 * Double.pi) * Double(n) * 2
+                let k: Int = max(1, Int(steps))
+                for j in 0...k { let fj: Double = Double(j) / Double(k); mark(t0 + d * fj) }
+            }
+        }
+        mark(t); gcCoverLast = t
+    }
+    func gcSet(_ v: [Double]) { zw = v[0]; yaw = v[1]; pitch = v[2]; roll = v[3]; viewYaw = v[4]; viewPitch = v[5] }
+    /// 毎コマ：大円に見せる角度へ 1.6 秒でなめらかに（どの角度も近い回り方で）
+    func gcStep() {
+        guard let tw = gcTw else { return }
+        let u: Double = min(1, max(0, (CACurrentMediaTime() - tw.t0) / 1.6)), e: Double = u * u * (3 - 2 * u)
+        var v: [Double] = []
+        for k in 0..<6 { let d: Double = remainder(tw.to[k] - tw.from[k], 2 * .pi); v.append(tw.from[k] + d * e) }
+        gcSet(v)
+        if u >= 1 { gcTw = nil }
+        version &+= 1
+    }
+    @Published var moonInner = true                                   // クレーターの穴から殻の内側を見せる：穴ごしに見える殻を濃く、内側の面（裏を向けた面）はおわんの内側の色に
+    @Published var moonEdge = 0                                       // えぐれ（クレーター）の切り口の線：0 なし・1 光る線・2 ネオン・3 ビーズ・4 リボン・5 スペースリボン（殻ごとのふちの輪。いつもの切り口の見た目）
+    @Published var moonSect = 1                                       //   えぐれ面の断面（3D でえぐる）：0 光る膜だけ・1 表の殻・2 裏の殻・3 両方。えぐれた球面に、殻が通る所を殻の色の帯で（玉ねぎの輪切り）
+    @Published var moonSectGap = true                                 //   断面の帯のすき間を黒く（切：うすいガラス）
+    @Published var carveMany = false                                  // えぐりまくる：隕石を落とすたびに、前の穴を残して増やす（最大 carveMax。古い穴から消える）
+    var carveList: [[SIMD4<Float>]] = []                              //   残した穴（3D の絵の中。シェーダーの mc と同じ 4 つ組）。覚えておかない（開き直すと 0）
+    var carvePinReq = false                                           //   「穴を残す」ボタン：次に描く時に、今のえぐる球を残す
+    static let carveMax = 16
+    func carveAdd(_ v: [SIMD4<Float>]) {
+        carveList.append(v)
+        if carveList.count > Self.carveMax { carveList.removeFirst(carveList.count - Self.carveMax) }
+        bump()
+    }
+    @Published var moonCarveGlow = true                               //   えぐった面を光らせる（エネルギーの球のように）
+    var moonCarveNow: Bool { moonNow && moonCarve }
+    @Published var moonLight = false                                  // 太陽の光で塗る：照らされた所は明るく、影は暗く（本物の月のように明暗で形を見せる）
+    @Published var moonHard = 1.0                                     //   くっきり：0 ふつうの球の陰影 〜 1 白と黒にくっきり
+    @Published var moonTone = 0.0                                     //   影のトーン：0 影の側は切り取る（いつもの三日月切り）・上げると 影の側を暗く残す
+    @Published var moonGray = false                                   //   月の色：殻の虹色をやめて 月の灰色 1 色に
+    @Published var moonRef = 0                                        // 太陽の置き方：0 画面に固定（見る人から見た向き。球を回しても光はいつも同じ角度から）・1 物体に固定（x′・y′・z′）
+    @Published var moonAz = 0.0                                       // 画面に固定の太陽の向き：横の角度（0 手前・90 右・180 奥・270 左）
+    @Published var moonEl = 0.0                                       //   縦の角度（90 上・−90 下）
+    static let moonPresets: [(String, Double, Double)] = [("手前", 0, 0), ("奥", 180, 0), ("左", 270, 0), ("右", 90, 0), ("上", 0, 90), ("下", 0, -90)]
+    @Published var moonPlay = false                                   // 満ち欠けを自動で進める
+    @Published var moonSpeed = 1.0
+    @Published var moonShadow = false                                 // 影の太陽：照らされた所を切り取る（残すのは影の側）
+    @Published var moonSee = true                                     // 見える側だけ（切ると、照らされた半分ぜんぶ）
+    @Published var moonRing = true                                    // つのの輪：2 つの境目が交わる輪を光らせる
+    var moonNow: Bool { cutOn && cutKind == 3 }
     @Published var planeAx = 0                                        // 平面の向き（物体に固定）：0 x・1 y・2 z（その軸のプラス側を消す）
     var planeN = SIMD3<Double>(0, 0, 1)                               // 平面の向き（ポリゴンカット）：押した時に手前を向いていた向き（右の超球の座標）
     /// ポリゴンカット（くさび・平面）：今の手前で切り直す（決めるのは右の超球を描く係）
@@ -274,6 +821,9 @@ final class HyperLabState: ObservableObject {
     func armPoly() { if cutOn && cutKind <= 1 && cutRef == 2 { polyArm &+= 1 } }
     @Published var cutPos = 0.0                                       // 切り口の位置（−1〜1。平面は半径の何倍か、4D は w′ ＝ cutPos × R）
     @Published var cutSweep = false                                   // 切り口を自動で行ったり来たり
+    /// 追いかけ輪切り：輪切りの刃の位置が、歩いている所（彗星）を追いかける。彗星は いつも切り口の球の上にいて、
+    ///   刃の軸の向きの極に近づくと球は小さく、軸と直角の所（赤道）では大きくなる
+    @Published var cutFollow = false
     @Published var cut4Axis = 3                                       // 4D で切る向き（超平面の法線）：0 x′・1 y′・2 z′・3 w′（見る人の向き。回すと斜めの切断にも）
     private var cutPhase = 0.0
     /// 自動の行ったり来たりの振れ幅：はじ（±1）を少し通りすぎる所まで。位置は ±1 で止めるので、切り口は点になって消え、ひと息（約 1 秒）何もなく、また点から生まれる（前は 0.95 で折り返して消えなかった）
@@ -282,7 +832,7 @@ final class HyperLabState: ObservableObject {
     /// 切り口の自動の行ったり来たりを始める・止める。始める時は今の位置から続ける（ぱっと飛ばない）
     func setSweep(_ on: Bool) {
         if on && !cutSweep { cutPhase = asin(max(-1, min(1, cutPos / Self.sweepReach))) }
-        cutSweep = on; bump()
+        cutSweep = on; if on { cutFollow = false }; bump()
     }
     /// 切る向きを変える。切り口だけの時は、球の向きを少し回して、変わらない軸（もう 1 本の見る人の軸と w′）の画面の向きをそのまま保つ
     func setCutAxis(_ k: Int) {
@@ -310,7 +860,8 @@ final class HyperLabState: ObservableObject {
         wasSliceOnly = now; wasBassari = bassariNow
     }
     /// 切り口を少しだけ動かす（一時停止のまま）
-    func stepCut(_ d: Double) { cutSweep = false; cutPos = max(-1, min(1, cutPos + d)); bump() }
+    func setFollow(_ on: Bool) { cutFollow = on; if on { cutSweep = false; walk = true }; bump() }
+    func stepCut(_ d: Double) { cutSweep = false; cutFollow = false; cutPos = max(-1, min(1, cutPos + d)); bump() }
     // 4D で切った切り口を、本当の球（中身のつまった立体）で描く。殻の所は殻の色の帯、殻と殻のあいだは黒っぽいつやつや
     @Published var cut4Solid = true
     @Published var cutFlat = true                                     // ばっさりの切り口をまっすぐに（x′・y′・z′ で真ん中からずれて切ると、4D の遠近で切り口がレンズのようにふくらむ。殻を刃の向きにすべらせて、横から見て線になるように。殻は丸いまま）
@@ -390,15 +941,31 @@ final class HyperLabState: ObservableObject {
     func faceHitAt(_ p: CGPoint) -> Bool {
         guard let h = Self.faceHit, h.count >= 3, faceMode == 0 else { return false }
         let sz = Self.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return false }
-        let q = CGPoint(x: p.x / sz.width, y: p.y / sz.height)          // 輪郭の内側だけ（どの辺に対しても同じ側）
-        var pos = false, neg = false
-        for i in h.indices {
-            let a = h[i], b = h[(i + 1) % h.count], c = (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)
+        let H: [CGPoint] = h.map { CGPoint(x: $0.x * sz.width, y: $0.y * sz.height) }   // 画素で比べる
+        var pos = false, neg = false                                    // 輪郭の内側（どの辺に対しても同じ側）
+        for i in H.indices {
+            let a = H[i], b = H[(i + 1) % H.count], c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
             if c > 0 { pos = true } else if c < 0 { neg = true }
-            if pos && neg { return false }
         }
-        return true
+        if !(pos && neg) { return true }
+        // 面が ほぼ真横を向いて 細い帯に見えている時：つかめる幅が faceGrabMin 画素より細い分だけ、輪郭の外側にも つかめる所を足す
+        //   （広く見えている面は 今まで通り 内側だけ）
+        var wid = CGFloat.infinity                                      // 輪郭の いちばん細い向きの幅
+        for i in H.indices {
+            let a = H[i], b = H[(i + 1) % H.count], l = hypot(b.x - a.x, b.y - a.y); if l < 1e-6 { continue }
+            var far: CGFloat = 0
+            for q in H { far = max(far, abs((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) / l) }
+            wid = min(wid, far)
+        }
+        let slack: CGFloat = (Self.faceGrabMin - wid) / 2; guard slack > 0 else { return false }
+        for i in H.indices {                                            // 輪郭までの近さ
+            let a = H[i], b = H[(i + 1) % H.count], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
+            let t: CGFloat = l2 < 1e-9 ? 0 : max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2))
+            if hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t)) <= slack { return true }
+        }
+        return false
     }
+    static let faceGrabMin: CGFloat = 64                              // 切り口の面の つかめる幅の下限（画素）
     func faceDragTo(_ t: CGSize) { faceGrab = true; faceDrag = t; faceMorph = 0; version &+= 1 }
     /// はなした：十分に引き出していたら切り口だけへ変わる。少しだけなら元へ戻る
     func faceRelease(keep: Bool = false) {
@@ -481,7 +1048,8 @@ final class HyperLabState: ObservableObject {
         }
         tickFace(dt)
         noteSliceEntry()
-        guard cutOn && cutSweep && cutKind != 0 else { return }
+        if moonNow && moonPlay { moonPhase = (moonPhase + dt * 24 * moonSpeed).truncatingRemainder(dividingBy: 360); version &+= 1 }   // 1 周 15 秒（×1）
+        guard cutOn && cutSweep && (cutKind == 1 || cutKind == 2) else { return }
         cutPhase += dt * 0.45 * sweepSpeed; cutPos = max(-1, min(1, sin(cutPhase) * Self.sweepReach)); version &+= 1
     }
     @Published var gloss = 1.0                                        // 光沢（照り返しライト・映り込み）の強さ。0 で今までの見た目
@@ -498,6 +1066,9 @@ final class HyperLabState: ObservableObject {
     @Published var polesMode = 1                                      // 8 つの極：0 出さない・1 通ると出てくる・2 いつも出す（通った極は ✓）
     // 宇宙モード（球面さんぽの宇宙の景色）：さんぽと同じ 12000 個の星を超球に、背景は宇宙、網目は光る線。0 さんぽと同じ・1 入・2 切
     @Published var spaceMode = 0
+    /// ダイブは必ず宇宙：ダイブ画面（寄った右の画面・左下のダイブ画面）と、ダイブ中の地図（自分地図・下の地図）は、上の宇宙の設定が切でも 宇宙モードで描く
+    @Published var diveSpace = false
+    @Published var diveSpaceMap = true                               // ダイブは必ず宇宙の小さな選択：ダイブ中の地図（自分地図・下の地図）も宇宙モードで
     @Published var starsPct = 100.0                                   // 星の数（重い時は間引く）
     var spaceNow = false                                              // 今、宇宙モードか（描く側が毎コマ決める）
     // 球層の数をさんぽと連動（入れると、さんぽで増減したらこっちへ、こっちで増減したらさんぽへ。さんぽは 3〜21 なので、その間で）
@@ -546,6 +1117,9 @@ final class HyperLabState: ObservableObject {
         return s.shAxis ? 2 : s.rainbow4 ? 1 : 0
     }
     @Published var padOn = false                                      // 画面のゲームパッド（さんぽと同じ。コントローラーと同じ働き）
+    /// 右のパネルを景色の上に透かして重ねている時の幅（ポイント。軸の文字をその下へもぐらせないため）
+    var seeTrailW: CGFloat { sideUI && sideSee && !panelHidden ? HyperLabView.sideW * CGFloat(uiScale) : 0 }
+    @Published var muteAll = false { didSet { HyperSound.shared.muted = muteAll } }   // 下の帯のスピーカー：すべての音を消す
     @Published var panelHidden = false                                // パネルを隠す（画面いっぱいに超球と景色だけ）
     @Published var mixOn = true                                       // 色の配合の札（なめらかの時、右の画面の右下。自分のいる所の x²・y²・z²・w² を 4 色の割合で）
     @Published var coordOn = true                                     // 走行中の座標（右の画面の左上。x・y・z・w・アナ極からの角度・近い極・速さ）
@@ -1245,7 +1819,7 @@ final class HyperLabState: ObservableObject {
         .d("leftDist", \.leftDist), .i("layers", \.layers), .i("mode", \.mode), .d("camW", \.camW), .i("hemi", \.hemi), .d("gloss", \.gloss), .b("glare", \.glare),
         .i("lzw", \.lzw), .i("zwBack", \.zwBack), .i("obl4", \.obl4), .i("proj4", \.proj4), .d("oblLen", \.oblLen), .d("persp4", \.persp4), .i("zwSink", \.zwSink), .i("zwSub", \.zwSub), .i("hide3", \.hide3), .b("zwFaceOn", \.zwFace), .b("roundViewOn", \.roundView), .b("outlineRound", \.outlineRound), .b("lPerspOn", \.lPersp), .b("hintFixed", \.hintFixed), .b("cutOn", \.cutOn), .i("cutRef", \.cutRef), .b("analogyOn", \.analogyOn), .i("cutSpine", \.cutSpine), .b("wedgeOnly", \.wedgeOnly), .i("wedgeLook", \.wedgeLook), .d("cutAngDeg", \.cutAngDeg), .d("cutWDeg", \.cutWDeg), .d("cutPull", \.cutPull), .b("cutSplit", \.cutSplit), .b("cutFlatOn", \.cutFlat), .i("cut4Keep", \.cut4Keep), .i("cutKind", \.cutKind),
         .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .b("cutFaceNone", \.cutFaceNone), .b("wedgeFaceNone", \.wedgeFaceNone), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
-        .b("axThin", \.axThin), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .d("starsPct", \.starsPct),
+        .b("axThin", \.axThin), .i("gcUp", \.gcUp), .b("gcBack", \.gcBack), .b("wedgeInner", \.wedgeInner), .b("carveMany", \.carveMany), .b("muteAll", \.muteAll), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .b("diveSpace", \.diveSpace), .b("diveSpaceMap", \.diveSpaceMap), .b("cutFollow", \.cutFollow), .d("moonPhase", \.moonPhase), .i("moonAxis", \.moonAxis), .i("moonRef", \.moonRef), .b("moon3D", \.moon3D), .b("moonLight", \.moonLight), .b("moonCarve", \.moonCarve), .d("moonCarveR", \.moonCarveR), .b("moonCarveGlow", \.moonCarveGlow), .d("moonCore", \.moonCore), .i("moonSect", \.moonSect), .i("moonEdge", \.moonEdge), .b("moonInner", \.moonInner), .d("moonEllA", \.moonEllA), .d("moonEllB", \.moonEllB), .d("moonEllC", \.moonEllC), .d("gcAz", \.gcAz), .d("gcEl", \.gcEl), .d("gcOff", \.gcOff), .d("circSize", \.circSize), .d("circTurn", \.circTurn), .d("gcOffDir", \.gcOffDir), .b("gcShow", \.gcShow), .b("gcAuto", \.gcAuto), .b("moonSectGap", \.moonSectGap), .b("moonCarve4D", \.moonCarve4D), .d("moonCarveW", \.moonCarveW), .d("moonHard", \.moonHard), .d("moonTone", \.moonTone), .b("moonGray", \.moonGray), .d("moonAz", \.moonAz), .d("moonEl", \.moonEl), .d("moonSpeed", \.moonSpeed), .b("moonShadow", \.moonShadow), .b("moonSee", \.moonSee), .b("moonRing", \.moonRing), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
         .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
         .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .b("followOrbit", \.followOrbit), .d("followOrbitDeg", \.followOrbitDeg), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),

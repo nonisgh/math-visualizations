@@ -778,6 +778,9 @@ extension HyperLabView {
     }
     /// 下の基本操作の帯（いつも見える）
     var basicBar: some View {
+        basicBarBody
+    }
+    private var basicBarBody: some View {
         HLScaled(s: CGFloat(st.uiScale), maxH: 80) {
             HStack(spacing: 6) {
                 if HyperLabState.walkModeView != nil {                   // 1 つの窓の画面の切りかえ：超球 ⇄ さんぽ（景色と地図）
@@ -803,6 +806,8 @@ extension HyperLabView {
                 RecordPanelButton()
                 if !st.walkMode { Button("初期位置") { st.reset() } }
                 Spacer(minLength: 4)
+                Button { st.muteAll.toggle() } label: { HLSpeakerIcon(muted: st.muteAll).frame(width: 22, height: 16) }
+                    .help(st.muteAll ? "音を戻す（いまは すべての音が消えている）" : "すべての音を消す（ミュート）")
                 hlZoomButtons
                 Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden.toggle() } } label: { Label(st.barAlways ? "右のパネル" : "パネルを隠す", systemImage: st.barAlways ? "sidebar.right" : "rectangle.split.2x1.slash") }
                     .tint(st.panelHidden ? nil : Color(red: 0.45, green: 0.7, blue: 1))
@@ -866,3 +871,43 @@ extension HyperLabView {
     }
 }
 #endif
+
+/// 下の帯のスピーカー（球面さんぽのオリジナル）：丸いスピーカーから、殻のような 3 色の音の輪（緑・黄・オレンジ）。
+///   ミュートの時は 全部 白黒：輪が灰色にしずんで、白っぽい × がつく
+struct HLSpeakerIcon: View {
+    var muted: Bool
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width, h = size.height, cy = h / 2
+            // 本体：角の丸い箱と、ひらいたラッパ
+            var box = Path(roundedRect: CGRect(x: w * 0.02, y: cy - h * 0.17, width: w * 0.17, height: h * 0.34), cornerRadius: h * 0.06)
+            var horn = Path()
+            horn.move(to: CGPoint(x: w * 0.17, y: cy - h * 0.17))
+            horn.addQuadCurve(to: CGPoint(x: w * 0.44, y: cy - h * 0.44), control: CGPoint(x: w * 0.3, y: cy - h * 0.2))
+            horn.addQuadCurve(to: CGPoint(x: w * 0.44, y: cy + h * 0.44), control: CGPoint(x: w * 0.52, y: cy))
+            horn.addQuadCurve(to: CGPoint(x: w * 0.17, y: cy + h * 0.17), control: CGPoint(x: w * 0.3, y: cy + h * 0.2))
+            horn.closeSubpath()
+            box.addPath(horn)
+            let body = Gradient(colors: muted ? [Color(white: 0.55), Color(white: 0.35)] : [Color(red: 0.55, green: 0.95, blue: 1.0), Color(red: 0.25, green: 0.55, blue: 1.0)])
+            ctx.fill(box, with: .linearGradient(body, startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: w * 0.45, y: h)))
+            // ラッパの真ん中の小さな玉（4 次元の極の星のように）
+            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.29, y: cy - h * 0.07, width: h * 0.14, height: h * 0.14)), with: .color(muted ? Color(white: 0.75) : .white))
+            // 音の輪：殻のように 3 重
+            let cols: [Color] = [Color(red: 0.35, green: 1.0, blue: 0.55), Color(red: 1.0, green: 0.9, blue: 0.3), Color(red: 1.0, green: 0.55, blue: 0.2)]
+            for i in 0..<3 {
+                let r = h * (0.2 + 0.17 * CGFloat(i))
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: w * 0.46, y: cy), radius: r, startAngle: .degrees(-48), endAngle: .degrees(48), clockwise: false)
+                ctx.stroke(arc, with: .color(muted ? Color(white: 0.4).opacity(0.55) : cols[i]), style: StrokeStyle(lineWidth: max(1.2, h * 0.1), lineCap: .round))
+            }
+            if muted {                                                   // ミュートの ×
+                var x = Path()
+                let c = CGPoint(x: w * 0.76, y: cy), d = h * 0.22
+                x.move(to: CGPoint(x: c.x - d, y: c.y - d)); x.addLine(to: CGPoint(x: c.x + d, y: c.y + d))
+                x.move(to: CGPoint(x: c.x + d, y: c.y - d)); x.addLine(to: CGPoint(x: c.x - d, y: c.y + d))
+                ctx.stroke(x, with: .color(Color(white: 0.85)), style: StrokeStyle(lineWidth: max(1.6, h * 0.13), lineCap: .round))
+            }
+        }
+        .accessibilityLabel(muted ? "ミュート中" : "音あり")
+    }
+}

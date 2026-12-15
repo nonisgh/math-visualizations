@@ -299,6 +299,8 @@ struct HyperLabView: View {
                             st.pitch = HyperLabState.norm(st.pitch + Double(d.height) * 0.012); st.zw = HyperLabState.norm(st.zw - Double(d.width) * 0.012)
                         }
                         else { st.pitch = HyperLabState.norm(st.pitch + Double(d.height) * 0.012); st.roll = HyperLabState.norm(st.roll + Double(d.width) * 0.012) }
+                    } else if side == .right && !overview && !wipe && !motion && st.axes && st.diveT <= 0.05 && !st.groundOn && (st.axGrabPlane != nil || (first && st.axGrabStart(g.startLocation))) {
+                        if st.axTilt { st.axTiltDrag(Double(d.width), Double(d.height)) } else { st.axGrabDrag(Double(d.width), Double(d.height)) }   // 右の軸の矢印をつかんで回す（選んだ面・つかんだ軸と w・w は引いた方へ倒す）
                     } else if motion {                                 // 下の地図：手で回す（離すと元へ戻る）
                         st.ovDragging = true; st.ovDragYaw -= Double(d.width) * 0.008; st.ovDragPitch += Double(d.height) * 0.008
                     } else if overview && st.naviLive {                // 自分地図：手で少し回して 奥行きを確かめる（離すと ゆっくり元へ戻る。右の超球の見る向きは変えない）
@@ -323,7 +325,7 @@ struct HyperLabView: View {
                         st.viewYaw -= Double(d.width) * 0.008; st.viewPitch = st.pitchDragged(Double(d.height) * 0.008)
                     }
                     st.bump()
-                }.onEnded { _ in last = .zero; st.sliceRelease()
+                }.onEnded { _ in last = .zero; st.sliceRelease(); st.axGrabEnd()
                     #if os(macOS)
                     st.faceRelease(keep: NSEvent.modifierFlags.contains(.shift))   // ⇧ を押しながらはなす：断面の形のまま切り口だけへ
                     #else
@@ -331,6 +333,10 @@ struct HyperLabView: View {
                     #endif
                     st.diveDragging = false; st.ovDragging = false; st.ovDragT = CACurrentMediaTime(); st.naviDragging = false; st.naviDragT = CACurrentMediaTime(); st.knifeDown = false; st.knifePtr = nil })
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                    if side == .right && !overview && !wipe && !motion && st.meteorArm {   // 隕石：押した所へ落とす
+                        let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
+                        st.meteorClick = CGPoint(x: v.location.x / sz.width, y: v.location.y / sz.height); st.bump(); return
+                    }
                     #if os(macOS)
                     if side == .right && !overview && !wipe && !motion && NSEvent.modifierFlags.contains(.shift) && st.cutOn && st.cutKind == 2 && st.cut4Keep == 0 { st.unwarpSlice(); return }   // ⇧ クリック：断面の形のままの球を 丸い球へ
                     #endif
@@ -345,7 +351,10 @@ struct HyperLabView: View {
                         let sz = HyperLabState.rightViewSize; guard sz.width > 1 && sz.height > 1 else { return }
                         var best = -1, bd: CGFloat = 34
                         for (k, p) in HyperLabState.rightAxisHit where k <= 2 && (k != 2 || st.zSwapOK) { let dd = hypot(p.x * sz.width - v.location.x, p.y * sz.height - v.location.y); if dd < bd { bd = dd; best = k } }
-                        if best >= 0 { st.pressRightAxis(best) }
+                        let ah = st.diveT <= 0.05 ? st.axArrowHitD(v.location) : nil
+                        if let h = ah, best < 0 || (bd > 22 && h.d < bd) { st.axSelToggle(h.k) }   // 矢印（矢じりも）のクリック：回す軸を選ぶ・外す。文字の上（22 ピクセル以内）はいつも文字（z のアナロジーの切りかえ・w との入れかえ）
+                        else if best >= 0 { st.pressRightAxis(best) }
+                        else { st.axSelClear() }                     // 矢印以外の所：選ぶのをやめる
                         return
                     }
                     guard side == .left && !overview && [0, 1, 2, 3, 4, 5, 8].contains(st.lzw) && st.axes else { return }   // 投影（回転）：x・y の札をクリックすると、その軸が z に化ける
@@ -386,7 +395,9 @@ struct HyperLabView: View {
                         let was = st.rightHover
                         if was != h { st.rightHover = h; st.bump() }
                         #if os(macOS)
-                        if h >= 0 && h <= 2 && (h != 2 || st.zSwapOK) { NSCursor.pointingHand.set() } else if h >= 0 || was >= 0 { NSCursor.arrow.set() }
+                        if h >= 0 && h <= 2 && (h != 2 || st.zSwapOK) { NSCursor.pointingHand.set() }
+                        else if h < 0, case .active(let p) = ph, st.axes, st.axArrowHit(p) != nil { NSCursor.openHand.set() }   // 矢印の上：つかめる手
+                        else if h >= 0 || was >= 0 { NSCursor.arrow.set() }
                         #endif
                     }
                     guard side == .right && !overview && !wipe && !motion else { return }
@@ -519,7 +530,12 @@ struct HLCutPlayer: View {
                     .background(Color.white.opacity(0.12), in: Circle())
             }.buttonStyle(.plain).help(st.cutSweep ? "一時停止" : "再生：切り口を行ったり来たり動かす（今の位置から）")
             Button { st.stepCut(0.05) } label: { Image(systemName: "forward.frame.fill") }.buttonStyle(.plain).help("少し進める（＋0.05）")
-            Slider(value: Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), in: -1...1).controlSize(.small).frame(width: 170)
+            Button { st.setFollow(!st.cutFollow) } label: {
+                Image(systemName: "figure.walk").font(.system(size: 12, weight: st.cutFollow ? .bold : .regular)).frame(width: 24, height: 20)
+                    .foregroundStyle(st.cutFollow ? Color.white : Color.white.opacity(0.7))
+                    .background(st.cutFollow ? tint.opacity(0.45) : Color.white.opacity(0.12), in: Circle())
+            }.buttonStyle(.plain).help(st.cutFollow ? "追いかけをやめる" : "追いかけ輪切り：刃の位置が 歩いている所（彗星）を追いかける")
+            Slider(value: Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.cutFollow = false; st.bump() }), in: -1...1).controlSize(.small).frame(width: 170)
                 .help("切り口の位置（ドラッグで止めて動かす）")
             Text(String(format: "%@ = %+.2f", name, st.cutPos)).font(.system(size: 12, design: .monospaced)).foregroundStyle(tint).frame(width: 76, alignment: .leading)
             Menu {

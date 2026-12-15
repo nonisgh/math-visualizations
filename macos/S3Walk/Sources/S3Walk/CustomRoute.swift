@@ -168,9 +168,10 @@ struct CoordInput {
     var ord: [Int] = []                        // 入れた順（古い → 新しい、3 つまで）
     var sg: [Double] = [1, 1, 1, 1]           // まだ入れていない軸の符号
     var lim: [Double] = [1, 1, 1, 1], rank: [Int] = [0, 0, 0, 0], free: [Int] = [0, 1, 2, 3], rr = 1.0
+    var R = 1.0                                // 半径（R の世界。x² ＋ y² ＋ z² ＋ w² ＝ R²）
     /// 新しい順に残りの半径に丸め、まだ入れていない軸は残りを等しく分け合う
     mutating func fix() {
-        var rem = 1.0; rank = [0, 0, 0, 0]
+        var rem = R * R; rank = [0, 0, 0, 0]
         for (k, a) in ord.reversed().enumerated() {
             let r = max(0, rem).squareRoot(); lim[a] = r; rank[a] = k + 1
             v[a] = max(-r, min(r, e[a] ?? v[a])); rem -= v[a] * v[a]
@@ -184,7 +185,20 @@ struct CoordInput {
         if ord.count > 3 { let old = ord.removeFirst(); sg[old] = v[old] < 0 ? -1 : 1; e[old] = nil }
         fix()
     }
-    mutating func reset() { self = CoordInput(); fix() }
+    mutating func reset() { let r0 = R; self = CoordInput(); R = r0; v = v.map { $0 * r0 }; fix() }
+    /// 半径を変える（入れた数は 同じ割合のまま）
+    mutating func setR(_ r: Double) {
+        guard abs(r - R) > 1e-9, r > 0 else { return }
+        let k = r / R; R = r; v = v.map { $0 * k }; e = e.map { $0.map { $0 * k } }; fix()
+    }
+    /// 単位の点 p（長さ 1）を、半径 R の座標で入れる（x → y → z の順。w は自動で、符号は p のまま）
+    mutating func setUnit(_ p: [Double]) { reset(); sg[3] = p[3] < 0 ? -1 : 1; set(0, p[0] * R); set(1, p[1] * R); set(2, p[2] * R) }
+    /// ランダムな点（超球面の上に むらなく。小数 2 桁に丸めて、w は自動で合わせる）
+    mutating func setRandom() {
+        let q = RouteStore.randomPoint()
+        reset(); sg[3] = q[3] < 0 ? -1 : 1
+        for a in 0..<3 { set(a, (q[a] * R * 100).rounded() / 100) }
+    }
     /// 今いる所（x → y → z の順に入れて、w は自動）
     mutating func setHere(_ p: V4) { reset(); sg[3] = p.w < 0 ? -1 : 1; set(0, p.x); set(1, p.y); set(2, p.z) }
     /// 1 → 1、5 → 0.5、34 → 0.34、-5 → −0.5（小数点なしは桁の数だけ 10 で割る。小数点があればそのまま）。全角も読む
@@ -199,6 +213,71 @@ struct CoordInput {
         return neg ? -v : v
     }
     var point: [Double] { let l = (v.map { $0 * $0 }.reduce(0, +)).squareRoot(); return l > 1e-9 ? v.map { $0 / l } : [0, 0, 0, 1] }
+    /// 点 p（長さ 1）から 方位・仰角の赤道の点 d（アナからの向きと同じ決まり）へ向かう大円の、p での進む向き。p が ±d の時は アナ（または x）の方へ
+    static func headTo(_ p: [Double], az: Double, el: Double) -> [Double] {
+        let d = RouteStore.dirPoint(az: az, el: el)
+        for t in [d, [0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, 0]] {
+            let k = zip(p, t).map { $0 * $1 }.reduce(0, +)
+            let f = (0..<4).map { t[$0] - p[$0] * k }, l = (f.map { $0 * $0 }.reduce(0, +)).squareRoot()
+            if l > 1e-4 { return f.map { $0 / l } }
+        }
+        return [1, 0, 0, 0]
+    }
+}
+
+/// 座標の欄（自分の道の「座標を入れる」と同じ考え。超球の窓の大円・さんぽの「座標から出発」で使う）。compact は 1 行に 4 つ
+struct CoordEntry: View {
+    @Binding var ci: CoordInput
+    var compact = false
+    @State private var texts = ["", "", "", ""]
+    @FocusState private var focus: Int?
+    @AppStorage("s3walk.coord.simple") private var simple = true
+    func commit(_ a: Int) { if let v = CoordInput.parse(texts[a], simple: simple) { ci.set(a, max(-ci.R, min(ci.R, v))) } }
+    func syncTexts() { for a in 0..<4 where focus != a { texts[a] = CustomRoutePanel.num(ci.v[a]) } }
+    func field(_ a: Int) -> some View {
+        TextField("", text: $texts[a]).textFieldStyle(.roundedBorder).frame(width: 56).focused($focus, equals: a)
+            #if os(iOS)
+            .keyboardType(.numbersAndPunctuation)
+            #endif
+            .onSubmit { commit(a); focus = nil; syncTexts() }
+            .overlay(alignment: .bottomTrailing) {
+                if focus == a, let v = CoordInput.parse(texts[a], simple: simple), String(format: "%g", v) != texts[a].trimmingCharacters(in: .whitespaces) {
+                    Text(String(format: "→ %g", max(-ci.R, min(ci.R, v)))).font(.system(size: 10, weight: .bold)).foregroundStyle(CustomRoutePanel.marker)
+                        .padding(.horizontal, 4).background(Space.panel.opacity(0.95), in: Capsule()).offset(y: 14).fixedSize().allowsHitTesting(false)
+                }
+            }
+    }
+    func label(_ a: Int) -> some View {
+        Text(CustomRoutePanel.axisNames[a]).font(.system(size: 13, weight: .bold, design: .serif)).italic().foregroundStyle(CustomRoutePanel.axisColors[a]).frame(width: 12)
+    }
+    func note(_ a: Int) -> String {
+        ci.rank[a] > 0 ? (ci.rank[a] == 1 ? "最新" : RouteStore.nums[ci.rank[a] - 1]) : ci.free.count == 1 ? "自動" : "分け合う"
+    }
+    var body: some View {
+        Group {
+            if compact {
+                HStack(spacing: 4) {
+                    ForEach(0..<4, id: \.self) { a in
+                        label(a); field(a).help("簡易入力：4 → 0.4、45 → 0.45、-5 → −0.5（小数点を打てば そのまま）。最後に入れた数がいちばん優先、まだ入れていない軸は 2 乗の和が R² になるよう自動（今：\(note(a))）")
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(0..<4, id: \.self) { a in
+                        HStack(spacing: 6) {
+                            label(a)
+                            Slider(value: Binding(get: { ci.v[a] }, set: { ci.set(a, ($0 * 100).rounded() / 100); syncTexts() }), in: -ci.R...ci.R)
+                            field(a)
+                            Text(note(a)).font(.system(size: 10)).foregroundStyle(ci.rank[a] > 0 ? Space.sky : Space.slate).frame(width: 44, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { ci.fix(); syncTexts() }
+        .onChange(of: focus) { old, _ in if let a = old { commit(a); syncTexts() } }
+        .onChange(of: ci.v) { _, _ in syncTexts() }
+    }
 }
 
 // ---- 歩く ----
@@ -752,6 +831,9 @@ struct CustomRoutePanel: View {
     @AppStorage("s3walk.roam.marks") private var roamMarks = true        // 飛び回る道：選んだ点を目印にも
     @AppStorage("s3walk.dir.az") private var dirAz = 0.0               // 向きから作る道：方位
     @AppStorage("s3walk.dir.el") private var dirEl = 0.0               // 向きから作る道：仰角
+    @AppStorage("s3walk.circ.size") private var circSize = 1.0         // 座標から出発：小円の大きさ（1 ＝ 大円）
+    @AppStorage("s3walk.circ.turn") private var circTurn = 0.0         // 座標から出発：小円の曲がる向き
+    @State private var startCI: CoordInput = { var c = CoordInput(); c.v = [0, 0, 0, 1]; c.set(0, 0); c.set(1, 0); c.set(2, 0); return c }()   // 座標から出発（はじめはアナ）
     static let axisNames = ["x", "y", "z", "w"]
     /// 蛍光ペンの黄緑（今向かっている点）
     static let marker = Color(red: 0.84, green: 1.0, blue: 0.18)
@@ -950,6 +1032,22 @@ struct CustomRoutePanel: View {
                     let r = model.r, rt = store.addDirection(az: dirAz, el: dirEl)
                     r.resetNorth(); r.startCustom(rt); model.changed()
                 }.help("アナ極へ戻って、この向きの道を歩き出す")
+            }.controlSize(.small).buttonStyle(.bordered)
+            Text(String(format: "座標から出発（x² ＋ y² ＋ z² ＋ w² ＝ R²、今の R ＝ %g）：この点から、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る", model.r.set.stageR)).font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            CoordEntry(ci: $startCI)
+            HStack(spacing: 6) { Text(circSize > 0.999 ? "小円 大円" : String(format: "小円 ×%.2f", circSize)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circSize, in: 0.1...1, step: 0.05) }
+                .help("走る円の大きさ（4D の中のまっすぐな半径）。1 ＝ 大円（まっすぐ）。小さいほど急に曲がる")
+            HStack(spacing: 6) { Text(String(format: "曲がる %.0f°", circTurn)).font(.caption).frame(width: 74, alignment: .leading); Slider(value: $circTurn, in: 0...360, step: 15) }
+                .disabled(circSize > 0.999).help("小円で曲がっていく向き（出発の時の体から見て）：0° 左・90° 上・180° 右・270° 下")
+            WalkLine(spacing: 6) {
+                Button("🎲 ランダム") { startCI.setR(model.r.set.stageR); startCI.setRandom() }.help("超球面の上の ランダムな点（どこも同じくらいの確からしさで）")
+                Button("今いる所") { let p = model.r.cam.w.p; startCI.setR(model.r.set.stageR); startCI.setUnit([p.x, p.y, p.z, p.w]) }
+                Button("ここから出発") {
+                    startCI.setR(model.r.set.stageR)
+                    let p = startCI.point, f = CoordInput.headTo(p, az: dirAz, el: dirEl)
+                    model.r.takeOff(p: V4(p[0], p[1], p[2], p[3]), f: V4(f[0], f[1], f[2], f[3]), size: circSize, turn: circTurn); model.changed()
+                }.help("この座標へ飛んで、上の方位・仰角の赤道の点へ向かう大円を まっすぐ自動で走る（跡は消す。光の矢印と赤い線も。Y でやめる）")
             }.controlSize(.small).buttonStyle(.bordered)
         }
     }

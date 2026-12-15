@@ -4,7 +4,9 @@ import MetalKit
 import CoreVideo
 
 extension HyperLabRenderer {
-    func drawWalk(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+    /// ball：切り口の球の上に 彗星だけを描く時（輪切りの切り口だけ・引きはがした球）。place：点 → 画面の 3D と表裏、vis：その点が刃のそばにいる割合、fade：全体の濃さ。
+    ///   跡・レール・予定の道・印は描かない（drawSliceWalk が描く）。音やカメラへ渡す値も書かない
+    func drawWalk(_ e: MTLRenderCommandEncoder, _ u0: HLUni, ball: (place: (SIMD4<Double>) -> (SIMD3<Double>, Double), vis: (SIMD4<Double>) -> Float, fade: Float)? = nil) {
         guard st.walk, let src = wsrc else { return }
         let wk = src(), trail0 = wk.trail, pos = wk.pos
         var pts = trail0
@@ -14,9 +16,11 @@ extension HyperLabRenderer {
         let (eye, _, _, _) = camBasis()
         // 点を画面の 3 次元へ。face：見えている側なら 1、奥の側は 0（なめらかに）
         func place(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) {
-            wPlace(p)                                                     // 目印・ダイブと同じ写し方（今いる R の世界の S³ の上）
+            if let b = ball { return b.place(p) }
+            return wPlace(p)                                              // 目印・ダイブと同じ写し方（今いる R の世界の S³ の上）
         }
         let P = pts.map { place($0) }
+        let bvis: [Float]? = ball.map { b in pts.map { b.vis($0) } }   // 切り口の球：尾は 刃のそばにいる所だけ
         var tri: [HLVert] = []; tri.reserveCapacity(P.count * 12)
         var ctri: [HLCometVert] = []                                    // 光の彗星（足し合わせで、あとから描く）
         // カメラに近い所ほど小さく（ダイブで寄っても、画面の上の大きさがだいたい同じ。ふだんはほぼ 1）
@@ -94,7 +98,7 @@ extension HyperLabRenderer {
         }
         // 先に描く道（レール）：1 周ぶんの道を、跡と同じ太さの薄赤の線で。彗星はこの上を走り、予定の道の矢印もこの上をなぞる。
         //   歩いた跡は白っぽい青緑で上に重なるので、線が塗りかわっていくように見える（1 周で跡を消す時は、跡が消えて薄赤へ戻る）
-        if st.railOn && wk.rail.count >= 2 {
+        if st.railOn && wk.rail.count >= 2 && ball == nil {
             // 彗星より先の所だけ描く（通った所に赤が残ると、彗星の色の線に透けて混ざる）。道の順にたどるので、道が交わる所でも飛ばない。
             //   周の区切り（最後の場所を過ぎて跡が消えた時）：今の所から先の 1 周ぶんを、新しい線として彗星の前へ伸ばしていく。前の周の線はゆっくり消す。
             //   跡を消さない時は、1 周で全部が彗星の色のまま
@@ -152,12 +156,14 @@ extension HyperLabRenderer {
                 rail(G, gv, 0.05 * st.trailW, 0.22 * gk, SIMD3(0.12, 0.85, 0.82)); rail(G, gv, 0.016 * st.trailW, gk, SIMD3(0.42, 0.93, 0.90)); rail(G, gv, 0.005 * st.trailW, 0.9 * gk, SIMD3(0.88, 1.0, 0.98))
             } else if gk <= 0.01 && !railGhost.isEmpty { railGhost = [] }
         }
-        ribbon(0.05 * st.trailW, 0.22, 1.0)                             // にじみ（太さは「跡の太さ」で）
-        ribbon(0.016 * st.trailW, 1.0, 1.2)                             // 芯
-        if cometLine { ribbon(0.005 * st.trailW, 0.9, 1.3) }               // 先に道を描く時：通った線の真ん中に細い白っぽい光（彗星の色）
+        if ball == nil {
+            ribbon(0.05 * st.trailW, 0.22, 1.0)                         // にじみ（太さは「跡の太さ」で）
+            ribbon(0.016 * st.trailW, 1.0, 1.2)                         // 芯
+            if cometLine { ribbon(0.005 * st.trailW, 0.9, 1.3) }           // 先に道を描く時：通った線の真ん中に細い白っぽい光（彗星の色）
+        }
         // 今いる所：さんぽ＝青緑と白の三重の輪、彗星＝小さな光の頭と、歩いた道に沿って細く消えていく尾
         let (c, f) = P[P.count - 1], fw = SIMD3<Double>(eye - c), up0 = abs(simd_normalize(fw).y) > 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
-        if side == .right && !overview && !diveWipe {                   // 音：手前ほど大きく（3D の距離と、4D の手前・奥の側）
+        if side == .right && !overview && !diveWipe && ball == nil {    // 音：手前ほど大きく（3D の距離と、4D の手前・奥の側）
             let span = Self.R * Self.SCALE, dd = simd_length(SIMD3<Double>(eye - c))
             st.cometNear = max(0, min(1, 0.5 + (simd_length(eye) - dd) / (2 * span))) * (0.35 + 0.65 * f)
             let (_, Rv, Uv, Bv) = camBasis(), rel = c - eye, rl = simd_length(rel)
@@ -172,7 +178,7 @@ extension HyperLabRenderer {
                 print(String(format: "カメラ %.0f 秒 前 %+.2f 右 %+.2f 上 %+.2f 極まで %.2f", nowT, simd_dot(ct, wk.fwd), simd_dot(ct, wk.vR), simd_dot(ct, wk.vU), nearP))
             }
         }
-        let goneK: Double = max(0, min(1, (dvT - 0.8) / 0.12)), gone = Float(1 - (1 - dvThird) * goneK)   // 一人称はダイブの終わり（背中に追いつく所）で消える
+        let goneK: Double = max(0, min(1, (dvT - 0.8) / 0.12)), gone = Float(1 - (1 - dvThird) * goneK) * (ball?.fade ?? 1)   // 一人称はダイブの終わり（背中に追いつく所）で消える
         let ax = simd_normalize(simd_cross(up0, fw)), ay = simd_normalize(simd_cross(fw, ax)), vis = Float(fz(f)) * gone
         let sc = near(c) * (side == .right ? 1 + 3.5 * dvThird * Self.diveEase(dvT).1 : 1) * gHead   // 三人称：寄っても彗星が点にならないように（巨大彗星は引きの絵で大きく）
         if comet {
@@ -194,7 +200,7 @@ extension HyperLabRenderer {
                     let s = min(1, acc[k] / tailEnd)                                 // 0：頭、1：尾の先
                     var sd = simd_cross(b - a, eye - p); let l = simd_length(sd)
                     sd = l < 1e-12 ? .zero : sd / l * w0 * sc * pow(1 - 0.92 * s, 1.4)                     // 頭の所が太く、後ろへしぼむ
-                    let fv = Float(fz(P[j].1)) * gone, fs = Float(s)
+                    let fv = Float(fz(P[j].1)) * gone * (bvis?[j] ?? 1), fs = Float(s)
                     let col = SIMD4(simd_mix(hot, cool, SIMD3(repeating: fs)), a0 * pow(1 - fs, 1.6) * fv)
                     let l0 = p - sd, r0 = p + sd
                     if let (pl, pr, pc) = prev {
@@ -266,7 +272,7 @@ extension HyperLabRenderer {
                     let s = min(1, acc[k] / tailEnd)
                     var sd = simd_cross(b - a, eye - p); let l = simd_length(sd)
                     sd = l < 1e-12 ? .zero : sd / l * 0.085 * sc * pow(1 - 0.8 * s, 1.2)
-                    let a0 = Float(fz(P[j].1) * (1 - 0.5 * gk)) * gone * (1 - zm)   // 巨大彗星の太い尾は控えめに（中の彗星の尾が見えるよう）
+                    let a0 = Float(fz(P[j].1) * (1 - 0.5 * gk)) * gone * (1 - zm) * (bvis?[j] ?? 1)   // 巨大彗星の太い尾は控えめに（中の彗星の尾が見えるよう）
                     let ql = SIMD4<Float>(Float(s), -1, 1, a0), qr = SIMD4<Float>(Float(s), 1, 1, a0), l0 = p - sd, r0 = p + sd
                     if let (pl, pr, pql, pqr) = prev { ctri += [v(pl, pql), v(pr, pqr), v(r0, qr), v(pl, pql), v(r0, qr), v(l0, ql)] }
                     prev = (l0, r0, ql, qr)
@@ -287,7 +293,7 @@ extension HyperLabRenderer {
                         let s = min(1, acc[k] / max(1e-9, tl0))
                         var sd = simd_cross(b - a, eye - p); let l = simd_length(sd)
                         sd = l < 1e-12 ? .zero : sd / l * 0.085 * sc0 * pow(1 - 0.8 * s, 1.2)
-                        let a0 = Float(fz(P[j].1)) * gone * Float(gk)
+                        let a0 = Float(fz(P[j].1)) * gone * Float(gk) * (bvis?[j] ?? 1)
                         let ql = SIMD4<Float>(Float(s), -1, 1, a0), qr = SIMD4<Float>(Float(s), 1, 1, a0), l0 = p - sd, r0 = p + sd
                         if let (pl, pr, pql, pqr) = pv { ctri += [v(pl, pql), v(pr, pqr), v(r0, qr), v(pl, pql), v(r0, qr), v(l0, ql)] }
                         pv = (l0, r0, ql, qr)
@@ -302,6 +308,7 @@ extension HyperLabRenderer {
             }
         }
         // 予定の道：これから進む道を、光の点線で（点はゆっくり進む向きへ流れる。先へ行くほど淡く、彗星のすぐ前は出さない）
+        if ball != nil { flush(); return }                              // 切り口の球：彗星だけ
         HyperLabState.planActive = !wk.plan.isEmpty
         if st.planOn && wk.plan.count >= 2 {
             // 予定の道の始まりは、彗星の少し先の道の点。頭に彗星の今の場所をつなぐ（矢印が彗星のすぐ前から並ぶ）
@@ -819,7 +826,10 @@ extension HyperLabRenderer {
                 }
             }
         }
+        flush()
+        func flush() {
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0
+        if ball != nil { u.cut = .zero; u.hb = .zero }                 // 切り口の球の上：刃で切り捨てる仕組みを外す（彗星が切り口の外側として消されないように）
         if !tri.isEmpty {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthAlways)
             tri.withUnsafeBytes { b in
@@ -838,6 +848,7 @@ extension HyperLabRenderer {
             var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), Float(st.cometSpd), 0, 0)   // y：彗星の速さ（派手さ）
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ctri.count)
+        }
         }
     }
     /// 寄った時の矢印の間隔（S³ の道のり）。ショーカメラが引いても広げない（直線で矢印がまばらになると、速さが見えなくなる）
@@ -860,10 +871,10 @@ extension HyperLabRenderer {
     ///   切り口の球へまっすぐ落として描く：刺さるだけの所は 光る点、道が刃の中に寝ている所（W-X の円を z′ ＝ 0 で切る など）は 球の上の長い線。
     ///   彗星が刃を通りぬけた瞬間は、その場所に 広がる光の輪をしばらく残す（一瞬でも見のがさない）。
     ///   place：切り口の上の点（物体の 4D）→ 画面の 3D。fade：全体の濃さ（引きはがす途中）
-    func drawSliceWalk(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, fade: Float = 1, place: (SIMD4<Double>) -> SIMD3<Double>) {
+    func drawSliceWalk(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, fade: Float = 1, place: @escaping (SIMD4<Double>) -> SIMD3<Double>) {
         guard st.walk, fade > 0.01, let src = wsrc else { return }
         let wk = src()
-        let R: Double = Self.R, rr: Double = R * walkK, c: Double = st.cutPos * R, eps: Double = Self.sliceWalkEps * R
+        let R: Double = Self.R, rr: Double = R * walkK, c: Double = st.cutPos * R, eps: Double = (st.cutFollow ? 2.2 : 1) * Self.sliceWalkEps * R   // 追いかけ中は 刃のそばを少し広く（ななめに刺さる道でも、彗星の前後が短い線で見える）
         let ax: Int = max(0, min(3, st.cut4Axis)), rho2: Double = rr * rr - c * c
         guard rho2 > 1e-6 else { return }
         let rho: Double = rho2.squareRoot(), mi = m.inverse, cb = camBasis()
@@ -1031,7 +1042,11 @@ extension HyperLabRenderer {
         }
         // 4. 彗星：刃のそばに来たら 切り口の球の上に（近いほど明るい）
         let sNow: Double = sOf(wk.pos), hsc = scr(wk.pos), ha: Float = vis(sNow) * (0.7 + 0.3 * hsc.1), hk: Double = nearK(hsc.0)   // 彗星は 球の裏がわにいても あまり暗くしない（どこにいるか見失わない）
-        if ha > 0.01 {
+        let realComet: Bool = [1, 3, 4].contains(cur)                   // 光の彗星（彗星・大彗星・巨大彗星）は、切る前と同じ姿で あとから重ねる
+        if ha > 0.01 && realComet {                                      // 本物の彗星の下に、うっすら広い光（明るい帯の上でも どこにいるか見つかる）
+            disc(hsc.0, 0.34 * hk, SIMD4<Float>(0.35, 0.8, 1.0, 0.3 * ha), add: true)
+        }
+        if ha > 0.01 && !realComet {
             disc(hsc.0, 0.42 * hk, SIMD4<Float>(0.35, 0.8, 1.0, 0.45 * ha), add: true)
             disc(hsc.0, 0.17 * hk, SIMD4<Float>(0.7, 0.95, 1.0, 0.9 * ha), add: true)
             disc(hsc.0, 0.06 * hk, SIMD4<Float>(1, 1, 1, ha), add: false)
@@ -1055,7 +1070,14 @@ extension HyperLabRenderer {
             strip(ring, 0.01, add: false) { SIMD4<Float>(0.85, 1.0, 1.0, 0.9 * $0.a) }
             disc(sc.0, 0.2 * k, SIMD4<Float>(0.6, 0.9, 1.0, 0.6 * al), add: true)
         }
-        guard !solid.isEmpty || !glow.isEmpty else { return }
+        // 本物の彗星（今 使っている彗星そのまま：光の頭と尾）：刃のそばにいる間、切り口の球の上に。線・点・輪の上に重ねる
+        func realHead() {
+            let hf: Float = vis(sNow) * fade
+            guard realComet, hf > 0.004 else { return }
+            drawWalk(e, u0, ball: (place: { (p: SIMD4<Double>) -> (SIMD3<Double>, Double) in let r = scr(p); return (r.0, 0.6 + 0.4 * Double((r.1 - 0.4) / 0.6)) },   // 裏がわでも 暗くしすぎない
+                                   vis: { (p: SIMD4<Double>) -> Float in vis(sOf(p)) }, fade: hf))
+        }
+        guard !solid.isEmpty || !glow.isEmpty else { realHead(); return }
         var u = u0; u.model = matrix_identity_float4x4; u.g.z = 0; u.cut = .zero; u.hb = .zero
         func draw(_ tri: [HLVert], _ pipe: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
             guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
@@ -1067,5 +1089,6 @@ extension HyperLabRenderer {
         let dimS: [HLVert] = solid.map { var t = $0; t.c.w *= 0.25; return t }, dimG: [HLVert] = glow.map { var t = $0; t.c.w *= 0.25; return t }
         draw(dimS, alphaPipe, depthAlways); draw(dimG, tunAddPipe, depthAlways)
         draw(solid, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
+        realHead()
     }
 }

@@ -43,6 +43,59 @@ extension HyperLabView {
     /// 見る：ダイブ・カメラ・4D の地上・自分を追う・向き
     var panelTab0: some View {
         VStack(alignment: .leading, spacing: 6) {
+            HLRow(title: "大円") {
+                // どの大円か（4 つの数字）
+                slider("方位", Binding(get: { remainder(st.gcAz, 360) }, set: { st.gcAz = $0; st.gcPlane = nil; st.bump() }), -180, 180, fmt: "%+.0f°").hlw(150)
+                    .help("アナにいちばん近い所で進む向き：方位 0 ＝東（+x）、90 ＝北（+y）、−90 ＝南（−y）。プリセットの −75° は 285° と同じ")
+                slider("仰角", Binding(get: { st.gcEl }, set: { st.gcEl = $0; st.gcPlane = nil; st.bump() }), -90, 90).hlw(150)
+                    .help("進む向き：仰角 90 ＝天（+z）、−90 ＝地（−z）")
+                slider("アナから離す", Binding(get: { st.gcOff }, set: { st.gcOff = $0; st.gcPlane = nil; st.bump() }), 0, 90, fmt: "%.0f°").hlw(150)
+                    .help("大円が アナから どれだけ離れて通るか。0° アナ（とカタ）を通る・90° 赤道（w ＝ 0）だけを通る。大円のいちばん高い所の w ＝ cos(この角度)")
+                slider("離す向き", Binding(get: { st.gcOffDir }, set: { st.gcOffDir = $0; st.gcPlane = nil; st.bump() }), 0, 360, fmt: "%.0f°").hlw(150)
+                    .help("アナから どちらへ離すか：0° 進む向きの左（水平）・90° 上・180° 右・270° 下")
+                // 見せ方
+                HLBreak()
+                    Toggle("道", isOn: Binding(get: { st.gcShow }, set: { st.gcShow = $0; st.bump() })).hlToggle()
+                        .help("今の円（大円、小円で出発した時は その小円）を金色の線で出す。さんぽが通った所から消えていく")
+                    Button(st.gcSmall != nil ? "小円に見せる" : "大円に見せる") { st.gcShowNow() }
+                        .help("今さんぽが走っている円（なければ 今まっすぐ歩いている大円、それもなければ 上の数字の大円）を見せる。大円は 外の球面いっぱいの円に、小円は 円の面を正面に向けて まん丸の輪に")
+                    Button("線に見せる") { st.gcLineNow() }
+                        .help("今の円（今走っている円、なければ 今まっすぐ歩いている大円、それもなければ 数字の大円）を 真横から見て まっすぐな線に見せる。大円は真ん中を通る線、小円は ずれた線。円の平面が 4D の目を通る角度へ回す")
+                    Picker("", selection: Binding(get: { st.gcUp }, set: { st.gcUp = $0; st.gcRedo() })) { Text("w↑").tag(3); Text("x↑").tag(0); Text("y↑").tag(1); Text("z↑").tag(2) }
+                        .pickerStyle(.segmented).hlw(170).labelsHidden()
+                        .help("大円に見せる・線に見せる 時に、画面の上へ向ける軸。同じ円・同じ線のまま、残りの 3D の向きだけを変える（軸が奥を向いている時は 上にしきれないこともある）")
+                    Toggle("裏から", isOn: Binding(get: { st.gcBack }, set: { st.gcBack = $0; st.gcRedo() })).hlToggle()
+                        .help("反対の側から見る（左右が鏡のように入れかわる）。断面で切った側が手前に来た時などに")
+                    Button("今の道で") { if let p = st.gcDetect().plane { st.gcFromPlane(p) } }
+                        .disabled(!st.gcNote.hasPrefix("大円 ✓"))
+                        .help("球面さんぽで今 歩いている道が大円なら、その大円を外の球面いっぱいの円に見せて、4 つの数字も入れる")
+                    Toggle("自動", isOn: Binding(get: { st.gcAuto }, set: { st.gcAuto = $0; st.bump() })).hlToggle()
+                        .help("今の道が大円だと分かったら、自動で数字を入れて その大円の角度へ回す（別の大円に変わった時だけ）")
+                // 小円（円の大きさ 1 なら大円のまま）
+                HLBreak()
+                    slider("小円の大きさ", Binding(get: { st.circSize }, set: { st.circSize = $0; st.bump() }), 0.1, 1, fmt: st.circSize > 0.999 ? "大円" : "×%.2f").hlw(160)
+                        .help("出発した後に走る円の大きさ（4D の中のまっすぐな半径。1 ＝ 大円＝まっすぐ）。小さいほど ハンドルを切ったように 急に曲がる。どの「出発」ボタンにも効く")
+                    slider("曲がる向き", Binding(get: { st.circTurn }, set: { st.circTurn = $0; st.bump() }), 0, 360, fmt: "%.0f°").hlw(150)
+                        .disabled(st.circSize > 0.999)
+                        .help("小円で 曲がっていく向き（出発の時の体から見て）：0° 左・90° 上・180° 右・270° 下。4 次元なので 左右・上下・ななめ どこへでも")
+                // 出発
+                HLBreak()
+                    slider("出発点", Binding(get: { st.gcStartDeg }, set: { st.gcStartDeg = $0; st.bump() }), 0, 360, fmt: "%.0f°").hlw(150)
+                        .help("大円の上の、出発する所（0° は 大円のいちばんアナに近い所。アナを通る大円ならアナ）。金の小さな輪が目印")
+                    Button("ここから出発") { st.gcTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
+                        .help("さんぽを 金の輪の所へ置いて、大円にそって（小円の大きさ ＜ 1 なら 小円で）自動で走らせる（跡は消す。Y でやめる）")
+                    Button("真ん中から出発") { st.gcCenterTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
+                        .help("絵の真ん中（手前）に見えている点から、画面の上の向きへ 自動で走る（例：W-Y 90° なら 南極 (0, −1, 0, 0)）。見る角度は そのまま")
+                HLBreak()
+                    CoordEntry(ci: $st.gcCI, compact: true)
+                    Button("🎲") { st.gcCI.setR(st.worldR); st.gcCI.setRandom() }.help("ランダムな座標（超球面の上に むらなく）")
+                    Button("座標から出発") { st.gcCoordTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
+                        .help("x² ＋ y² ＋ z² ＋ w² ＝ R²（今の R）の座標から、方位・仰角の赤道の点の方へ 自動で走る（小円の大きさ ＜ 1 なら 小円で）。簡易入力：4 → 0.4、45 → 0.45")
+                HLBreak()
+                Text(st.gcNote).font(.caption).foregroundStyle(st.gcNote.hasPrefix("大円 ✓") ? Color.green : Color.secondary)
+                    .hlNoteWidth()
+                if let g = st.gcLast { Text(String(format: "W-Z %+.0f°　X-Y %+.0f°　W-Y %+.0f°　W-X 0°　カメラ %+.0f°・%+.0f°", -g[0] * 180 / .pi, remainder(g[1] * 180 / .pi, 360), -g[2] * 180 / .pi, g[4] * 180 / .pi, g[5] * 180 / .pi)).font(.caption).foregroundStyle(.secondary).hlNoteWidth() }
+            }
             HLRow(title: "ダイブ") {
                     slider("ズーム", Binding(get: { st.diveT }, set: { st.diveManual = true; st.diveT = $0; st.diveOn = $0 > 0.5; st.bump() }), 0, 1, fmt: "%.2f").hlw(120)
                     Picker("", selection: Binding(get: { st.diveThird }, set: { st.diveThird = $0; st.bump() })) { Text("一人称").tag(false); Text("三人称").tag(true) }
@@ -252,11 +305,12 @@ extension HyperLabView {
                 Toggle("断面カット", isOn: Binding(get: { st.cutOn }, set: { on in st.cutOn = on; st.armPoly(); st.bump() })).hlToggle()
                     .help("超球を切って中をのぞく。くし切り（刃 2 枚。キャベツを切るように）・輪切り（刃 1 枚。4D の超平面でまっぷたつ）")
                 // 輪切り：前の「平面」と「4D」を 1 つに。いつも画面に固定の 4D の刃（x′・y′・z′・w′）。固定のしかたを選ぶのは くさびだけ
-                Picker("", selection: Binding(get: { st.cutKind == 0 ? 0 : 1 }, set: { k in
-                    if k == 0 { st.cutKind = 0 } else { st.cutKind = 2 }
+                Picker("", selection: Binding(get: { st.cutKind == 0 ? 0 : st.cutKind == 3 ? 2 : 1 }, set: { k in
+                    st.cutKind = k == 0 ? 0 : k == 2 ? 3 : 2
+                    if k == 2 { st.moonCarve = true }                    // 三日月切りは 球でえぐる だけ（太陽で切るのは 2026-12-15 にお蔵入り）
                     st.cutOn = true; st.armPoly(); st.bump() })) {
-                    Text("くし切り").tag(0); Text("輪切り").tag(1) }
-                    .pickerStyle(.segmented).hlw(130).labelsHidden()
+                    Text("くし切り").tag(0); Text("輪切り").tag(1); Text("球でえぐる").tag(2) }
+                    .pickerStyle(.segmented).hlw(210).labelsHidden()
                     .help("くし切り：刃 2 枚で、くし形に切り欠く（開き具合 180° で輪切りと同じ）。輪切り：刃 1 枚（4D の超平面。画面に固定で、玉を回すと切れる所が変わる）で玉をまっぷたつにして、半分を残す・切り口だけを見る。刃の向き x′・y′・z′ は前の「平面」（見えている向きで切る）、w′ は前の「4D」（見えない 4 つめの奥で切る）")
                 if st.cutKind == 0 {
                     Picker("", selection: Binding(get: { st.cutKind == 2 ? 0 : st.cutRef }, set: { r in
@@ -282,6 +336,114 @@ extension HyperLabView {
                     slider("切り欠きの位置", Binding(get: { st.cutRef == 2 ? (st.cutPhi * 180 / .pi).truncatingRemainder(dividingBy: 360) + (st.cutPhi < 0 ? 360 : 0) : st.cutAngDeg },
                                                    set: { if st.cutRef == 2 { st.cutPhi = $0 * .pi / 180; st.bump() } else { st.cutAngDeg = $0 } }), 0, 360, fmt: "%.0f°").disabled(!st.cutOn)   // ポリゴンカットは中心の経度
                     slider("開き具合", Binding(get: { st.cutWDeg }, set: { st.cutWDeg = $0.rounded() }), 10, 300, fmt: "%.0f°").disabled(!st.cutOn)
+                case 3:                                                   // 三日月切り：4D の太陽で照らされて、しかも見える所だけ
+                    // 4D の太陽・3D の太陽で切るのは わかりにくかったので お蔵入り（コードは残す）。三日月切りは いつも 球でえぐる
+                    Color.clear.frame(width: 0, height: 0).onAppear { if !st.moonCarve { st.moonCarve = true; st.bump() } }
+                        .help("4D の太陽：4D の目から見た 4 次元の三日月（4D の奥の半分は消える）。3D の太陽：画面に描いた 3D の絵で照らして切る（4D の表と裏は同じ所に重なっているので、4 次元の裏側も残る。殻 1 枚ずつが ふつうの月の形）")
+                    slider("満ち欠け", Binding(get: { st.moonPhase }, set: { st.moonPhase = $0; st.moonPlay = false; st.bump() }), 0, 360, fmt: "%.0f°")
+                        .help(st.moonCarve ? "えぐる球のずれ。0° 外で触れるだけ（えぐらない）・90° 半分ほど重なる・180° 真ん中（大きさ 1 以上なら全部えぐれる）。180° を越えると反対の側から" : "4D の太陽の位置。0° 満月（太陽が 4D の目のうしろ）・90° 半月・180° 新月・270° 反対側の半月")
+                    Toggle("満ち欠けを再生", isOn: Binding(get: { st.moonPlay }, set: { st.moonPlay = $0; st.bump() })).hlToggle()
+                        .help("太陽を自動で回して、満ち欠けをくり返す（1 周 15 秒）")
+                    Picker("", selection: Binding(get: { st.moonRef }, set: { st.moonRef = $0; st.meteorClear() })) { Text("画面に固定").tag(0); Text("物体に固定").tag(1) }
+                        .pickerStyle(.segmented).hlw(200).labelsHidden()
+                        .help("太陽の置き方。画面に固定：見る人から見た向きに太陽を置く（球を回しても、光はいつも同じ角度から当たる）。物体に固定：x′・y′・z′ の軸の向き（球といっしょに回る）")
+                    if st.moonRef == 0 {
+                        Picker("", selection: Binding(get: { HyperLabState.moonPresets.firstIndex { abs($0.1 - st.moonAz) < 0.5 && abs($0.2 - st.moonEl) < 0.5 } ?? -1 },
+                                                      set: { i in if i >= 0 { let p = HyperLabState.moonPresets[i]; st.moonAz = p.1; st.moonEl = p.2; st.meteorClear() } })) {
+                            ForEach(0..<HyperLabState.moonPresets.count, id: \.self) { i in Text(HyperLabState.moonPresets[i].0).tag(i) } }
+                            .pickerStyle(.segmented).hlw(300).labelsHidden()
+                            .help("太陽の向き（見る人から見て）。手前：正面から光が当たる・奥：逆光・左右上下：横から")
+                        slider("横の向き", Binding(get: { st.moonAz }, set: { st.moonAz = $0; st.meteorClear() }), 0, 360, fmt: "%.0f°")
+                            .help("0° 手前・90° 右・180° 奥・270° 左")
+                        slider("縦の向き", Binding(get: { st.moonEl }, set: { st.moonEl = $0; st.meteorClear() }), -90, 90, fmt: "%+.0f°")
+                            .help("+90° 上・−90° 下")
+                    } else {
+                    HLAxisSeg(items: [("x′", 0), ("y′", 1), ("z′", 2)], sel: Binding(get: { st.moonAxis }, set: { st.moonAxis = $0; st.meteorClear() }))
+                        .help("太陽が回る向き：w′（4D の目の向き）と この軸の面の中で太陽が回る。明暗の境目が この軸の向きから満ち欠けする")
+                    }
+                    if st.moonCarve {
+                        // 3D でえぐる・4D でえぐるの選び方は 2026-12-15 にパネルから外した（3D でえぐるだけで十分。4D のコードは残す）
+                        Color.clear.frame(width: 0, height: 0).onAppear { if st.moonCarve4D { st.moonCarve4D = false; st.bump() } }
+                        if st.moonCarve4D {
+                            slider("4D の向き", Binding(get: { st.moonCarveW }, set: { st.moonCarveW = $0; st.bump() }), 0, 90, fmt: "%.0f°")
+                                .help("えぐる球が来る向き。0°：横（太陽と反対の向き）から・90°：4D の目の側（w′）から（穴は絵の真ん中から あらわれる）")
+                        }
+                        slider("えぐる球の大きさ", Binding(get: { st.moonCarveR }, set: { st.moonCarveR = $0; st.bump() }), 0.2, 1.6, fmt: "×%.2f")
+                            .help("えぐる球の半径（超球の 3D の絵の大きさを 1 として）。1 より小さいと 小さな球でえぐった くぼみ、大きいと 細い三日月")
+                        slider("芯を残す", Binding(get: { st.moonCore }, set: { st.moonCore = $0; st.bump() }), 0, 0.95, fmt: "%.2f")
+                            .help("えぐる球の中でも、真ん中から この割合（絵の半径を 1 として）より内側の殻は消さない。外の殻だけが丸くくりぬかれて、穴から中の色つきの殻が丸ごと見える（地球の断面図のように）")
+                        if !st.moonCarve4D {
+                            Picker("", selection: Binding(get: { st.moonSect }, set: { st.moonSect = $0; st.bump() })) {
+                                Text("断面なし").tag(0); Text("表の断面").tag(1); Text("裏の断面").tag(2); Text("両方").tag(3) }
+                                .pickerStyle(.segmented).hlw(300).labelsHidden().disabled(st.coordModel == 6)
+                                .help("えぐれた球面に、殻が通る所を殻の色の帯で描く（玉ねぎの輪切り）。3D の絵では 4D の表と裏の殻が同じ所に重なっているので、表（4D の手前）・裏（4D の奥）・両方から選ぶ")
+                            if st.moonSect > 0 {
+                                Toggle("すき間を黒く", isOn: Binding(get: { st.moonSectGap }, set: { st.moonSectGap = $0; st.bump() })).hlToggle()
+                                    .help("断面の帯と帯のあいだを黒く塗る（切：うすいガラス）")
+                            }
+                            Picker("", selection: Binding(get: { st.moonEdge }, set: { st.moonEdge = $0; st.bump() })) {
+                                Text("線なし").tag(0); Text("光る線").tag(1); Text("ネオン").tag(2); Text("ビーズ").tag(3); Text("リボン").tag(4); Text("スペースリボン").tag(5) }
+                                .pickerStyle(.segmented).hlw(400).labelsHidden().disabled(st.coordModel == 6)
+                                .help("クレーター（えぐった所）で殻が切れたふちを、いつもの切り口の見た目で描く。光る線・ネオン・ビーズは殻ごとのふちの輪、リボンはふちのすぐそばの殻を その殻の色の濃い帯に")
+                            Toggle("穴から殻の内側を見せる", isOn: Binding(get: { st.moonInner }, set: { st.moonInner = $0; st.bump() })).hlToggle()
+                                .help("クレーターの穴ごしに見える殻を濃くして、空洞の殻の内側の壁（おわんの内側）が奥に見えるように。切：穴のまわりと同じすりガラス")
+                        }
+                        if !st.moonCarve4D {
+                            HStack(spacing: 8) {
+                                Button("☄️ 隕石を落とす") { st.meteorClick = CGPoint(x: 0.5 + Double.random(in: -0.12...0.12), y: 0.5 + Double.random(in: -0.12...0.12)); st.bump() }
+                                    .help("超球の真ん中あたりへ隕石を落とす：飛んできて ドカン、その所にクレーターが広がる（深さと大きさは 満ち欠け・えぐる球の大きさ と同じ）")
+                                Toggle("クリックで落とす", isOn: Binding(get: { st.meteorArm }, set: { st.meteorArm = $0; st.bump() })).hlToggle()
+                                    .help("入：超球をクリックすると、その所へ隕石が落ちる（ドラッグで回すのはそのまま）")
+                                Button("元の向きへ") { st.meteorClear() }.disabled(st.meteorDir == nil)
+                                    .help("隕石のクレーターをやめて、太陽の向き・満ち欠けで決まる いつものクレーターへ戻す")
+                            }
+                            HStack(spacing: 8) {
+                                slider("a 進む向き", Binding(get: { st.moonEllA }, set: { st.moonEllA = $0; st.bump() }), 0.2, 4, fmt: "%.2f").hlw(170)
+                                    .help("だ円体でえぐる：a·x² ＋ b·y² ＋ c·z² ＝ r²。x は進む向き（隕石は飛んできた向き、それ以外は えぐる向き）。大きいほど その向きに うすく（半径 r／√a）")
+                                slider("b 地面", Binding(get: { st.moonEllB }, set: { st.moonEllB = $0; st.bump() }), 0.2, 4, fmt: "%.2f").hlw(170)
+                                    .help("y は地面を走る向き（隕石の道を表面にうつした向き。まっすぐ当たった時・隕石でない時は 絵の上）。小さいほど その向きに長いみぞ")
+                                slider("c 横", Binding(get: { st.moonEllC }, set: { st.moonEllC = $0; st.bump() }), 0.2, 4, fmt: "%.2f").hlw(170)
+                                    .help("z は横の向き（x と y に垂直）")
+                                Button("球") { st.moonEllA = 1; st.moonEllB = 1; st.moonEllC = 1; st.bump() }
+                                    .disabled(st.moonEllA == 1 && st.moonEllB == 1 && st.moonEllC == 1)
+                                    .help("a・b・c を 1 にもどす（球でえぐる）")
+                            }
+                        }
+                        Toggle("反転（えぐり取った かたまりを残す）", isOn: Binding(get: { st.moonShadow }, set: { st.moonShadow = $0; st.bump() })).hlToggle()
+                            .help("削る側と削られる側を入れかえる：えぐる球の中だけを残して、ほかを消す（えぐりまくるの時は、どの穴のかたまりも残る）。前の「影の太陽」と同じしくみ")
+                        HLLine {
+                            Toggle("えぐりまくる", isOn: Binding(get: { st.carveMany }, set: { st.carveMany = $0; st.bump() })).hlToggle()
+                                .help("隕石を落とす（超球をクリック）たびに、前の穴を残して 穴を増やす（最大 16 こ。古い穴から消える）。穴ごしの殻は ミラーボール（穴から殻の内側）の見せ方で。ふちの線・断面の帯・光る膜は 今の穴だけ")
+                            if st.carveMany {
+                                Button("穴を残す") { st.carvePinReq = true; st.bump() }.help("今のえぐる球の穴を残す（満ち欠け・太陽の向きで動かしてから、また残せる）")
+                                Button("1 つ戻す") { if !st.carveList.isEmpty { st.carveList.removeLast(); st.bump() } }.disabled(st.carveList.isEmpty)
+                                Button("全部消す") { st.carveList = []; st.bump() }.disabled(st.carveList.isEmpty)
+                                Text("\(st.carveList.count)/\(HyperLabState.carveMax)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle("えぐった面を光らせる", isOn: Binding(get: { st.moonCarveGlow }, set: { st.moonCarveGlow = $0; st.bump() })).hlToggle()
+                            .help("えぐった球面を、エネルギーの球のように うっすら光らせる（えぐれのふちほど明るく）")
+                    }
+                    Toggle("太陽の光で塗る", isOn: Binding(get: { st.moonLight }, set: { st.moonLight = $0; st.bump() })).hlToggle()
+                        .help("照らされた所は明るく、影は暗く。本物の月のように、色ではなく明暗で 立体の三日月の形が見える")
+                    if st.moonLight {
+                        slider("くっきり", Binding(get: { st.moonHard }, set: { st.moonHard = $0; st.bump() }), 0, 1, fmt: "%.2f")
+                            .help("0：ふつうの球のような やわらかい陰影・1：白と黒に くっきり分かれる")
+                        slider("影のトーン", Binding(get: { st.moonTone }, set: { st.moonTone = $0; st.bump() }), 0, 1, fmt: "%.2f")
+                            .help("0：影の側は切り取る（いつもの三日月切り）。上げると、影の側を切らずに 暗いシルエットとして残す（地球照のように）")
+                        Toggle("月の色", isOn: Binding(get: { st.moonGray }, set: { st.moonGray = $0; st.bump() })).hlToggle()
+                            .help("殻の虹色をやめて、月の灰色 1 色に。明暗だけで形が読める")
+                    }
+                    if !st.moonCarve {                                    // 影の太陽（反転）は太陽で切る時だけ（お蔵入り）
+                    Toggle("影の太陽", isOn: Binding(get: { st.moonShadow }, set: { st.moonShadow = $0; st.bump() })).hlToggle()
+                        .help("反転：太陽に照らされた所を切り取って、影の側を残す")
+                    }
+                    if !st.moonCarve {
+                    Toggle("見える側だけ", isOn: Binding(get: { st.moonSee }, set: { st.moonSee = $0; st.bump() })).hlToggle()
+                        .help("入：右の超球の 4D の目から見える側だけ（本当の 4 次元の三日月）。切：照らされた半分ぜんぶ（4D の半球）")
+                    Toggle("つのの輪", isOn: Binding(get: { st.moonRing }, set: { st.moonRing = $0; st.bump() })).hlToggle().disabled(!st.moonSee || st.coordModel == 6)
+                        .help("明暗の境目と見えるふちが交わる所（3D の月の 2 つの「つの」）を光る輪で。4D では つのが輪になる")
+                    }
                 case 1:
                     if st.cutRef == 0 {
                         HLAxisSeg(items: [("手前", nil), ("右", nil), ("上", nil)], sel: Binding(get: { st.planeDir }, set: { st.planeDir = $0; st.cutOn = true; st.bump() }))
@@ -296,9 +458,11 @@ extension HyperLabView {
                 default:
                     HLAxisSeg(items: [("x′", 0), ("y′", 1), ("z′", 2), ("w′", 3)], sel: Binding(get: { st.cut4Axis }, set: { st.setCutAxis($0); st.cutOn = true; st.bump() }))
                         .help("4D で切る向き（超平面に垂直な軸）。w′：見る人の 4 次元の奥行きの向き。x′・y′・z′：層を積んだ向きと直角に切るので、殻が円になって積み重なる（左の輪を積んだ球のアナロジー）。4D で回すと斜めの切断にも")
-                    slider(["x′", "y′", "z′", "w′"][max(0, min(3, st.cut4Axis))] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cut4Axis)
+                    slider(["x′", "y′", "z′", "w′"][max(0, min(3, st.cut4Axis))] + " の位置", Binding(get: { st.cutPos }, set: { st.cutPos = $0; st.cutSweep = false; st.cutFollow = false; st.bump() }), -1, 1, fmt: "%+.2f", axis: st.cut4Axis)
                     Toggle("自動で動かす", isOn: Binding(get: { st.cutSweep }, set: { st.setSweep($0) })).hlToggle()
                         .help("切り口をゆっくり行ったり来たりさせる（MRI の輪切りのように）")
+                    Toggle("歩いている所を追いかける", isOn: Binding(get: { st.cutFollow }, set: { st.setFollow($0) })).hlToggle()
+                        .help("追いかけ輪切り：刃の位置が 彗星（歩いている所）を追いかけて、いつも彗星のいる所で切る。彗星と 刃のそばの跡・予定の道・矢印は いつも切り口の球の上に。刃の軸の極に近づくと球は小さく、赤道で大きく")
                 }
             }
             if st.cutKind == 0 {
@@ -312,6 +476,21 @@ extension HyperLabView {
                         .help("くし切りの切り口の見た目（画面に固定・物体に固定・ポリゴンカット・3D。切り口だけの時も、本体を切った時も）。なし：切り口の面を描かず、殻が切れ目で終わるだけ（本体を切った時だけ）。スペースリボン：切り口の面にそって寝た 光るふちの帯（横から見ると うすい）。ビーズの形は下で選ぶ（まる・細長・2D）。黒：殻と殻のすき間を黒でふさぐ。ガラス：すき間はうすいガラス。帯だけ：殻の帯だけ。宇宙：面を描かず、殻が切り口で終わる切れ目だけを細く光らせる（殻は厚さのない膜なので、本当はこれだけ）。リボン：切れ目のまわりの殻を うすい帯で残す（両はしの光るふちと まん中の光る芯）。ビーズ：切れ目の線に、丸を糸に通したようにならべる。宇宙・リボン・ビーズは、経度・円錐・正 120 胞体の線も出る。なめらかは 色まぜのまま")
                 }
                 if !(st.wedgeFaceNone && !st.wedgeOnly) && HyperLabState.isBead(st.wedgeLookNow) { beadShapeLine(\.wedgeLook) }
+                HLLine {
+                    Toggle("ミラーボール", isOn: Binding(get: { st.wedgeInner }, set: { st.wedgeInner = $0; st.cutOn = true; st.bump() })).hlToggle()
+                        .disabled(!(st.cutRef == 0 || st.cutRef == 3))
+                        .help("球でえぐるの「穴から殻の内側を見せる」と同じ見せ方：切れ目ごしに見える殻を濃く、殻の内側は おわんの内側の色に。切り口の面「なし」と合わせると えぐるモードに近い。画面に固定・3D のくし切りだけ")
+                }
+            }
+            if st.cutKind == 3 && !st.moonCarve {                         // 三日月切り：2 枚の境目に、くし切りと同じ切り口の見た目
+                HLLine {
+                    Text("境目").foregroundStyle(.secondary)
+                    Picker("", selection: Binding(get: { st.wedgeFaceNone ? -1 : HyperLabState.isBead(st.wedgeLookNow) ? 9 : st.wedgeLookNow }, set: { v in if v < 0 { st.wedgeFaceNone = true } else { st.wedgeFaceNone = false; st.wedgeLook = v == 9 && HyperLabState.isBead(st.wedgeLook) ? st.wedgeLook : v }; st.bump() })) {
+                        Text("なし").tag(-1); Text("黒").tag(0); Text("ガラス").tag(1); Text("帯だけ").tag(2); Text("宇宙").tag(3); Text("リボン").tag(7); Text("スペースリボン").tag(11); Text("ビーズ").tag(9) }
+                        .hlSeg(520).labelsHidden().disabled(st.coordModel == 6)
+                        .help("三日月の 2 枚の境目（明暗の境目・見えるふち）の見た目。くし切りの切り口と同じ（設定もくし切りと共通）。なし：殻が境目で終わるだけ")
+                }
+                if !st.wedgeFaceNone && HyperLabState.isBead(st.wedgeLookNow) { beadShapeLine(\.wedgeLook) }
             }
             if st.cutKind == 2 {
                 HLLine {
@@ -491,6 +670,10 @@ extension HyperLabView {
                 Picker("宇宙", selection: $st.spaceMode) { Text("さんぽと同じ").tag(0); Text("入").tag(1); Text("切").tag(2) }
                     .pickerStyle(.segmented).hlw(200).font(.caption).fixedSize()
                     .help("宇宙モード：球面さんぽと同じ 12000 個の星を超球に（右は S³ の上、左は影で球の中）、背景は宇宙、網目は光る線。さんぽと同じ：さんぽで宇宙の背景を入れている時に入る")
+                Toggle("ダイブは必ず宇宙", isOn: $st.diveSpace).hlToggle()
+                    .help("入：ダイブ画面（寄った右の画面・左下のダイブ画面）は、左の「宇宙」が切でも いつも宇宙モードで描く。地図も宇宙にするかは 右の「地図も宇宙」で。ふだんの超球の見た目は 左の設定のまま")
+                Toggle("地図も宇宙", isOn: $st.diveSpaceMap).hlToggle().disabled(!st.diveSpace)
+                    .help("「ダイブは必ず宇宙」の中の選択。入：ダイブ中の地図（自分地図・下の地図）も宇宙モードで描く。切：地図は 左の「宇宙」の設定のまま（ダイブ画面だけ宇宙）")
                 slider("星の数", Binding(get: { st.starsPct }, set: { st.starsPct = $0 }), 5, 100, fmt: "%.0f%%").frame(width: 90).disabled(!st.spaceNow && st.spaceMode != 1)
                 slider("星の遠近", Binding(get: { st.starDepth }, set: { st.starDepth = $0 }), 0, 1, fmt: "%.2f").frame(width: 90).disabled(!st.spaceNow && st.spaceMode != 1)
                     .help("引きの絵で、超球の向こう側の遠い星ほど透明に・ぼかす（0 で今まで通り）。半透明の時などに。ズームで寄った時は、いつも遠い星を透明に")

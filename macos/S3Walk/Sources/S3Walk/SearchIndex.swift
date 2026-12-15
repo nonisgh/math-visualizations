@@ -193,4 +193,6 @@ let searchIndex: [(PanelID, String, String)] = [
     (.path, "note", "丸い大円（押すと作って、輪の上の ① から歩く。同じ名前の地図でまん丸）"),
     (.path, "btn", "フルセット"),
     (.path, "note", "向きから道を作る（アナから出る向き）"),
+    (.path, "btn", "🎲 ランダム"),
+    (.path, "btn", "ここから出発"),
 ]

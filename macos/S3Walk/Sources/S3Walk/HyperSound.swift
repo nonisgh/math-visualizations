@@ -47,6 +47,13 @@ final class HyperSound {
         attachFly(e, Float(sr > 0 ? sr : 48000))
         do { try e.start() } catch { return }
         engine = e; node = n; running = true
+        applyMute()
+    }
+    /// ミュート（下の帯のスピーカー）：鳴らしている音をまとめて 0 に。動画の書き出し（手で作る音）には かけない
+    var muted = false { didSet { if muted != oldValue { applyMute() } } }
+    private func applyMute() {
+        guard let e = engine, !e.isInManualRenderingMode else { return }
+        e.mainMixerNode.outputVolume = muted ? 0 : 1
     }
     /// 空間オーディオ：音 → 環境（HRTF・広い場所の残響を少し）→ 出力。距離で小さくするのは自分でやるので、環境では減らさない
     private func attachSpatial(_ e: AVAudioEngine, _ n: AVAudioSourceNode, _ fmt: AVAudioFormat) -> AVAudioEnvironmentNode {
@@ -487,6 +494,8 @@ final class HyperSound {
     func icePop() { tgt.lock.lock(); tgt.ice += 1; tgt.lock.unlock() }
     /// 低音をゆらす（きついカーブ・ときどき）
     func shellPass() { tgt.lock.lock(); tgt.kick += 1; tgt.lock.unlock() }
+    /// 隕石のドカン：低音のゆらぎ（shellPass）を少しあとにもう 1 度
+    func kickAgain() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in self?.shellPass() } }
     /// チリン：極は番号ごとの音（ペンタトニック）、目印は高い音
     func chime(pole k: Int) {
         let scale: [Float] = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.7, 1318.5]
