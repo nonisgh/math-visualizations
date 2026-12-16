@@ -135,12 +135,8 @@ struct HyperLabView: View {
         .preferredColorScheme(.dark)
     }
     /// 左の窓をおおう黒
-    var paneShade: some View {
-        ZStack {
-            Color.black.opacity(st.paneBlack ? 1 : 0).animation(.easeOut(duration: st.paneBlack ? HyperLabState.paneOut : HyperLabState.paneIn), value: st.paneBlack)
-            SeePane().opacity(st.paneSee ? 1 : 0).animation(st.paneSee ? nil : .easeOut(duration: HyperLabState.seeOut), value: st.paneSee)   // 地図へは、そのまま重ねて入れかえる
-        }.allowsHitTesting(false)
-    }
+    ///   黒とシースルーは、ダイブの出入りの知らせ（paneVis）を自分で見張る部品に分ける（外の closure の描き直しに任せると、合図が届かず透けないことがあった）
+    var paneShade: some View { HLPaneShade(st: st, v: st.paneVis) }
     /// 画面の中身が変わる時（ダイブ ⇄ ダイブなし）：前の絵と次の絵を重ねて、スーッと切りかえる
     ///   ダイブの出入りでは、ダイブ中・ダイブなしの 2 つの候補の窓を両方置いておき、見せる・隠すだけ（窓を作り直さない）
     func fadeSlot(_ k: Int) -> some View {

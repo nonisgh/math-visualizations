@@ -444,6 +444,17 @@ struct HLMeterLabel: View {
 final class HLSplitAnim: ObservableObject { @Published var k = 0.0 }
 /// ダイブの出入りで窓の並びだけが変わった：窓の並び（HLSplitK の中）だけを描き直す知らせ（パネル全体は描き直さない）
 final class HLPaneVis: ObservableObject {}
+/// 左の窓をおおう黒とシースルー：ダイブの出入りの知らせ（paneVis）と st の両方を見張って、合図が来たら必ず描き直す
+struct HLPaneShade: View {
+    @ObservedObject var st: HyperLabState
+    @ObservedObject var v: HLPaneVis
+    var body: some View {
+        ZStack {
+            Color.black.opacity(st.paneBlack ? 1 : 0).animation(.easeOut(duration: st.paneBlack ? HyperLabState.paneOut : HyperLabState.paneIn), value: st.paneBlack)
+            SeePane().opacity(st.paneSee ? 1 : 0).animation(st.paneSee ? nil : .easeOut(duration: HyperLabState.seeOut), value: st.paneSee)   // 地図へは、そのまま重ねて入れかえる
+        }.allowsHitTesting(false)
+    }
+}
 struct HLSplitK<C: View>: View {
     @ObservedObject var a: HLSplitAnim
     @ObservedObject var v: HLPaneVis

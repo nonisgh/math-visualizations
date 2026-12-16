@@ -571,6 +571,17 @@ enum Verify {
             st.setAnalogy(true); st.reset(); let on = !st.wHide && st.analogyOn && st.wHideK() == 0
             check(off && resetOff && zShow && zBack && xFromZ && on, "3D球アナロジー：切ると z を消した形・初期位置もその形・z の札で一時的にアナロジーへ、もう一度で戻す・入れると元の形")
         }
+        do {                                                             // 光のゴースト：カタ極からの光の輪は、近い道（θ ＝ χ）と遠回り（θ ＝ 2π − χ）の 2 回、自分を通る
+            let ghKn = simd_normalize(SIMD3<Double>(0.2, -0.9, 0.3)), ghWn = simd_normalize(SIMD3<Double>(0.7, 0.4, -0.2))
+            let ghChi = acos(simd_dot(ghWn, ghKn))
+            var ghT = ghKn - ghWn * simd_dot(ghKn, ghWn); ghT = simd_normalize(ghT)
+            var ghE1 = simd_cross(ghKn, SIMD3<Double>(1, 0, 0)); ghE1 = simd_normalize(ghE1); let ghE2 = simd_cross(ghKn, ghE1)
+            func ghMin(_ th: Double) -> Double { (0..<3600).map { simd_distance(HyperLabRenderer.ghostRingPt(ghKn, ghE1, ghE2, th, Double($0) / 3600 * 2 * .pi), ghWn) }.min()! }
+            let ghPath = simd_distance(HyperLabRenderer.ghostPathPt(ghWn, ghT, ghChi), ghKn) + simd_distance(HyperLabRenderer.ghostPathPt(ghWn, ghT, ghChi - 2 * .pi), ghKn)
+            let ghD = HyperLabRenderer.ghostDists(ghChi)
+            check(ghMin(ghChi) < 2e-3 && ghMin(2 * .pi - ghChi) < 2e-3 && ghMin(ghChi + 0.3) > 0.1 && ghPath < 1e-9 && abs(ghD.front + ghD.back - 2 * .pi) < 1e-12 && ghD.front < ghD.back + 1e-12,
+                  "光のゴースト：光の輪は近い道と遠回りの 2 回だけ自分を通り、2 本の光の道はどちらもカタ極へ、ゴーストの道のりは足して 1 周")
+        }
         do {                                                             // 自分地図のえぐる球：いちばん奥が自分に接して、中心は目の側
             let me = SIMD3<Double>(0.1, -0.2, 0.3), eye = SIMD3<Double>(0.5, 0.4, 3), r = 0.7
             var ok = false
@@ -956,6 +967,15 @@ enum Verify {
             for p in [SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(-1, 0, 0, 0)] { let v = sg.rot4(p, gx); worst = max(worst, simd_length(SIMD3<Double>(v.x, v.y, v.z))) }
             check(worst < 1e-6, String(format: "線に見せる：正面方向 w・x で、その極と反対の極が線のまん中で重なる（4 つの円・ずれ %.1e）", worst))
         }
+        do {   // z の 4D 矢印で回す：Z-W の角度を足すのと同じ（積み重ねた回転は変えない）。逆向きの面は逆に
+            let stA = HyperLabState(); stA.zw = 0.3; stA.yaw = 0.4; stA.pitch = -0.2; stA.roll = 0.1
+            let pA = SIMD4<Double>(0.3, -0.5, 0.6, 0.55)
+            let wantA = stA.rot4(pA, SIMD4<Double>(0.42, 0.4, -0.2, 0.1))
+            stA.axGrabPlane = (2, 3); stA.axGrabDrag(10, 0)
+            let okA = abs(stA.zw - 0.42) < 1e-12 && stA.extraR == matrix_identity_double4x4 && simd_distance(stA.angleM() * pA, wantA) < 1e-12
+            stA.axGrabPlane = (3, 2); stA.axGrabDrag(10, 0)
+            check(okA && abs(stA.zw - 0.3) < 1e-12, "z の 4D 矢印で回す：Z-W の角度を足す（札と同じ。左の 3D 球も縦に潰れる）・逆向きの面は逆に")
+        }
         do {   // 窓を消さずに取っておく：隠れて作られた窓は描き手なし・止まっている。見せると 1 回だけ作る。隠すと止めて放す
             if let dev = MTLCreateSystemDefaultDevice() {
                 let mv = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
@@ -968,6 +988,14 @@ enum Verify {
                 c.set(false, linger: 0); let parkOK = c.r == nil && mv.isPaused && mv.isHidden && mv.delegate == nil
                 c.set(true, linger: 0); c.set(false, linger: 5); c.set(true, linger: 0); let keepOK = made == 2 && c.r != nil && !mv.isPaused
                 check(hiddenOK && shownOK && parkOK && keepOK, "窓を消さずに取っておく：隠れて作ると描き手なし・見せると 1 回作る・隠すと止めて放す・すぐ見せ直すと同じ描き手（作った回数 \(made)）")
+                // 描き手を取っておく窓（超球の窓）：隠すと止めるだけ、見せ直すと作り直さずに起こす
+                let mv2 = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
+                let c2 = HLPaneCtl(); var made2 = 0, woke2 = 0
+                c2.v = mv2; c2.keepR = true; c2.make = { made2 += 1; return Dummy() }; c2.wake = { _ in woke2 += 1 }
+                mv2.isPaused = true; mv2.isHidden = true
+                c2.set(true, linger: 0); c2.set(false, linger: 0); let keep2 = c2.r != nil && mv2.isPaused && mv2.isHidden && mv2.delegate != nil
+                c2.set(true, linger: 0); let wake2 = made2 == 1 && woke2 == 1 && !mv2.isPaused && !mv2.isHidden
+                check(keep2 && wake2, "窓を消さずに取っておく：超球の窓は隠しても描き手を取っておき、見せ直すと作り直さずに起こす（作った \(made2) 回・起こした \(woke2) 回）")
                 // 描き手を作り直しても、画面の下地（なめらかさ・奥行き）は同じまま
                 let st2 = HyperLabState(); let v2 = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
                 let r1 = HyperLabRenderer(side: .right, state: st2, view: v2); let s1 = v2.sampleCount, d1 = v2.depthStencilPixelFormat

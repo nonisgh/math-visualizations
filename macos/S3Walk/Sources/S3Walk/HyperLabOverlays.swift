@@ -2606,6 +2606,148 @@ extension HyperLabRenderer {
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
+    /// 光のゴースト（左の球。2 次元のたとえ）：カタ極から出た光を、球の表面に広がる光の輪で見せる。
+    ///   輪は赤道でいちばん大きくなり、アナ極で 1 点に集まって、また広がりながらカタ極へ戻る（1 周）。
+    ///   本当の光の道（カタ極から自分への近い道と遠回りの道）を球の上の弧で光らせる。
+    ///   自分の足もとに「思い込みの板」（世界がまっすぐだと思い込んだ時の、自分のまわり。ghostBoard 倍に縮めてある）を置き、
+    ///   光が届いた向きに、届くまでの道のりの所へカタ星の透明なゴーストを置く。前は近い道、うしろは遠回りの道。輪が自分に当たるとゴーストが光る
+    static let ghostLap = 7.0, ghostEvery = 2.3, ghostBoard = 0.22
+    /// 光の輪の上の点：カタ極の向き kn から角 th の円（e1・e2 は kn に直交する 2 本）。th が π をこえると、反対側からカタ極へ戻る輪
+    static func ghostRingPt(_ kn: SIMD3<Double>, _ e1: SIMD3<Double>, _ e2: SIMD3<Double>, _ th: Double, _ ph: Double) -> SIMD3<Double> {
+        let sd: SIMD3<Double> = e1 * cos(ph) + e2 * sin(ph)
+        let a: SIMD3<Double> = kn * cos(th)
+        return a + sd * sin(th)
+    }
+    /// 自分を通る大円の上の点：自分の向き wn から、カタ極へ向かう向き tK へ s だけ進んだ所（s ＝ χ でカタ極、s ＝ χ − 2π でも同じカタ極）
+    static func ghostPathPt(_ wn: SIMD3<Double>, _ tK: SIMD3<Double>, _ s: Double) -> SIMD3<Double> {
+        let a: SIMD3<Double> = wn * cos(s)
+        return a + tK * sin(s)
+    }
+    /// ゴーストの置き場所（板の上で自分から）：前は近い道 χ、うしろは遠回り 2π − χ（球の半径 1 の単位）
+    static func ghostDists(_ chi: Double) -> (front: Double, back: Double) { (chi, 2 * .pi - chi) }
+    func drawLightGhost(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard st.lightGhost, side == .left, st.walk, let src = wsrc else { return }
+        let K: SIMD3<Double> = walkPlace(SIMD4<Double>(0, 0, 0, -1)).0, Rs: Double = simd_length(K)
+        let W0: SIMD3<Double> = walkPlace(src().pos).0, wl: Double = simd_length(W0)
+        guard Rs > 1e-6, wl > 1e-6 else { return }
+        let kn: SIMD3<Double> = K / Rs, wn: SIMD3<Double> = W0 / wl, Ws: SIMD3<Double> = wn * Rs
+        let chi: Double = acos(max(-1, min(1, simd_dot(wn, kn))))
+        // 自分からカタ極へ向かう向き（板の前）。カタ極・アナ極の真上では決まらないので、前のコマの向きを使う
+        var tK: SIMD3<Double> = kn - wn * simd_dot(kn, wn)
+        if simd_length(tK) < 1e-4 { tK = ghostDir ?? SIMD3<Double>(1, 0, 0); tK -= wn * simd_dot(tK, wn) }
+        if simd_length(tK) < 1e-6 { tK = simd_cross(wn, abs(wn.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)) }
+        tK = simd_normalize(tK); ghostDir = tK
+        let t2: SIMD3<Double> = simd_normalize(simd_cross(wn, tK))
+        var e1: SIMD3<Double> = simd_cross(kn, abs(kn.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)); e1 = simd_normalize(e1)
+        let e2: SIMD3<Double> = simd_cross(kn, e1)
+        let eye: SIMD3<Double> = camBasis().0, T: Double = nowT, L: Double = Self.ghostLap, P: Double = Self.ghostEvery, tau: Double = 2 * .pi
+        let red = SIMD3<Float>(1, 0.32, 0.24), warm = SIMD3<Float>(1, 0.82, 0.7), pale = SIMD3<Float>(0.5, 0.68, 1)
+        var v: [HLCometVert] = []; v.reserveCapacity(6000)
+        func face(_ c: SIMD3<Double>) -> Double {
+            let n: SIMD3<Double> = simd_normalize(c), d: SIMD3<Double> = simd_normalize(eye - c)
+            return 0.3 + 0.7 * smoothstep(-0.15, 0.1, simd_dot(n, d))
+        }
+        // カメラに向く帯（点の列・色・濃さ）
+        func strip(_ pts: [SIMD3<Double>], _ col: [SIMD3<Float>], _ al: [Float], _ wk: Double) {
+            guard pts.count > 1 else { return }
+            var prev: (SIMD3<Double>, SIMD3<Double>, SIMD4<Float>, Float)?
+            for i in 0..<pts.count {
+                let c: SIMD3<Double> = pts[i], a0: SIMD3<Double> = pts[max(0, i - 1)], b0: SIMD3<Double> = pts[min(pts.count - 1, i + 1)]
+                var sd: SIMD3<Double> = simd_cross(b0 - a0, eye - c)
+                let l: Double = simd_length(sd), wid: Double = wk * simd_length(eye - c)
+                sd = l < 1e-12 ? SIMD3<Double>() : sd / l * wid
+                let cc = SIMD4<Float>(col[i], 1), lo: SIMD3<Double> = c - sd, hi: SIMD3<Double> = c + sd
+                if let (pl, pr, pc, pa) = prev {
+                    v.append(HLCometVert.at(pl, 1, 0, 17, pa, pc)); v.append(HLCometVert.at(pr, 1, 0, 17, pa, pc)); v.append(HLCometVert.at(hi, 1, 0, 17, al[i], cc))
+                    v.append(HLCometVert.at(pl, 1, 0, 17, pa, pc)); v.append(HLCometVert.at(hi, 1, 0, 17, al[i], cc)); v.append(HLCometVert.at(lo, 1, 0, 17, al[i], cc))
+                }
+                prev = (lo, hi, cc, al[i])
+            }
+        }
+        // 画面に向く板（光の玉 15・やわらかい光 18）
+        func ball(_ c: SIMD3<Double>, _ r: Double, _ kind: Float, _ col: SIMD3<Float>, _ a: Float) {
+            guard a > 0.003 else { return }
+            let fw: SIMD3<Double> = eye - c, up0: SIMD3<Double> = abs(simd_normalize(fw).y) > 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
+            let ks: Double = kind < 16 ? 1.5 : 1, rs: Double = r * ks
+            let cx: SIMD3<Double> = simd_cross(up0, fw), ax: SIMD3<Double> = simd_normalize(cx) * rs
+            let cy: SIMD3<Double> = simd_cross(fw, ax), ay: SIMD3<Double> = simd_normalize(cy) * rs
+            let cc = SIMD4<Float>(col, 1)
+            for (x, y) in [(-1.0, -1.0), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)] {
+                let px: SIMD3<Double> = ax * x, py: SIMD3<Double> = ay * y, p: SIMD3<Double> = c + px + py
+                v.append(HLCometVert.at(p, x * ks, y * ks, kind, a, cc))
+            }
+        }
+        // 光の輪：2.3 秒ごとにカタ極が光り、1 周 7 秒で球を回る（古い輪ほど淡く）
+        var ages: [Double] = []; var a0: Double = T.truncatingRemainder(dividingBy: P)
+        while a0 < L { ages.append(a0); a0 += P }
+        var hitF = 0.0, hitB = 0.0
+        var fronts: [(th: Double, k: Double)] = []
+        for a in ages {
+            let th: Double = tau * a / L, fade: Double = pow(1 - a / L, 0.6) * smoothstep(0, 0.12, a)
+            fronts.append((th, fade))
+            let dF: Double = (th - chi) / 0.16, dB: Double = (th - (tau - chi)) / 0.16
+            hitF = max(hitF, exp(-dF * dF) * fade); hitB = max(hitB, exp(-dB * dB) * fade)
+            let sn: Double = abs(sin(th))
+            if sn < 0.06 {                                               // 1 点に集まる所（アナ極・カタ極）：ギュッと光る
+                ball(kn * (cos(th) * Rs), 0.07 * Rs, 18, warm, Float(fade * (1 - sn / 0.06)) * 0.9)
+                continue
+            }
+            var pts: [SIMD3<Double>] = [], cols: [SIMD3<Float>] = [], als: [Float] = []
+            for j in 0...96 {
+                let c: SIMD3<Double> = Self.ghostRingPt(kn, e1, e2, th, tau * Double(j) / 96) * (Rs * 1.006)
+                pts.append(c); cols.append(simd_mix(warm, red, SIMD3<Float>(repeating: 0.45)))
+                als.append(Float(fade * face(c)) * 0.85)
+            }
+            strip(pts, cols, als, 0.0022)
+        }
+        if let a = ages.first, a < 0.5 { ball(K, 0.09 * Rs, 18, red, Float(1 - a / 0.5)) }   // カタ極が光った瞬間
+        // 本当の光の道：近い道（自分→カタ極、s ＝ 0〜χ）と遠回りの道（s ＝ 0〜χ − 2π）。光の輪がいる所が明るい
+        func path(_ s1: Double, _ col: SIMD3<Float>, _ lightAt: (Double) -> Double) {
+            let n: Int = max(8, Int(abs(s1) * 28))
+            var pts: [SIMD3<Double>] = [], cols: [SIMD3<Float>] = [], als: [Float] = []
+            for i in 0...n {
+                let s: Double = s1 * Double(i) / Double(n), c: SIMD3<Double> = Self.ghostPathPt(wn, tK, s) * (Rs * 1.01)
+                var g = 0.0
+                for f in fronts { let d: Double = (lightAt(s) - f.th) / 0.12; g = max(g, exp(-d * d) * f.k) }
+                pts.append(c); cols.append(col); als.append(Float((0.12 + 0.9 * g) * face(c)))
+            }
+            strip(pts, cols, als, 0.0016)
+        }
+        path(chi, warm) { s in chi - s }                                // 光がカタ極から進んだ角（近い道）
+        path(chi - tau, simd_mix(warm, pale, SIMD3<Float>(repeating: 0.35))) { s in s - (chi - tau) }   // 遠回りの道
+        // 思い込みの板：自分に接する平らな板（前がカタ極の向き）。真ん中の線が「まっすぐ」と思い込む視線
+        let bs: Double = Self.ghostBoard * Rs, Lh: Double = tau * bs * 1.06, Wh: Double = Lh * 0.42
+        let B0: SIMD3<Double> = Ws + wn * (0.006 * Rs)
+        func bp(_ x: Double, _ y: Double) -> SIMD3<Double> { let a: SIMD3<Double> = tK * x; return B0 + a + t2 * y }
+        let fillC = SIMD4<Float>(pale, 1)
+        for (x, y) in [(-1.0, -1.0), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)] { v.append(HLCometVert.at(bp(x * Lh, y * Wh), 1, 0, 17, 0.07, fillC)) }
+        func line(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ col: SIMD3<Float>, _ al: Float, _ wk: Double) {
+            strip([a, (a + b) * 0.5, b], [col, col, col], [al, al, al], wk)
+        }
+        let edge: [SIMD3<Double>] = [bp(-Lh, -Wh), bp(Lh, -Wh), bp(Lh, Wh), bp(-Lh, Wh)]
+        for i in 0..<4 { line(edge[i], edge[(i + 1) % 4], pale, 0.35, 0.0012) }
+        line(bp(-Lh, 0), bp(Lh, 0), pale, 0.22, 0.001)
+        for q in 1...4 {                                                 // 目盛り：4 分の 1 周ごと（前もうしろも）
+            let x: Double = Double(q) * .pi / 2 * bs
+            line(bp(x, -Wh * 0.12), bp(x, Wh * 0.12), pale, 0.3, 0.0009); line(bp(-x, -Wh * 0.12), bp(-x, Wh * 0.12), pale, 0.3, 0.0009)
+        }
+        // ゴースト：前（近い道）とうしろ（遠回り）。届いた光の輪が自分に当たると光る
+        let (dF, dB) = Self.ghostDists(chi), lift: SIMD3<Double> = wn * (0.03 * Rs)
+        let gF: SIMD3<Double> = bp(dF * bs, 0) + lift, gB: SIMD3<Double> = bp(-dB * bs, 0) + lift
+        line(Ws + lift, gF, red, Float(0.15 + 0.6 * hitF), 0.0013)
+        line(Ws + lift, gB, red, Float(0.15 + 0.6 * hitB), 0.0013)
+        for (g, h) in [(gF, hitF), (gB, hitB)] {
+            ball(g, 0.2 * Rs, 18, red, Float(0.12 + 0.55 * h))
+            ball(g, 0.05 * Rs, 15, simd_mix(red, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: Float(0.5 * h))), Float(0.3 + 0.6 * h))
+        }
+        guard !v.isEmpty else { return }
+        var u = u0
+        e.setRenderPipelineState(cometPipe); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+    }
     /// レンズフレア：天の川（さんぽと同じ y・z の大きな円）が画面に入ると、帯の上で画面の真ん中にいちばん近い所を光の元にして、
     ///   そこに光のにじみ、画面の真ん中をはさんだ反対側へ光の輪（色つき）が並び、横に光の筋。真ん中に近いほど強く、端から出ると消える。
     ///   ダイブの景色の時だけ（外から眺める時は出さない）。光の輪は、画面の手前の板（カメラの前）に置いて描く

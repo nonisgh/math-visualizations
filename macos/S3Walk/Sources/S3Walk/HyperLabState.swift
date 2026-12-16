@@ -322,6 +322,10 @@ final class HyperLabState: ObservableObject {
         let a: Double = (dx - dy) * 0.012                              // 左右でも上下でも回る。→ と ↑ がプラス（i が j の方へ）
         guard a != 0 else { return }
         if !axSel.isEmpty { axSelUsed = true }
+        if (i == 2 && j == 3) || (i == 3 && j == 2) {                   // Z-W の面：4 つの角度のいちばん内側が Z-W なので、物体の座標で回すのは Z-W の角度を足すのと同じ。
+            zw = remainder(zw + (i == 2 ? a : -a), 2 * .pi)               //   札（wzDeg）と同じ角度を回す（左の 3D 球も同じく縦に潰れる。積み重ねた回転に入れると、左の輪は潰れず跡・極だけ回っていた）
+            version &+= 1; return
+        }
         objSpin(Self.planeRot(i, j, a))
         let lm: [Int: Int] = [0: 0, 1: 1, 3: 2]                       // 左の球の座標（x・y・w）
         if let li = lm[i], let lj = lm[j] {
@@ -1180,6 +1184,7 @@ final class HyperLabState: ObservableObject {
     // さんぽの景色の画面（今いる所から見た S³。さんぽの窓と同じ景色を、描くだけ）。並び：order の順に［左上・左下・右］へ（0 3D の球・1 さんぽの景色・2 4D の超球）
     @Published var walkView = true
     @Published var lowView = 0                                        // ダイブしていない間の画面：0 さんぽの景色・1 景色の場所にダイブ画面・2 両方（上にダイブ画面、下にさんぽの景色）
+    @Published var lightGhost = false                                 // 光のゴースト：左の球に、カタ極から広がる光の輪と、思い込みの板の上のゴースト
     @Published var lightWrap = false                                  // 光の回り込み：アナ極・カタ極の近くで、光が超球を回って自分へ届く道を見せる
     @Published var lowFirst = false                                   // ダイブしていない間、さんぽの景色の場所に一人称のダイブ画面を出す
     var lowFirstNow: Bool { lowFirst && walkView && !diveOn && diveT == 0 }
@@ -1212,6 +1217,8 @@ final class HyperLabState: ObservableObject {
     private var paneDue: Bool { !diveManual && (diveT != (diveOn ? 1 : 0) || (diveOn || diveT > 0) != paneDive) }
     static let paneOut = 0.12, paneIn = 0.15, seeOut = 0.3            // 黒くする・出す（どちらもすばやく）・シースルーから地図へ入れかえる
     static var paneFreezeNow = false
+    static var paneShownN = 0, paneWipeDrawn = false                   // 見せた窓の数（入れかえで新しく見せた窓があるか）・景色の窓が出せる
+    private var paneShownAt = 0
     var paneFirst: Bool { lowFirst && walkView && !paneDive }
     var paneWipe: Bool { lowView == 1 && walkView && !paneDive }
     var paneBoth: Bool { lowView == 2 && walkView && !paneDive }
@@ -1513,7 +1520,7 @@ final class HyperLabState: ObservableObject {
     private func tickPane(_ dt: Double) {
         let zooming = !diveManual && diveT != (diveOn ? 1 : 0)
         Self.paneBusyNow = paneStep != 0
-        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
+        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; paneShownAt = Self.paneShownN; Self.paneWipeDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
         switch paneStep {
         case 0: if paneDue { paneStep = 1 } else { swapPane() }
         case 1:
@@ -1527,7 +1534,8 @@ final class HyperLabState: ObservableObject {
             if paneSee { paneSeeB = min(Self.seeBright, paneSeeB + dt / 0.9) }
             if !zooming { paneStep = 3; paneT = 0; Self.paneFreezeNow = false; swapPane() }
         case 3:                                                                // 新しい窓の最初の絵ができたら、すぐ出す
-            paneT += dt; if paneDrawn || paneT > 0.3 { paneStep = 4; paneVis.objectWillChange.send() }
+            // 新しい窓が描けた・景色の窓が出せる・新しく見せた窓がない（少し待っても）なら、すぐ出す。0.3 秒で打ち切り
+            paneT += dt; if paneDrawn || Self.paneWipeDrawn || (paneT > 0.05 && Self.paneShownN == paneShownAt) || paneT > 0.3 { paneStep = 4; paneVis.objectWillChange.send() }
         default:
             paneCover = max(0, paneCover - dt / Self.paneIn)
             if paneSee { paneSee = false; paneVis.objectWillChange.send() }
@@ -1973,7 +1981,7 @@ final class HyperLabState: ObservableObject {
         .i("planeDir", \.planeDir), .i("planeAx", \.planeAx), .d("cutPos", \.cutPos), .i("cut4Axis", \.cut4Axis), .b("cut4Solid", \.cut4Solid), .b("cutFaceNone", \.cutFaceNone), .b("wedgeFaceNone", \.wedgeFaceNone), .i("sliceGap", \.sliceGap), .b("sliceSpin", \.sliceSpin), .b("sliceInside", \.sliceInside), .b("fillEqual", \.fillEqual), .b("cutSweep", \.cutSweep), .d("sweepSpeed", \.sweepSpeed), .b("axes", \.axes), .b("axPlus", \.axPlus),
         .b("axThin", \.axThin), .i("gcUp", \.gcUp), .b("gcBack", \.gcBack), .b("wedgeInner", \.wedgeInner), .b("carveMany", \.carveMany), .b("muteAll", \.muteAll), .b("gcFade", \.gcFade), .b("gridPoleZ", \.gridPoleZ), .b("naviCarve", \.naviCarve), .d("naviCarveR", \.naviCarveR), .i("naviCarveEdge", \.naviCarveEdge), .b("naviCarveBowl", \.naviCarveBowl), .b("naviCarveCyl", \.naviCarveCyl), .i("coordModel", \.coordModel), .d("roomTint", \.roomTint), .b("c120Ring", \.c120Ring), .b("walk", \.walk), .b("marksOn", \.marksOn), .i("polesMode", \.polesMode), .i("spaceMode", \.spaceMode), .b("diveSpace", \.diveSpace), .b("diveSpaceMap", \.diveSpaceMap), .b("cutFollow", \.cutFollow), .d("moonPhase", \.moonPhase), .i("moonAxis", \.moonAxis), .i("moonRef", \.moonRef), .b("moon3D", \.moon3D), .b("moonLight", \.moonLight), .b("moonCarve", \.moonCarve), .d("moonCarveR", \.moonCarveR), .b("moonCarveGlow", \.moonCarveGlow), .d("moonCore", \.moonCore), .i("moonSect", \.moonSect), .i("moonEdge", \.moonEdge), .b("moonInner", \.moonInner), .d("moonEllA", \.moonEllA), .d("moonEllB", \.moonEllB), .d("moonEllC", \.moonEllC), .d("gcAz", \.gcAz), .d("gcEl", \.gcEl), .d("gcOff", \.gcOff), .d("circSize", \.circSize), .d("circTurn", \.circTurn), .d("gcOffDir", \.gcOffDir), .b("gcShow", \.gcShow), .b("gcAuto", \.gcAuto), .b("moonSectGap", \.moonSectGap), .b("moonCarve4D", \.moonCarve4D), .d("moonCarveW", \.moonCarveW), .d("moonHard", \.moonHard), .d("moonTone", \.moonTone), .b("moonGray", \.moonGray), .d("moonAz", \.moonAz), .d("moonEl", \.moonEl), .d("moonSpeed", \.moonSpeed), .b("moonShadow", \.moonShadow), .b("moonSee", \.moonSee), .b("moonRing", \.moonRing), .d("starsPct", \.starsPct),
         .b("spin3Dview", \.spin3D), .b("layersLink", \.layersLink), .b("walkView", \.walkView), .i("lowView", \.lowView), .b("lowSwap", \.lowSwap), .b("superMap", \.superMap), .i("runTurn", \.runTurn), .b("superMap3D", \.superMap3D), .b("superSpin", \.superSpin), .b("superLink", \.superLink),
-        .b("lightWrap", \.lightWrap), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
+        .b("lightWrap", \.lightWrap), .b("lightGhost", \.lightGhost), .i("ovFx2", \.ovFx), .b("mainBarOn", \.mainBarOn), .b("lowFirst", \.lowFirst), .b("followOn", \.followOn),
         .b("followXYZ", \.followXYZ), .b("followCalm", \.followCalm), .b("followOrbit", \.followOrbit), .d("followOrbitDeg", \.followOrbitDeg), .d("followCalmMax", \.followCalmMax), .d("followSlack", \.followSlack), .d("followSpeed", \.followSpeed), .b("followHeading", \.followHeading),
         .d("followDrift", \.followDrift), .b("diveBlend", \.diveBlend), .b("soundPhones", \.soundPhones), .d("soundRush", \.soundRush), .b("seeThrough", \.seeThrough),
         .d("soundRail", \.soundRail), .d("soundSong2", \.soundSong), .d("soundWind2", \.soundWind), .b("soundFar", \.soundFar), .d("soundFarK", \.soundFarK),

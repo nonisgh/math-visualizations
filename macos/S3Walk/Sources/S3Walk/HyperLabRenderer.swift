@@ -167,6 +167,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     }
     static let idleFPS = 10, idleAfter = 0.6
     static let R = 1.35, SCALE = 1.55, MIN_THETA = 0.08
+    var ghostDir: SIMD3<Double>? = nil                                 // 光のゴースト：板の前の向き（カタ極・アナ極の真上では前のコマの向き）
     static let nearFade: Float = 0.1                                  // ダイブの三人称：カメラからこの距離（自分の所までの半径に対して）より近い殻を溶かす。一人称は自分が殻の中にいるので溶かさない
 
     /// シェーダー・パイプライン・輪の型の使い回し（装置ごと。書き出しは別のスレッドで窓を作るので鍵をかける）
@@ -1313,7 +1314,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var mainPane: Bool { side == .right && !overview && !diveWipe && !mapOnly }
     /// さんぽの窓の地図：描くだけ（受け持ち・音・保存・書き出し・窓の切りかえには関わらない。自分の写しの状態だけ進める）
     var mapOnly = false
-    let bornT = CACurrentMediaTime()
+    var bornT = CACurrentMediaTime()                                    // 生まれた時刻（取っておいた窓を見せ直した時は、その時刻にする）
     /// 受け持ちは 1 つだけ（画面の切りかえで 2 つが重なっている間に両方が進めると、回転やズームが倍の速さになる）。
     ///   受け持ちの窓が描かれなくなった時は、大きな画面が代わりに進める（誰も進めないと、変形も黒い間も終わらない）。受け持ちの窓が戻ったら返す
     var owner: Bool {
@@ -1441,6 +1442,20 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             encode(e, view.drawableSize); e.endEncoding()
         }
         resolvePass(cb, view, dr.texture)
+        if mainPane && st.paneBusy && HyperLabState.swapLogOn {   // 確かめ用：シースルーを描いたか（描けない時はその理由）を、寄りの記録へ
+            var why = st.paneSeeA <= 0 ? "濃さ0" : Self.seeView == nil ? "窓なし" : (Self.seeView?.bounds.width ?? 0) <= 1 ? "幅0" : "描く"
+            #if os(macOS)
+            if let ev = Self.seeView { why += (ev.isHiddenOrHasHiddenAncestor ? "・隠れ" : "") + (ev.window == nil ? "・窓の外" : "") + String(format: "・不透明%.2f", ev.alphaValue) }
+            if let ev = Self.seeView, let sv = ev.superview, let i = sv.subviews.firstIndex(of: ev) { why += "・上から\(sv.subviews.count - i)/\(sv.subviews.count)" }
+            if let ev = Self.seeView {                                  // 外側の入れ物まで たどった本当の濃さ（SwiftUI は入れ物の層を透かす）
+                var a: Float = 1, n: NSView? = ev
+                while let x = n { a *= Float(x.alphaValue) * (x.layer?.opacity ?? 1); if x.isHidden { a = 0 }; n = x.superview }
+                why += String(format: "・見え%.2f", a) + (st.paneSee ? "・合図on" : "・合図off")
+                let id = ObjectIdentifier(ev); if Self.seeLastID != id { Self.seeLastID = id; why += "・新しい透け窓" }
+            }
+            #endif
+            HyperLabState.swapNote("透け" + why, since: CACurrentMediaTime(), over: -1)
+        }
         if mainPane && st.paneSeeA > 0, let ev = Self.seeView, ev.bounds.width > 1 {
             let bw = ev.bounds.width, bh = ev.bounds.height, want = CGSize(width: (bw * 0.7).rounded(), height: (bh * 0.7).rounded())   // 暗いので粗くてよい（右の窓の 2 割ほどの画素）
             if ev.autoResizeDrawable { ev.autoResizeDrawable = false }
@@ -1456,6 +1471,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     // シースルー：右の窓の絵の左の続きを、右の窓と同じカメラ・同じ写し方で描く（右の窓の描き方は変えない）
     var seeAsp: Float? = nil, seeClip = matrix_identity_float4x4, seeMS: MTLTexture?, seeDep: MTLTexture?, seeOut: MTLTexture?, seeDst: MTLTexture?
     static weak var seeView: MTKView?
+    static var seeLastID: ObjectIdentifier? = nil                       // 確かめ用：シースルーの窓が作り直されたか
     static let seeGap = 5.0                                            // 窓の仕切りの太さ（点）
     /// 書き出し：ダイブ画面を描く入れ物（レイアウトの右の大きな所）
     var exPaneTex: MTLTexture?
@@ -1576,7 +1592,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if owner { HyperLabState.planWanted = s.walk && s.planOn; HyperLabState.railWanted = s.walk && s.railOn }
         if s.raceOn { sig.append(s.raceT) }                             // 芯の近道レースの間は描き続ける
         if s.drillOn || s.drillK > 0 || s.runOn || s.tunnelNow || (s.chaosOn && (s.worldR < 0.9995 || s.expandOn || s.fillOn || s.rOnly)) { sig.append(CACurrentMediaTime()) }   // ドリル・内核の演出（ゆらぐ・脈打つ）の間は描き続ける
-        if flashing || s.paneBusy || s.diveT != (s.diveOn ? 1 : 0) || (side == .right && (diveWipe || s.lightWrap || s.diveT > 0.05)) || (s.walk && [1, 3, 4].contains(s.cursor)) || (HyperLabState.planWanted && HyperLabState.planActive) { sig.append(CACurrentMediaTime()) }   // 光の彗星を出している間も（すじが流れる）   // 光っている間・寄っている間（星がまたたく）は、止まっていても描き続ける                 // 当たった瞬間の光の間は、止まっていても描き続ける
+        if flashing || s.paneBusy || s.diveT != (s.diveOn ? 1 : 0) || (side == .right && (diveWipe || s.lightWrap || s.diveT > 0.05)) || (side == .left && s.lightGhost && s.walk) || (s.walk && [1, 3, 4].contains(s.cursor)) || (HyperLabState.planWanted && HyperLabState.planActive) { sig.append(CACurrentMediaTime()) }   // 光の彗星を出している間も（すじが流れる）   // 光っている間・寄っている間（星がまたたく）は、止まっていても描き続ける                 // 当たった瞬間の光の間は、止まっていても描き続ける
         if s.unwarpT < 1 { sig.append(CACurrentMediaTime()) }   // ⇧ クリックで丸い球へもどる間も 描き続ける
         if flatK > 0.001 && flatK < 0.969 { sig.append(CACurrentMediaTime()) }   // 切り口が平らになる間も 描き続ける
         // ほんの少しの違い（計算の誤差）は「同じ」とみなす
@@ -1720,9 +1736,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if drawTunnel(e, sz, asp) { return }                         // トンネル（超球ラン・トンネルで見るドリル）：自分を通る 4D の断面だけを描く
         if side == .right && dvT > 0 {
             let (_, e2) = Self.diveEase(dvT), cv = coverNow(), f0 = Self.fitFov(Self.rightFov, asp * Float(1 - cv)), fov = f0 + (Float(diveFov) - f0) * Float(e2)   // 終わりは景色と同じ視野
-            u.mvp = coverClip(cv * (1 - e2)) * seeClip * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
+            u.mvp = seeClip * coverClip(cv * (1 - e2)) * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
             lastFov = Double(fov); lastAsp = Double(asp)
-        } else { let cv = coverNow(), fv0 = Self.fitFov(side == .right ? Self.rightFov : 45, asp * Float(1 - cv)), fv = fv0 + (max(fv0, Self.sliceInFov) - fv0) * Float(sliceInNow); u.mvp = coverClip(cv) * seeClip * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
+        } else { let cv = coverNow(), fv0 = Self.fitFov(side == .right ? Self.rightFov : 45, asp * Float(1 - cv)), fv = fv0 + (max(fv0, Self.sliceInFov) - fv0) * Float(sliceInNow); u.mvp = seeClip * coverClip(cv) * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
         if side == .left { let m = leftRot(); u.model = simd_float4x4(SIMD4<Float>(SIMD3<Float>(m.columns.0), 0), SIMD4<Float>(SIMD3<Float>(m.columns.1), 0), SIMD4<Float>(SIMD3<Float>(m.columns.2), 0), SIMD4(0, 0, 0, 1)) }
         // 照り返しライト（visual-fx の shineRig と同じ置き方）：主光は カメラから見て左 30°・上 33°、逆光は 右うしろ 168°・上 23°。カメラについて回る
         let (eye, R, Up, B) = camBasis()
@@ -2195,6 +2211,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
         }
         var hL = HLRight(); hL.r = SIMD4(Float(Self.R), 0, 0, 0); drawStars(e, u, hL)
+        drawLightGhost(e, u)                                            // 光のゴースト（光の輪と思い込みの板）
         drawAxisLabels(e, u); drawWalk(e, u); drawMarks(e, u)        // 軸の名前は極より先に（同じ所に重なった時、極を隠さない）
     }
     // ---- 座標の矢印（さんぽの地図と同じ色：x 赤・y 緑・z 青・w 紫）----
@@ -2582,7 +2599,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     private var coverK = 0.0, coverT = -9.0
     private var pauseSig: [Double] = []
     func coverNow() -> Double {
-        let want = mainPane && seeAsp == nil ? max(0, min(0.6, st.rightCover)) : 0
+        if seeAsp != nil { return mainPane ? coverK : 0 }               // シースルー：右の窓と同じずらし（このコマの値）のまま。なめらかに追う値は動かさない
+        let want = mainPane ? max(0, min(0.6, st.rightCover)) : 0
         let now = CACurrentMediaTime(), dt = min(0.1, max(0, now - coverT)); coverT = now
         coverK += (want - coverK) * (1 - exp(-dt * 10)); if abs(want - coverK) < 1e-4 { coverK = want }
         return coverK

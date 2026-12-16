@@ -23,13 +23,16 @@ class HLPaneCtl {
     weak var v: MTKView?
     var on = false, gen = 0
     var make: (() -> MTKViewDelegate?)?
-    var keepR = false                                                  // 描き手を放さない（さんぽの景色：止めるだけ）
+    var keepR = false                                                  // 描き手を放さない（止めるだけ。見せ直す時は作り直さずに動かすだけ）
+    var wake: ((MTKViewDelegate) -> Void)?                             // 取っておいた描き手を見せ直す時に呼ぶ
     func set(_ want: Bool, linger: Double) {
         guard let v else { return }
         if want == on { if want { v.isHidden = false } else if r == nil { v.isHidden = true }; return }
         on = want; gen &+= 1
         if want {
-            if r == nil { r = make?() }
+            HyperLabState.paneShownN &+= 1
+            if r == nil { let t0 = CACurrentMediaTime(); r = make?(); HyperLabState.swapNote("作る描き手", since: t0, over: 0.002) }
+            else if let r { wake?(r) }
             v.delegate = r; v.isHidden = false; v.isPaused = false
         } else {
             let g = gen
@@ -55,10 +58,12 @@ final class WalkWipe: NSObject, MTKViewDelegate {
     weak var overlay: PoleOverlayIOS?
     #endif
     init(big: Bool) { self.big = big }
+    var fresh = false                                                  // 見せ直したばかり：次のコマで「出せる」と知らせる
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
         let t0 = CACurrentMediaTime()
         drawBody(in: view)
+        if fresh { fresh = false; HyperLabState.paneWipeDrawn = true }   // 景色の窓は大きな画面へ受け渡し中は描かないので、描いたかどうかに関わらず知らせる
         HyperLabState.swapNote(big ? "描く景色（大）" : "描く景色", since: t0)
     }
     func drawBody(in view: MTKView) {
@@ -110,7 +115,7 @@ final class WalkWipe: NSObject, MTKViewDelegate {
 #if os(macOS)
 struct WalkScenePane: NSViewRepresentable {
     var big = false
-    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe } }
+    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe; wake = { ($0 as? WalkWipe)?.fresh = true } } }
     func makeCoordinator() -> Holder { Holder(big) }
     func makeNSView(context: Context) -> MTKView {
         let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る景色の窓", since: t0, over: 0.002) }
@@ -127,7 +132,7 @@ struct WalkScenePane: NSViewRepresentable {
 #else
 struct WalkScenePane: UIViewRepresentable {
     var big = false
-    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe } }
+    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe; wake = { ($0 as? WalkWipe)?.fresh = true } } }
     func makeCoordinator() -> Holder { Holder(big) }
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(frame: .zero, device: HyperLabState.walkRendererGet?()?.device ?? MTLCreateSystemDefaultDevice())
@@ -181,6 +186,7 @@ struct HyperPane: NSViewRepresentable {
             guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
             r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
         }
+        context.coordinator.keepR = true; context.coordinator.wake = { ($0 as? HyperLabRenderer)?.bornT = CACurrentMediaTime() }   // 隠しても描き手を取っておく（見せ直す時に作り直さない）
         v.isPaused = true; v.isHidden = true
         context.coordinator.set(context.environment.hlPaneActive, linger: 0)
         return v
@@ -198,6 +204,7 @@ struct HyperPane: UIViewRepresentable {
             guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
             r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
         }
+        context.coordinator.keepR = true; context.coordinator.wake = { ($0 as? HyperLabRenderer)?.bornT = CACurrentMediaTime() }   // 隠しても描き手を取っておく（見せ直す時に作り直さない）
         v.isPaused = true; v.isHidden = true
         context.coordinator.set(context.environment.hlPaneActive, linger: 0)
         return v
