@@ -576,6 +576,10 @@ enum Verify {
             let ev60 = HyperLabRenderer.evenDown(hz: 60, cur: 60) == 30 && HyperLabRenderer.evenDown(hz: 60, cur: 30) == nil
             let ev120 = HyperLabRenderer.evenDown(hz: 120, cur: 60) == 40 && HyperLabRenderer.evenDown(hz: 120, cur: 40) == nil
             let ev95 = HyperLabRenderer.evenDown(hz: 95, cur: 95) == 47
+            let vr60 = HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 60) == 60 && HyperLabRenderer.aimFPS(hz: 144, vrr: false, lo: 144, want: 60) == 72
+            let vrQ = HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 45) == 48 && HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 20) == 20
+            let fx = HyperLabRenderer.aimFPS(hz: 60, vrr: false, lo: 60, want: 60) == 60 && HyperLabRenderer.aimFPS(hz: 95, vrr: false, lo: 95, want: 45) == 47
+            check(vr60 && vrQ && fx, "可変の画面：ねらいは 60（静かは下限の 48）、固定の画面は割り切れる速さ（144Hz で 72、95Hz で 47）")
             check(ev144 && ev60 && ev120 && ev95, "そろう速さ：144Hz は 72 → 48、60Hz は 60 → 30、120Hz は 60 → 40 まで（画面の速さを割り切れる速さだけ）")
         }
         do {                                                             // 光のゴーストの大きさ：すぐそばは本当の大きさ、前とうしろの見かけは同じ、うしろはカタ極へ近づくほどふくらむ

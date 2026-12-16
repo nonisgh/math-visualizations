@@ -876,7 +876,7 @@ final class WalkModeMTK: MTKView, MTKViewDelegate {
         let bs = window?.backingScaleFactor ?? 2, k = r.set.cine ? 1 : (r.set.quiet ? r.set.quietScaleEff : r.set.scale)
         let want = CGSize(width: max(8, (bounds.width * bs * k).rounded()), height: max(8, (bounds.height * bs * k).rounded()))
         if drawableSize != want { drawableSize = want }
-        let hz = max(60, window?.screen?.maximumFramesPerSecond ?? 60), fps = r.set.quiet ? hz / max(1, hz / 30) : hz / max(1, hz / 60)
+        let ssy = HyperLabRenderer.screenSync(window?.screen), fps = HyperLabRenderer.aimFPS(hz: ssy.hz, vrr: ssy.vrr, lo: ssy.lo, want: r.set.quiet ? 30 : 60)   // 可変の画面なら 60、固定なら割り切れる速さ
         if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
         let now = CACurrentMediaTime(), sz = drawableSize
         if sz != lastSize { sizeT = now }

@@ -131,7 +131,7 @@ struct MapPane: NSViewRepresentable {
             if let s = v?.window?.backingScaleFactor { m.backingScale = s }
             m.superSample = m.world.set.quiet ? 1 : 2                     // 静かモードは縮めずにそのまま（軽く）
             // 地図の速さ：ふつうは 60 fps 前後、静かモードは 20 fps
-            if let v, let w = v.window { v.preferredFramesPerSecond = { let hz = max(60, w.screen?.maximumFramesPerSecond ?? 60), want = m.world.set.quiet ? 20 : 60; return hz / max(1, hz / want) }() }
+            if let v, let w = v.window { v.preferredFramesPerSecond = { let ssy = HyperLabRenderer.screenSync(w.screen); return HyperLabRenderer.aimFPS(hz: ssy.hz, vrr: ssy.vrr, lo: ssy.lo, want: m.world.set.quiet ? 20 : 60) }() }
         }, forKey: v)
         return box
     }

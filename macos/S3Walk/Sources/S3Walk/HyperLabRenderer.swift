@@ -155,8 +155,25 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var pN = 0, pT = 0.0, slowS = 0, fastS = 0          // 実際のコマ数を数える（1 秒ごと）・遅い／速い秒が続いた数
     /// 上げ下げのゆれ止め：最後に下げた時刻・最後に上げた時刻・次に上げてよいまでの待ち（上げてすぐ遅くなったら倍に、最大 60 秒）
     var downT = 0.0, upT = 0.0, upWait = 3.0
+    var vrr = false, vrrLo = 48                      // 窓のある画面が可変（Adaptive Sync）か・可変の下限のコマ数
     /// 画面の速さ hz を割り切れる「そろう速さ」で、今の cur から 1 段下げた速さ（下げられなければ nil）。
     ///   最初の半分（60Hz → 30）までは下げてよい。それより下は 40 以上の時だけ（144Hz：72 → 48、120Hz：60 → 40、95Hz：95 → 47）
+    /// 画面のコマ数のねらい：可変の画面（Adaptive Sync）なら want そのまま（可変の下限 lo の少し下までなら lo に寄せる。ずっと下は画面が同じ絵を 2 回出して合わせる）。
+    ///   固定の画面なら、画面の速さを割り切れる want 以上のいちばん遅い速さ（144Hz で 60 → 72）
+    static func aimFPS(hz: Int, vrr: Bool, lo: Int, want: Int) -> Int {
+        let h = max(60, hz)
+        if vrr { return min(h, Double(want) >= Double(lo) * 0.75 ? max(want, lo) : want) }
+        return h / max(1, h / want)
+    }
+    #if os(macOS)
+    /// 画面のいちばん速いコマ数・可変（Adaptive Sync）か・可変の下限のコマ数
+    static func screenSync(_ sc: NSScreen?) -> (hz: Int, vrr: Bool, lo: Int) {
+        guard let sc else { return (60, false, 60) }
+        let a = sc.minimumRefreshInterval, b = sc.maximumRefreshInterval
+        let v = a > 0 && b > a * 1.3
+        return (sc.maximumFramesPerSecond, v, v ? Int((1 / b).rounded()) : sc.maximumFramesPerSecond)
+    }
+    #endif
     static func evenDown(hz: Int, cur: Int) -> Int? {
         let lv = hz / max(1, cur), next = hz / (lv + 1)
         return (lv == 1 || next >= 40) ? next : nil
@@ -1406,7 +1423,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let wipeK = diveWipe ? max(0.5, (st.wipeLow ? 0.71 : 1) * wipeAutoK) : 1   // 左下のダイブ画面の低負荷：画素は半分（線の太さはそのまま）
         if diveWipe { renderKOverride = HyperLabState.renderK * wipeK }
         if !frozen { Self.fit(view, extra: wipeK) }
-        if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()), aim = lowFPS ? Self.idleFPS : moveFPS; fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps（ねらい %d）・GPU %.1f＋%.1f ms・画質 %.0f%%", f, aim, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
+        if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()), aim = lowFPS ? Self.idleFPS : moveFPS, vtag = vrr ? "・可変" : ""; fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps（ねらい %d%@）・GPU %.1f＋%.1f ms・画質 %.0f%%", f, aim, vtag, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
         if frozen { return }
         // 前の窓だけ描く（自動）で、さんぽの窓が前の時：この窓の画面はオフ（真っ暗を 1 回だけ出して、あとは描かない）
         // 1 つの窓の「さんぽ」の間も同じ（超球の画面はさんぽの景色の下に隠れている。計算・音はいつもの速さのまま）
@@ -1558,7 +1575,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         // 窓のある画面のいちばん速いコマ数に合わせる（外の 144 Hz の画面から MacBook の 120 Hz の画面へ移った時など）。
         //   全部の画面のいちばん速い値（144）のままだと、120 Hz の画面で 144 を目指して届かず「遅い」と判断し、
         //   画質を下げ、コマ数も 144 の半分の 72（120 Hz を割り切れない）にして、カクカクになる
-        if let hz = view.window?.screen?.maximumFramesPerSecond, hz > 0, hz != maxFPS {
+        let ssy = Self.screenSync(view.window?.screen), hz = ssy.hz
+        if view.window?.screen != nil, hz > 0, hz != maxFPS || ssy.vrr != vrr {
+            vrr = ssy.vrr; vrrLo = ssy.lo
             maxFPS = hz; moveFPS = hz; pN = 0; pT = 0; slowS = 0; fastS = 0; upWait = 3
             if owner && s.quality == 0 { HyperLabState.renderK = 1 }
             if !lowFPS { view.preferredFramesPerSecond = hz }
@@ -1622,13 +1641,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   画質を決めるのは左の画面だけ（同じ窓の両方が同じ値を使う）
         // 超球だけ（さんぽの窓は止める）の時は静かに：動かす時も画面の速さを割り切れる 60 以上のいちばん遅い速さまで（144Hz → 72、120Hz → 60）。ファンを回さない
         //   上限はいつも 60 くらい（画面の速さを割り切れる 60 以上のいちばん遅い速さ：120Hz → 60、144Hz → 72）。それ以上は見た目がほとんど変わらず、熱くなるだけ
-        var top = maxFPS / max(1, maxFPS / 60)
-        if s.walk && [1, 3, 4].contains(s.cursor) && s.cometSpd < 0.03 && s.diveT == 0 { top = min(top, maxFPS / max(1, maxFPS / 60)) }   // 彗星が止まっている時は 60 まで（なめらかなまま、少し静かに）
-        if quiet { top = min(top, maxFPS / max(1, maxFPS / 45)) }
-        if HyperLabState.hyperIdle { top = maxFPS / max(1, maxFPS / 15) }   // 前の窓だけ描く：さんぽの窓が前の間は画面オフ（計算だけゆっくり続ける）
+        var top = Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 60)
+        if s.walk && [1, 3, 4].contains(s.cursor) && s.cometSpd < 0.03 && s.diveT == 0 { top = min(top, Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 60)) }   // 彗星が止まっている時は 60 まで（なめらかなまま、少し静かに）
+        if quiet { top = min(top, Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 45)) }
+        if HyperLabState.hyperIdle { top = Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 15) }   // 前の窓だけ描く：さんぽの窓が前の間は画面オフ（計算だけゆっくり続ける）
         if wasIdle && !HyperLabState.hyperIdle { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }   // 超球の窓が前に戻ったら、すぐ元のなめらかさに
         wasIdle = HyperLabState.hyperIdle
         if moveFPS > top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }
+        if vrr && moveFPS != top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }   // 可変の画面：段は使わず、いつもねらいの速さ（届かない分は画面が合わせる）
         if owner { HyperLabState.paneEvenFPS = moveFPS }                // 景色の窓も同じそろう速さで
         if !lowFPS {
             pN += 1; pT += dt
@@ -1636,7 +1656,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if pT >= 0.5 {
                 let got = Double(pN) / pT; pN = 0; pT = 0
                 if owner && got < Double(moveFPS) * 0.9 { HyperLabState.mapHalfUntil = CACurrentMediaTime() + 30 }   // 届かない間は、地図を 1 コマおきに
-                if got < Double(moveFPS) * 0.92 { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
+                if got < Double(moveFPS) * (vrr ? 0.82 : 0.92) { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
                 let lv = maxFPS / max(1, moveFPS), auto = s.quality == 0 && owner
                 let autoFill = owner && s.fillAuto && (s.fillOn || s.expandOn)   // 内側の球層の自動（VBR）
                 // さんぽの景色の画面（ワイプ・ダイブで重ねる景色）の細かさの自動：景色が動きながら描かれている間だけ
@@ -1655,7 +1675,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         let ns = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: 1, slow: true)
                         HyperLabState.sceneK = ns.k; HyperLabState.sceneCap = ns.cap; HyperLabState.sceneCapT = nowS
                     }
-                    else if let dn = Self.evenDown(hz: maxFPS, cur: moveFPS) { moveFPS = dn; view.preferredFramesPerSecond = moveFPS }
+                    else if !vrr, let dn = Self.evenDown(hz: maxFPS, cur: moveFPS) { moveFPS = dn; view.preferredFramesPerSecond = moveFPS }
                     else if auto && !s.heavy && HyperLabState.renderK > 0.76 { HyperLabState.renderK = max(0.75, HyperLabState.renderK - 0.125) }
                 } else if fastS >= 2 && (s.diveT == 0 || s.diveT == 1) && nowS - downT > upWait {     // 余裕が 1 秒続いたら戻す（画質を先に、次にコマ数）
                     fastS = 0
