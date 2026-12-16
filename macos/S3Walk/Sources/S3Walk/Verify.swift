@@ -571,6 +571,13 @@ enum Verify {
             st.setAnalogy(true); st.reset(); let on = !st.wHide && st.analogyOn && st.wHideK() == 0
             check(off && resetOff && zShow && zBack && xFromZ && on, "3D球アナロジー：切ると z を消した形・初期位置もその形・z の札で一時的にアナロジーへ、もう一度で戻す・入れると元の形")
         }
+        do {                                                             // 光のゴーストの大きさ：すぐそばは本当の大きさ、前とうしろの見かけは同じ、うしろはカタ極へ近づくほどふくらむ
+            let e = HyperLabRenderer.ghostStar
+            let near = HyperLabRenderer.ghostSize(1e-4, e), aF = HyperLabRenderer.ghostSize(1.0, e), aB = HyperLabRenderer.ghostSize(2 * .pi - 1.0, e)
+            let backEq = HyperLabRenderer.ghostSize(2 * .pi - .pi / 2, e).size, backNear = HyperLabRenderer.ghostSize(2 * .pi - 0.4, e).size
+            check(abs(near.size - tan(e)) < 1e-6 && abs(aF.alpha - aB.alpha) < 1e-12 && aB.size > aF.size && backNear > backEq * 2,
+                  "光のゴーストの大きさ：すぐそばは本当の大きさ・前とうしろの見かけの大きさは同じ・うしろのゴーストはカタ極へ近づくほどふくらむ")
+        }
         do {                                                             // 光のゴースト：カタ極からの光の輪は、近い道（θ ＝ χ）と遠回り（θ ＝ 2π − χ）の 2 回、自分を通る
             let ghKn = simd_normalize(SIMD3<Double>(0.2, -0.9, 0.3)), ghWn = simd_normalize(SIMD3<Double>(0.7, 0.4, -0.2))
             let ghChi = acos(simd_dot(ghWn, ghKn))

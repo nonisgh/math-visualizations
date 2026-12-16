@@ -2625,6 +2625,14 @@ extension HyperLabRenderer {
     }
     /// ゴーストの置き場所（板の上で自分から）：前は近い道 χ、うしろは遠回り 2π − χ（球の半径 1 の単位）
     static func ghostDists(_ chi: Double) -> (front: Double, back: Double) { (chi, 2 * .pi - chi) }
+    /// 星の半径（球の半径 1 の角度。本当の星は点のように小さいが、光の束のふちが分かるように大きめ）
+    static let ghostStar = 0.12
+    /// 道のり d の所にある半径 eps の星の、見かけの半径 alpha（tan alpha ＝ tan eps ／ |sin d|。対せき点の向こうでは大きくなる）と、
+    ///   まっすぐだと思い込んだ時の大きさ size ＝ d・tan alpha（球の半径 1 の単位）
+    static func ghostSize(_ d: Double, _ eps: Double) -> (alpha: Double, size: Double) {
+        let a: Double = atan(tan(eps) / max(1e-6, abs(sin(d))))
+        return (a, d * tan(a))
+    }
     func drawLightGhost(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.lightGhost, side == .left, st.walk, let src = wsrc else { return }
         let K: SIMD3<Double> = walkPlace(SIMD4<Double>(0, 0, 0, -1)).0, Rs: Double = simd_length(K)
@@ -2731,14 +2739,47 @@ extension HyperLabRenderer {
             let x: Double = Double(q) * .pi / 2 * bs
             line(bp(x, -Wh * 0.12), bp(x, Wh * 0.12), pale, 0.3, 0.0009); line(bp(-x, -Wh * 0.12), bp(-x, Wh * 0.12), pale, 0.3, 0.0009)
         }
-        // ゴースト：前（近い道）とうしろ（遠回り）。届いた光の輪が自分に当たると光る
-        let (dF, dB) = Self.ghostDists(chi), lift: SIMD3<Double> = wn * (0.03 * Rs)
-        let gF: SIMD3<Double> = bp(dF * bs, 0) + lift, gB: SIMD3<Double> = bp(-dB * bs, 0) + lift
-        line(Ws + lift, gF, red, Float(0.15 + 0.6 * hitF), 0.0013)
-        line(Ws + lift, gB, red, Float(0.15 + 0.6 * hitB), 0.0013)
-        for (g, h) in [(gF, hitF), (gB, hitB)] {
-            ball(g, 0.2 * Rs, 18, red, Float(0.12 + 0.55 * h))
-            ball(g, 0.05 * Rs, 15, simd_mix(red, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: Float(0.5 * h))), Float(0.3 + 0.6 * h))
+        // 星の円（球の上）：カタ星（赤）とアナ星（紫）を、半径 ghostStar の円盤として（光の束のふちが分かるように大きめ）
+        let eps: Double = Self.ghostStar, lift: SIMD3<Double> = wn * (0.03 * Rs), purple = SIMD3<Float>(0.78, 0.5, 1)
+        for (c, col) in [(kn, red), (-kn, purple)] {
+            var f1: SIMD3<Double> = simd_cross(c, abs(c.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)); f1 = simd_normalize(f1)
+            let f2: SIMD3<Double> = simd_cross(c, f1)
+            var pts: [SIMD3<Double>] = [], cols: [SIMD3<Float>] = [], als: [Float] = []
+            for j in 0...48 {
+                let q: SIMD3<Double> = Self.ghostRingPt(c, f1, f2, eps, tau * Double(j) / 48) * (Rs * 1.008)
+                pts.append(q); cols.append(col); als.append(Float(0.75 * face(q)))
+            }
+            strip(pts, cols, als, 0.0014)
+        }
+        // ゴースト：目に入った光の向きのまま、届くまでの道のりだけまっすぐ先に、見える大きさ（道のり × tan 見かけの半径）で立つ。
+        //   カタ星：前（近い道）とうしろ（遠回り）。アナ星：うしろ（近い道）と前（遠回り）。カタ星は、光の束のふち 2 本（球の上の弧と、板の上のまっすぐな線）も
+        let imgs: [(sg: Double, d: Double, col: SIMD3<Float>, h: Double, kata: Bool)] = [(1, chi, red, hitF, true), (-1, tau - chi, red, hitB, true), (-1, .pi - chi, purple, 0, false), (1, .pi + chi, purple, 0, false)]
+        for im in imgs {
+            let gs = Self.ghostSize(im.d, eps), dir: SIMD3<Double> = tK * im.sg
+            let g: SIMD3<Double> = bp(im.sg * im.d * bs, 0) + lift
+            let rr: Double = min(1.3 * Rs, max(0.022 * Rs, gs.size * bs)), fk: Double = min(1, max(0.25, (0.12 * Rs / rr).squareRoot()))
+            let hk: Double = im.kata ? 1 : 0.7
+            if im.kata {
+                for sd in [-1.0, 1.0] {
+                    let u: SIMD3<Double> = dir * cos(gs.alpha) + t2 * (sd * sin(gs.alpha))
+                    // 球の上の本当の光の道（星のふちから自分の目へ）
+                    let n: Int = max(12, Int(im.d * 30))
+                    var pts: [SIMD3<Double>] = [], cols: [SIMD3<Float>] = [], als: [Float] = []
+                    for i in 0...n {
+                        let s: Double = im.d * Double(i) / Double(n), q: SIMD3<Double> = Self.ghostPathPt(wn, u, s) * (Rs * 1.012)
+                        pts.append(q); cols.append(warm); als.append(Float((0.22 + 0.6 * im.h) * face(q)))
+                    }
+                    strip(pts, cols, als, 0.0013)
+                    // 板の上：同じ向きのまま、まっすぐのばした線（ゴーストのふちまで）
+                    let len: Double = min(2.2 * Lh, im.d * bs / max(0.05, cos(gs.alpha)))
+                    let ub: SIMD3<Double> = u * len
+                    line(Ws + lift, Ws + lift + ub, red, Float(0.18 + 0.6 * im.h), 0.0012)
+                }
+            } else {
+                line(Ws + lift, g, purple, 0.14, 0.0009)
+            }
+            ball(g, rr * 1.8, 18, im.col, Float((0.1 + 0.5 * im.h) * fk * hk))
+            ball(g, rr, 15, simd_mix(im.col, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: Float(0.5 * im.h))), Float((0.3 + 0.6 * im.h) * fk * hk))
         }
         guard !v.isEmpty else { return }
         var u = u0
