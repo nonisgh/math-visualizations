@@ -153,6 +153,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// コマ数を動きに合わせる：見た目に関わる値の組（前のコマと同じなら「止まっている」）・止まっている時間・画面のいちばん速いコマ数
     var lastSig: [Double] = [], stillT = 0.0, lowFPS = false, maxFPS = 60, moveFPS = 60
     var pN = 0, pT = 0.0, slowS = 0, fastS = 0          // 実際のコマ数を数える（1 秒ごと）・遅い／速い秒が続いた数
+    /// 上げ下げのゆれ止め：最後に下げた時刻・最後に上げた時刻・次に上げてよいまでの待ち（上げてすぐ遅くなったら倍に、最大 60 秒）
+    var downT = 0.0, upT = 0.0, upWait = 3.0
+    /// 画面の速さ hz を割り切れる「そろう速さ」で、今の cur から 1 段下げた速さ（下げられなければ nil）。
+    ///   最初の半分（60Hz → 30）までは下げてよい。それより下は 40 以上の時だけ（144Hz：72 → 48、120Hz：60 → 40、95Hz：95 → 47）
+    static func evenDown(hz: Int, cur: Int) -> Int? {
+        let lv = hz / max(1, cur), next = hz / (lv + 1)
+        return (lv == 1 || next >= 40) ? next : nil
+    }
     /// 描く画素の数を画質に合わせる（画面の細かさ × renderK）。画面には拡大して出す
     static func fit(_ view: MTKView, extra: Double = 1) {
         #if os(macOS)
@@ -1398,7 +1406,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let wipeK = diveWipe ? max(0.5, (st.wipeLow ? 0.71 : 1) * wipeAutoK) : 1   // 左下のダイブ画面の低負荷：画素は半分（線の太さはそのまま）
         if diveWipe { renderKOverride = HyperLabState.renderK * wipeK }
         if !frozen { Self.fit(view, extra: wipeK) }
-        if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()); fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps・GPU %.1f＋%.1f ms・画質 %.0f%%", f, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
+        if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()), aim = lowFPS ? Self.idleFPS : moveFPS; fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps（ねらい %d）・GPU %.1f＋%.1f ms・画質 %.0f%%", f, aim, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
         if frozen { return }
         // 前の窓だけ描く（自動）で、さんぽの窓が前の時：この窓の画面はオフ（真っ暗を 1 回だけ出して、あとは描かない）
         // 1 つの窓の「さんぽ」の間も同じ（超球の画面はさんぽの景色の下に隠れている。計算・音はいつもの速さのまま）
@@ -1551,7 +1559,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   全部の画面のいちばん速い値（144）のままだと、120 Hz の画面で 144 を目指して届かず「遅い」と判断し、
         //   画質を下げ、コマ数も 144 の半分の 72（120 Hz を割り切れない）にして、カクカクになる
         if let hz = view.window?.screen?.maximumFramesPerSecond, hz > 0, hz != maxFPS {
-            maxFPS = hz; moveFPS = hz; pN = 0; pT = 0; slowS = 0; fastS = 0
+            maxFPS = hz; moveFPS = hz; pN = 0; pT = 0; slowS = 0; fastS = 0; upWait = 3
             if owner && s.quality == 0 { HyperLabState.renderK = 1 }
             if !lowFPS { view.preferredFramesPerSecond = hz }
         }
@@ -1621,13 +1629,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if wasIdle && !HyperLabState.hyperIdle { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }   // 超球の窓が前に戻ったら、すぐ元のなめらかさに
         wasIdle = HyperLabState.hyperIdle
         if moveFPS > top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }
+        if owner { HyperLabState.paneEvenFPS = moveFPS }                // 景色の窓も同じそろう速さで
         if !lowFPS {
             pN += 1; pT += dt
             // 0.5 秒ごとに数える（ダイブは 3 秒ほどなので、画質はすぐ下げる。上げるのはゆっくり＝ 2.5 秒続けて余裕がある時）
             if pT >= 0.5 {
                 let got = Double(pN) / pT; pN = 0; pT = 0
                 if owner && got < Double(moveFPS) * 0.9 { HyperLabState.mapHalfUntil = CACurrentMediaTime() + 30 }   // 届かない間は、地図を 1 コマおきに
-                if got < Double(moveFPS) * 0.82 { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
+                if got < Double(moveFPS) * 0.92 { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
                 let lv = maxFPS / max(1, moveFPS), auto = s.quality == 0 && owner
                 let autoFill = owner && s.fillAuto && (s.fillOn || s.expandOn)   // 内側の球層の自動（VBR）
                 // さんぽの景色の画面（ワイプ・ダイブで重ねる景色）の細かさの自動：景色が動きながら描かれている間だけ
@@ -1635,6 +1644,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 let sceneOn = owner && s.wipeAuto && nowS - HyperLabState.sceneDrawT < 0.6
                 if slowS >= 2 {
                     slowS = 0
+                    if nowS - upT < 5 { upWait = min(60, upWait * 2) } else if nowS - downT > 30 { upWait = 3 }   // 上げてすぐ遅くなった：次に上げるのを倍待つ
+                    downT = nowS
                     // 足りない時は、内側の球層の自動なら、まず内側の球層を 1 枚減らす（コマ数・画質は守る）。
                     //   次にコマ数を落として画質を守る（粗密・道を全部などで重い時も、絵はきれいなまま）。
                     //   コマ数がもう半分（60Hz なら 30）まで落ちていたら、自動の時だけ画質を 75% まで（それより下げると細い線がぼやけて混ざり、色がくすんで見える）
@@ -1644,12 +1655,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         let ns = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: 1, slow: true)
                         HyperLabState.sceneK = ns.k; HyperLabState.sceneCap = ns.cap; HyperLabState.sceneCapT = nowS
                     }
-                    else if moveFPS > maxFPS / 2 { moveFPS = maxFPS / (lv + 1); view.preferredFramesPerSecond = moveFPS }
+                    else if let dn = Self.evenDown(hz: maxFPS, cur: moveFPS) { moveFPS = dn; view.preferredFramesPerSecond = moveFPS }
                     else if auto && !s.heavy && HyperLabState.renderK > 0.76 { HyperLabState.renderK = max(0.75, HyperLabState.renderK - 0.125) }
-                } else if fastS >= 2 && (s.diveT == 0 || s.diveT == 1) {     // 余裕が 1 秒続いたら戻す（画質を先に、次にコマ数）
+                } else if fastS >= 2 && (s.diveT == 0 || s.diveT == 1) && nowS - downT > upWait {     // 余裕が 1 秒続いたら戻す（画質を先に、次にコマ数）
                     fastS = 0
-                    if auto && HyperLabState.renderK < kMax - 0.001 { HyperLabState.renderK = min(kMax, HyperLabState.renderK + 0.125) }
-                    else if lv > 1 && maxFPS / (lv - 1) <= top { moveFPS = maxFPS / (lv - 1); view.preferredFramesPerSecond = moveFPS }
+                    if auto && HyperLabState.renderK < kMax - 0.001 { HyperLabState.renderK = min(kMax, HyperLabState.renderK + 0.125); upT = nowS }
+                    else if lv > 1 && maxFPS / (lv - 1) <= top { moveFPS = maxFPS / (lv - 1); view.preferredFramesPerSecond = moveFPS; upT = nowS }
                     // 景色の細かさは、超球の画質とコマ数が戻ってから少しずつ（下げた時の値の少し下まで。30 秒たったら、また 1 まで試す）
                     else if sceneOn && HyperLabState.sceneK < min(1, nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap) - 0.001 {
                         HyperLabState.sceneK = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap, slow: false).k

@@ -94,7 +94,8 @@ final class WalkWipe: NSObject, MTKViewDelegate {
             return w.screen.maximumFramesPerSecond
             #endif
         } ?? 60)
-        let fps = HyperLabState.quietNow && !big ? hz / max(1, hz / 30) : 60
+        // ふだんは超球の窓と同じ「画面とそろう速さ」（144Hz で 60 にすると 2 回分・3 回分の見せ方がまざってガタつく）
+        let fps = HyperLabState.quietNow && !big ? hz / max(1, hz / 30) : min(hz, max(1, HyperLabState.paneEvenFPS))
         if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
         let sz = view.drawableSize
         // さんぽが止まっていて（コマが進まない）も、出したばかり・大きさが変わったばかりの 0.6 秒は描き直す（最初の 1 枚が乱れたまま残らないように）

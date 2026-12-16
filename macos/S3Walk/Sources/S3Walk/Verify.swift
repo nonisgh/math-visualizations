@@ -571,6 +571,13 @@ enum Verify {
             st.setAnalogy(true); st.reset(); let on = !st.wHide && st.analogyOn && st.wHideK() == 0
             check(off && resetOff && zShow && zBack && xFromZ && on, "3D球アナロジー：切ると z を消した形・初期位置もその形・z の札で一時的にアナロジーへ、もう一度で戻す・入れると元の形")
         }
+        do {                                                             // そろう速さ：画面の速さを割り切れる速さだけへ下げる
+            let ev144 = HyperLabRenderer.evenDown(hz: 144, cur: 72) == 48 && HyperLabRenderer.evenDown(hz: 144, cur: 48) == nil
+            let ev60 = HyperLabRenderer.evenDown(hz: 60, cur: 60) == 30 && HyperLabRenderer.evenDown(hz: 60, cur: 30) == nil
+            let ev120 = HyperLabRenderer.evenDown(hz: 120, cur: 60) == 40 && HyperLabRenderer.evenDown(hz: 120, cur: 40) == nil
+            let ev95 = HyperLabRenderer.evenDown(hz: 95, cur: 95) == 47
+            check(ev144 && ev60 && ev120 && ev95, "そろう速さ：144Hz は 72 → 48、60Hz は 60 → 30、120Hz は 60 → 40 まで（画面の速さを割り切れる速さだけ）")
+        }
         do {                                                             // 光のゴーストの大きさ：すぐそばは本当の大きさ、前とうしろの見かけは同じ、うしろはカタ極へ近づくほどふくらむ
             let e = HyperLabRenderer.ghostStar
             let near = HyperLabRenderer.ghostSize(1e-4, e), aF = HyperLabRenderer.ghostSize(1.0, e), aB = HyperLabRenderer.ghostSize(2 * .pi - 1.0, e)

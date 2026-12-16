@@ -1894,6 +1894,8 @@ final class HyperLabState: ObservableObject {
         if slow { return (max(0.5, k * 0.8), max(0.5, k * 0.95)) }
         return (min(1, cap, k * 1.1), cap)
     }
+    /// 超球の窓が今ねらっている「画面とそろう速さ」（持ち主の画面が毎コマ決める。景色の窓も合わせる）
+    static var paneEvenFPS = 60
     static var quietNow = false                                        // 今、超球の窓を静かに描くか（hyperQ とさんぽの静かモードから。持ち主の画面が毎コマ決める）
     /// 英語モード（ワイプの極の名前も。WalkWipe が読む）
     static var poleENNow = false
