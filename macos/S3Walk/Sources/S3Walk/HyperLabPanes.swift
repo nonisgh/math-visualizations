@@ -3,6 +3,45 @@ import SwiftUI
 import MetalKit
 import CoreVideo
 
+// ---- 窓を消さずに取っておく（ダイブの出入り）：候補の窓を並べておき、見せる・隠すだけ ----
+/// この窓が今見えているか（隠れている候補の窓は描かない・押せない）
+struct HLPaneActiveKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var hlPaneActive: Bool { get { self[HLPaneActiveKey.self] } set { self[HLPaneActiveKey.self] = newValue } }
+}
+/// 見えている窓の時だけ中身を出す（隠れた窓の上の重ね物が動き続けないように）
+struct HLIfActive<C: View>: View {
+    @Environment(\.hlPaneActive) var on
+    let c: () -> C
+    init(@ViewBuilder _ c: @escaping () -> C) { self.c = c }
+    var body: some View { if on { c() } }
+}
+/// 窓の見せる・隠す：見せる時に描き手を作り（窓そのもの＝MTKView は作り直さない）、隠す時は止めて描き手を放す。
+///   描き手を毎回作り直すので、持ち主・音・カメラなどは 今までの作り直しと同じ動き（中身の片付け漏れがない）
+class HLPaneCtl {
+    var r: MTKViewDelegate?
+    weak var v: MTKView?
+    var on = false, gen = 0
+    var make: (() -> MTKViewDelegate?)?
+    var keepR = false                                                  // 描き手を放さない（さんぽの景色：止めるだけ）
+    func set(_ want: Bool, linger: Double) {
+        guard let v else { return }
+        if want == on { if want { v.isHidden = false } else if r == nil { v.isHidden = true }; return }
+        on = want; gen &+= 1
+        if want {
+            if r == nil { r = make?() }
+            v.delegate = r; v.isHidden = false; v.isPaused = false
+        } else {
+            let g = gen
+            let park = { [weak self] in
+                guard let self, self.gen == g, !self.on, let v = self.v else { return }
+                v.isPaused = true; v.isHidden = true
+                if !self.keepR { v.delegate = nil; self.r = nil }
+            }
+            if linger <= 0 { park() } else { DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: park) }   // 0.7 秒のスーッと切りかえる間は描き続ける
+        }
+    }
+}
 // ---- 画面：左右の 2 枚と、下のパネル ----
 /// さんぽの景色を描く：さんぽの窓と同じ Renderer の「描く」だけを呼ぶ（歩く計算はさんぽの窓が 1 回だけ）。
 ///   さんぽの窓が新しいコマを描いた時（frameCount が進んだ時）か、大きさが変わった時だけ描き直す（止まっている間は休む）
@@ -71,7 +110,7 @@ final class WalkWipe: NSObject, MTKViewDelegate {
 #if os(macOS)
 struct WalkScenePane: NSViewRepresentable {
     var big = false
-    final class Holder { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b) } }
+    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe } }
     func makeCoordinator() -> Holder { Holder(big) }
     func makeNSView(context: Context) -> MTKView {
         let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る景色の窓", since: t0, over: 0.002) }
@@ -80,22 +119,24 @@ struct WalkScenePane: NSViewRepresentable {
         (v.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = true
         v.framebufferOnly = true; v.preferredFramesPerSecond = 60; v.delegate = context.coordinator.wipe
         let po = PoleOverlay(frame: v.bounds); po.autoresizingMask = [.width, .height]; v.addSubview(po); context.coordinator.wipe.overlay = po
+        let c = context.coordinator; c.v = v; c.on = true; c.set(context.environment.hlPaneActive, linger: 0)
         return v
     }
-    func updateNSView(_ v: MTKView, context: Context) {}
+    func updateNSView(_ v: MTKView, context: Context) { context.coordinator.set(context.environment.hlPaneActive, linger: HyperLabState.paneBusyNow ? 0 : 0.75) }
 }
 #else
 struct WalkScenePane: UIViewRepresentable {
     var big = false
-    final class Holder { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b) } }
+    final class Holder: HLPaneCtl { let wipe: WalkWipe; init(_ b: Bool) { wipe = WalkWipe(big: b); super.init(); keepR = true; r = wipe } }
     func makeCoordinator() -> Holder { Holder(big) }
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(frame: .zero, device: HyperLabState.walkRendererGet?()?.device ?? MTLCreateSystemDefaultDevice())
         v.colorPixelFormat = .bgra8Unorm; v.framebufferOnly = true; v.preferredFramesPerSecond = 60; v.delegate = context.coordinator.wipe
         let po = PoleOverlayIOS(frame: v.bounds); po.autoresizingMask = [.flexibleWidth, .flexibleHeight]; po.isUserInteractionEnabled = false; v.addSubview(po); context.coordinator.wipe.overlay = po
+        let c = context.coordinator; c.v = v; c.on = true; c.set(context.environment.hlPaneActive, linger: 0)
         return v
     }
-    func updateUIView(_ v: MTKView, context: Context) {}
+    func updateUIView(_ v: MTKView, context: Context) { context.coordinator.set(context.environment.hlPaneActive, linger: HyperLabState.paneBusyNow ? 0 : 0.75) }
 }
 #endif
 /// シースルーの絵を出す窓（描くのは右の窓の renderer。同じコマで出す）
@@ -126,8 +167,7 @@ final class HLPaneView: MTKView {
 }
 struct HyperPane: NSViewRepresentable {
     let side: HyperLabRenderer.Side; let st: HyperLabState; var overview = false; var motion = false; var wipe = false; var wipeMain = false; var wipeFirst = false
-    final class Holder { var r: HyperLabRenderer? }
-    func makeCoordinator() -> Holder { Holder() }
+    func makeCoordinator() -> HLPaneCtl { HLPaneCtl() }
     func makeNSView(context: Context) -> MTKView {
         let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る窓" + (side == .left ? "（左）" : overview ? "（地図）" : wipe ? "（ダイブ）" : "（右）"), since: t0, over: 0.002) }
         let v = HLPaneView(), st = st, overview = overview, motion = motion, wipe = wipe, wipeFirst = wipeFirst
@@ -135,15 +175,33 @@ struct HyperPane: NSViewRepresentable {
             guard st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) else { return false }
             st.setFreeDist(st.freeDist * exp(-dy)); st.bump(); return true
         }
-        context.coordinator.r = HyperLabRenderer(side: side, state: st, view: v); context.coordinator.r?.overview = overview; context.coordinator.r?.ovMotion = motion; context.coordinator.r?.diveWipe = wipe; context.coordinator.r?.wipeMain = wipeMain; context.coordinator.r?.wipeFirst = wipeFirst; v.delegate = context.coordinator.r; return v }
-    func updateNSView(_ v: MTKView, context: Context) {}
+        let side = side, wipeMain = wipeMain
+        context.coordinator.v = v
+        context.coordinator.make = { [weak v] in
+            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
+            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
+        }
+        v.isPaused = true; v.isHidden = true
+        context.coordinator.set(context.environment.hlPaneActive, linger: 0)
+        return v
+    }
+    func updateNSView(_ v: MTKView, context: Context) { context.coordinator.set(context.environment.hlPaneActive, linger: st.paneBusy ? 0 : 0.75) }
 }
 #else
 struct HyperPane: UIViewRepresentable {
     let side: HyperLabRenderer.Side; let st: HyperLabState; var overview = false; var motion = false; var wipe = false; var wipeMain = false; var wipeFirst = false
-    final class Holder { var r: HyperLabRenderer? }
-    func makeCoordinator() -> Holder { Holder() }
-    func makeUIView(context: Context) -> MTKView { let v = MTKView(); context.coordinator.r = HyperLabRenderer(side: side, state: st, view: v); context.coordinator.r?.overview = overview; context.coordinator.r?.ovMotion = motion; context.coordinator.r?.diveWipe = wipe; context.coordinator.r?.wipeMain = wipeMain; context.coordinator.r?.wipeFirst = wipeFirst; v.delegate = context.coordinator.r; return v }
-    func updateUIView(_ v: MTKView, context: Context) {}
+    func makeCoordinator() -> HLPaneCtl { HLPaneCtl() }
+    func makeUIView(context: Context) -> MTKView {
+        let v = MTKView(), st = st, side = side, overview = overview, motion = motion, wipe = wipe, wipeMain = wipeMain, wipeFirst = wipeFirst
+        context.coordinator.v = v
+        context.coordinator.make = { [weak v] in
+            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
+            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
+        }
+        v.isPaused = true; v.isHidden = true
+        context.coordinator.set(context.environment.hlPaneActive, linger: 0)
+        return v
+    }
+    func updateUIView(_ v: MTKView, context: Context) { context.coordinator.set(context.environment.hlPaneActive, linger: st.paneBusy ? 0 : 0.75) }
 }
 #endif

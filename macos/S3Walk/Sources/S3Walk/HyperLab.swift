@@ -142,22 +142,25 @@ struct HyperLabView: View {
         }.allowsHitTesting(false)
     }
     /// 画面の中身が変わる時（ダイブ ⇄ ダイブなし）：前の絵と次の絵を重ねて、スーッと切りかえる
+    ///   ダイブの出入りでは、ダイブ中・ダイブなしの 2 つの候補の窓を両方置いておき、見せる・隠すだけ（窓を作り直さない）
     func fadeSlot(_ k: Int) -> some View {
-        ZStack { slot(k).transition(.opacity) }.animation(st.paneBusy ? nil : .easeInOut(duration: 0.7), value: slotKey(k))   // 黒い間は重ねずに入れかえる
+        let d0 = st.paneDive, cur = st.paneKey(k, dive: d0), alt = st.paneKey(k, dive: !d0)
+        let keys: [Int] = alt == cur ? [cur] : [cur, alt].sorted()          // 並びの順は決まった順（入れかえで並びが変わらないように）
+        return ZStack {
+            ForEach(keys, id: \.self) { key in
+                let on = key == cur
+                slot(k, dive: on ? d0 : !d0).transition(.opacity)
+                    .opacity(on ? 1 : 0).allowsHitTesting(on).zIndex(on ? 1 : 0)
+                    .environment(\.hlPaneActive, on)
+            }
+        }.animation(st.paneBusy ? nil : .easeInOut(duration: 0.7), value: cur)   // 黒い間は重ねずに入れかえる
     }
-    /// その場所に今どの画面が出ているか（slot と同じ決め方）
-    func slotKey(_ k: Int) -> Int {
-        switch k {
-        case 0: return st.paneBoth ? (st.lowSwap ? 7 : 6) : st.diveOverview && st.paneDive ? 3 : 0
-        case 1: return st.paneMap2 ? 4 : st.paneWipe ? 5 : st.paneBoth && st.lowSwap ? 6 : st.paneFirst ? 7 : 1
-        default: return 2
-        }
-    }
-    @ViewBuilder func slot(_ k: Int) -> some View {
+    @ViewBuilder func slot(_ k: Int, dive: Bool) -> some View {
+        let both = st.lowView == 2 && st.walkView && !dive, m2 = st.map2 && dive, wipeK = st.lowView == 1 && st.walkView && !dive
         switch k {
         case 0:
-            if st.paneBoth { if st.lowSwap { scenePane } else { bothDivePane } }
-            else if st.diveOverview && st.paneDive {
+            if both { if st.lowSwap { scenePane(dive) } else { bothDivePane } }
+            else if st.diveOverview && dive {
                 pane(.right, st.s3Flat ? (st.poleEN ? "S³ resident's map\nme at center\nball surface = antipode" : "S³ の住人の地図\n自分が真ん中\n玉の表面＝対せき点") : "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
                     .overlay(alignment: .bottomTrailing) {                // 自分地図 ⇄ S³ の住人の地図
                       HStack(spacing: 6) {
@@ -175,10 +178,10 @@ struct HyperLabView: View {
                 pane(.left, "【操作側】3D の球（リングを積む）　ドラッグで傾ける・⇧＋横ドラッグで W-Z").id(0)
             }
         case 1:
-            if st.paneMap2 { pane(.right, st.ovCaption, overview: true, motion: true).id(4) }
-            else if st.paneWipe { pane(.right, "【ダイブ画面】今いる所のまわり　ドラッグで回り込む", wipe: true).id(5) }
-            else if st.paneBoth && st.lowSwap { bothDivePane }
-            else { scenePane }
+            if m2 { pane(.right, st.ovCaption, overview: true, motion: true).id(4) }
+            else if wipeK { pane(.right, "【ダイブ画面】今いる所のまわり　ドラッグで回り込む", wipe: true).id(5) }
+            else if both && st.lowSwap { bothDivePane }
+            else { scenePane(dive) }
         default: pane(.right, "【観察側】4D の超球（球殻を積む）　ドラッグで見る向き").id(2)
             .overlay(alignment: .bottom) {                              // 4D で切る間：切り口をさぐる再生の帯（下の真ん中）
                 if st.cutOn && st.cutKind == 2 && !st.walkMode && st.sphereBig { HLCutPlayer(st: st).padding(.bottom, 3).transition(.opacity) }
@@ -194,8 +197,8 @@ struct HyperLabView: View {
         }.buttonStyle(.plain).help("窓を回す（ダイブの間だけ）：自分地図・下の地図・ダイブ画面の置き場所を順に入れかえる（左上 → 左下 → 右）。大きな右の窓で見たい地図を回してくる。3 回で元に。ダイブを出る時は元の並びに戻ってから出る")
     }
     /// 景色の場所：さんぽの景色か、一人称のダイブ画面
-    @ViewBuilder var scenePane: some View {
-        if st.paneFirst { pane(.right, "【ダイブ 1 人称】自分の目で見る　ドラッグで見回す", wipe: true, wipeFirst: true).id(7) }
+    @ViewBuilder func scenePane(_ dive: Bool) -> some View {
+        if st.lowFirst && st.walkView && !dive { pane(.right, "【ダイブ 1 人称】自分の目で見る　ドラッグで見回す", wipe: true, wipeFirst: true).id(7) }
         else { walkPane.id(1) }
     }
     /// 「両方」の時のダイブ画面
@@ -420,8 +423,8 @@ struct HyperLabView: View {
                     if side == .left { st.leftDist = d } else { st.viewDist = d }
                     st.bump()
                 }.onEnded { _ in pinch0 = nil })
-            if motion && st.s2Map { HLS2Dive(st: st) }
-            if overview && !motion && st.s3Flat { HLS3Map(st: st) }     // S³ の住人の地図：自分地図の上に重ねる（自分地図は描くのを休む）                  // S² のダイブ：下の地図の上に重ねる（下の地図は描くのを休む）
+            if motion && st.s2Map { HLIfActive { HLS2Dive(st: st) } }
+            if overview && !motion && st.s3Flat { HLIfActive { HLS3Map(st: st) } }     // S³ の住人の地図：自分地図の上に重ねる（自分地図は描くのを休む）                  // S² のダイブ：下の地図の上に重ねる（下の地図は描くのを休む）
             Text(tag).font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))

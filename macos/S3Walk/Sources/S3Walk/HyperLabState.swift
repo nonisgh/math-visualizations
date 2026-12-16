@@ -1196,6 +1196,16 @@ final class HyperLabState: ObservableObject {
     var paneSee = false, paneSeeB = 0.0, paneSeeA = 0.0
     static let seeBright = 0.4
     var paneBusy: Bool { paneStep != 0 }
+    static var paneBusyNow = false                                    // さんぽの景色の窓から見る paneBusy（窓は st を持たない）
+    /// その場所（0 左上・1 左下・2 右）に、ダイブ中か（dive）で出す画面の番号（HyperLab の slot と同じ決め方）
+    func paneKey(_ k: Int, dive: Bool) -> Int {
+        let first = lowFirst && walkView && !dive, wipe = lowView == 1 && walkView && !dive, both = lowView == 2 && walkView && !dive, m2 = map2 && dive
+        switch k {
+        case 0: return both ? (lowSwap ? 7 : 6) : diveOverview && dive ? 3 : 0
+        case 1: return m2 ? 4 : wipe ? 5 : both && lowSwap ? 6 : first ? 7 : 1
+        default: return 2
+        }
+    }
     /// 左の窓を黒くする間（ボタンを押した瞬間から。毎コマの進みを待たない）
     var paneBlack: Bool { (paneStep >= 1 && paneStep <= 3) || (paneStep == 0 && paneDue) }
     /// 左の窓を入れかえる番が来た（ズームを始める・ぱっと切りかえた。ズームのスライダーを手で動かしている間は、そのまま）
@@ -1502,6 +1512,7 @@ final class HyperLabState: ObservableObject {
     /// 切りかえの順番：左の窓をすばやく黒くする → 右の画面が変わる → 左の中身を入れかえて出す。ぱっと切りかえる時は、右がリゾルブする間に左が同じように黒を通る
     private func tickPane(_ dt: Double) {
         let zooming = !diveManual && diveT != (diveOn ? 1 : 0)
+        Self.paneBusyNow = paneStep != 0
         func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
         switch paneStep {
         case 0: if paneDue { paneStep = 1 } else { swapPane() }

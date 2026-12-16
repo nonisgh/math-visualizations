@@ -182,9 +182,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         super.init()
         if let view {
             paneView = view
-            view.device = d; view.colorPixelFormat = .bgra8Unorm
+            // 取っておいた窓に描き手を作り直す時は、同じ値をもう一度入れない（画面の下地を作り直させない）
+            if view.device !== d { view.device = d }
+            if view.colorPixelFormat != .bgra8Unorm { view.colorPixelFormat = .bgra8Unorm }
             // 左は自分で 2 倍の大きさに描いて縮めるので、画面そのものは 1 点・奥行きなし。右は画面に 4 倍のなめらかさ（マルチサンプル）で
-            if side == .left { view.depthStencilPixelFormat = .invalid; view.sampleCount = 1 } else { view.depthStencilPixelFormat = .depth32Float; view.sampleCount = 4 }
+            let dsf: MTLPixelFormat = side == .left ? .invalid : .depth32Float, sc = side == .left ? 1 : 4
+            if view.depthStencilPixelFormat != dsf { view.depthStencilPixelFormat = dsf }
+            if view.sampleCount != sc { view.sampleCount = sc }
             view.clearColor = MTLClearColor(red: 3 / 255, green: 7 / 255, blue: 18 / 255, alpha: 1)
             // 画面のいちばん速いコマ数で（144 Hz の画面なら 144。120 にすると 144 の半分の 72 になってしまう。ウェブ版と同じぬるぬる）
             #if os(macOS)

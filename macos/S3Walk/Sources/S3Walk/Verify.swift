@@ -6,6 +6,7 @@
 //     ③ 北極（アナ極）では、反対側の南極の玉が空全体をおおうこと
 import Foundation
 import Metal
+import MetalKit
 import QuartzCore
 import simd
 import SwiftUI
@@ -954,6 +955,25 @@ enum Verify {
             let tx = sg.gcLineTarget(RingS3(c: SIMD4<Double>(0, 0, 0, 0), e1: SIMD4<Double>(0, 0, 0, 1), e2: SIMD4<Double>(1, 0, 0, 0), rho: 1)), gx = SIMD4<Double>(tx[0], tx[1], tx[2], tx[3])
             for p in [SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(-1, 0, 0, 0)] { let v = sg.rot4(p, gx); worst = max(worst, simd_length(SIMD3<Double>(v.x, v.y, v.z))) }
             check(worst < 1e-6, String(format: "線に見せる：正面方向 w・x で、その極と反対の極が線のまん中で重なる（4 つの円・ずれ %.1e）", worst))
+        }
+        do {   // 窓を消さずに取っておく：隠れて作られた窓は描き手なし・止まっている。見せると 1 回だけ作る。隠すと止めて放す
+            if let dev = MTLCreateSystemDefaultDevice() {
+                let mv = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
+                final class Dummy: NSObject, MTKViewDelegate { func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}; func draw(in view: MTKView) {} }
+                let c = HLPaneCtl(); var made = 0
+                c.v = mv; c.make = { made += 1; return Dummy() }
+                mv.isPaused = true; mv.isHidden = true
+                c.set(false, linger: 0); let hiddenOK = c.r == nil && mv.isPaused && made == 0
+                c.set(true, linger: 0); c.set(true, linger: 0.75); let shownOK = made == 1 && c.r != nil && !mv.isPaused && !mv.isHidden && mv.delegate != nil
+                c.set(false, linger: 0); let parkOK = c.r == nil && mv.isPaused && mv.isHidden && mv.delegate == nil
+                c.set(true, linger: 0); c.set(false, linger: 5); c.set(true, linger: 0); let keepOK = made == 2 && c.r != nil && !mv.isPaused
+                check(hiddenOK && shownOK && parkOK && keepOK, "窓を消さずに取っておく：隠れて作ると描き手なし・見せると 1 回作る・隠すと止めて放す・すぐ見せ直すと同じ描き手（作った回数 \(made)）")
+                // 描き手を作り直しても、画面の下地（なめらかさ・奥行き）は同じまま
+                let st2 = HyperLabState(); let v2 = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
+                let r1 = HyperLabRenderer(side: .right, state: st2, view: v2); let s1 = v2.sampleCount, d1 = v2.depthStencilPixelFormat
+                let r2 = HyperLabRenderer(side: .right, state: st2, view: v2)
+                check(r1 != nil && r2 != nil && v2.sampleCount == s1 && s1 == 4 && v2.depthStencilPixelFormat == d1, "窓を消さずに取っておく：同じ窓に描き手を作り直しても、なめらかさ 4 倍・奥行きのまま")
+            }
         }
         do {   // ダイブの出入りの知らせ：切りかえの途中はパネル全体（st）には知らせず、窓の並び（paneVis）だけ。終わりに 1 回だけパネルにも
             let sv = HyperLabState(); var nSt = 0, nVis = 0
