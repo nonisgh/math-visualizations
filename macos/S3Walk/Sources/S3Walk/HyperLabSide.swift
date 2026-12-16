@@ -776,6 +776,15 @@ extension HyperLabView {
         slider("斜め", Binding(get: { st.chaseYaw }, set: { st.chaseYaw = $0; st.bump() }), -90, 90)
         Button("角度を元に戻す（0.50・+25°・+20°）") { st.chaseDist = 0.5; st.chasePitch = 25; st.chaseYaw = 20; st.bump() }
     }
+    /// 右のパネルを出す・隠すボタン（下の帯。縦向きの iPad など幅が足りない時は左のはしへ）
+    private var hlPanelButton: some View {
+        Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden.toggle() } } label: { Label(st.barAlways ? "右のパネル" : "パネルを隠す", systemImage: st.barAlways ? "sidebar.right" : "rectangle.split.2x1.slash") }
+            .tint(st.panelHidden ? nil : Color(red: 0.45, green: 0.7, blue: 1))
+            .help(st.barAlways ? "右のパネルを出す・隠す（スペース・⌘⌥P）。右クリックで、下の帯も一緒に隠すかを選ぶ" : "右のパネルと下の帯を隠す（スペース・⌘⌥P）。右クリックで、右のパネルだけにするかを選ぶ")
+            .contextMenu {
+                Picker("スペースで隠すもの", selection: $st.barAlways) { Text("右のパネルだけ").tag(true); Text("右と下の帯").tag(false) }.pickerStyle(.inline)
+            }
+    }
     /// 下の基本操作の帯（いつも見える）
     var basicBar: some View {
         basicBarBody
@@ -783,6 +792,7 @@ extension HyperLabView {
     private var basicBarBody: some View {
         HLScaled(s: CGFloat(st.uiScale), maxH: 80) {
             HStack(spacing: 6) {
+                HLIfNarrow(limit: 1000) { hlPanelButton } wide: { EmptyView() }   // 縦向きの iPad など：帯が横にはみ出すので、パネルのボタンを先頭に
                 if HyperLabState.walkModeView != nil {                   // 1 つの窓の画面の切りかえ：超球 ⇄ さんぽ（景色と地図）
                     Picker("", selection: Binding(get: { st.walkMode }, set: { v in withAnimation(.easeInOut(duration: 0.2)) { st.setWalkMode(v) } })) {
                         Text("超球").tag(false); Text("さんぽ").tag(true)
@@ -809,12 +819,7 @@ extension HyperLabView {
                 Button { st.muteAll.toggle() } label: { HLSpeakerIcon(muted: st.muteAll).frame(width: 22, height: 16) }
                     .help(st.muteAll ? "音を戻す（いまは すべての音が消えている）" : "すべての音を消す（ミュート）")
                 hlZoomButtons
-                Button { withAnimation(.easeInOut(duration: 0.18)) { st.panelHidden.toggle() } } label: { Label(st.barAlways ? "右のパネル" : "パネルを隠す", systemImage: st.barAlways ? "sidebar.right" : "rectangle.split.2x1.slash") }
-                    .tint(st.panelHidden ? nil : Color(red: 0.45, green: 0.7, blue: 1))
-                    .help(st.barAlways ? "右のパネルを出す・隠す（スペース・⌘⌥P）。右クリックで、下の帯も一緒に隠すかを選ぶ" : "右のパネルと下の帯を隠す（スペース・⌘⌥P）。右クリックで、右のパネルだけにするかを選ぶ")
-                    .contextMenu {
-                        Picker("スペースで隠すもの", selection: $st.barAlways) { Text("右のパネルだけ").tag(true); Text("右と下の帯").tag(false) }.pickerStyle(.inline)
-                    }
+                HLIfNarrow(limit: 1000) { EmptyView() } wide: { hlPanelButton }   // 幅が足りる時は右のはし
                 HLStatsLabel(stats: st.stats).frame(width: 230, alignment: .trailing)
             }
             .padding(.horizontal, 10).padding(.vertical, 7)

@@ -310,6 +310,14 @@ struct HLScaled<C: View>: View {
 /// パネルの中身を並べる幅（HLScaled が入れる。折り返す段 HLWrap が使う）
 private struct HLPanelWKey: EnvironmentKey { static let defaultValue: CGFloat = .infinity }
 extension EnvironmentValues { var hlPanelW: CGFloat { get { self[HLPanelWKey.self] } set { self[HLPanelWKey.self] = newValue } } }
+/// 並べる幅（hlPanelW）が limit より狭い時だけ narrow を、広い時は wide を出す
+struct HLIfNarrow<N: View, W: View>: View {
+    @Environment(\.hlPanelW) private var w
+    let limit: CGFloat
+    @ViewBuilder let narrow: () -> N
+    @ViewBuilder let wide: () -> W
+    var body: some View { if w < limit { narrow() } else { wide() } }
+}
 /// 横に並べて、幅を越える所で次の行へ折り返す（各行は縦の真ん中でそろえる）
 /// 長い説明の文：横に並べる段では 幅 380 で折り返す。右の縦のパネル（カード）では カードの幅いっぱいで折り返す（幅を広げない）
 struct HLNoteWidth: ViewModifier {
@@ -467,12 +475,17 @@ struct HLLapLabel: View {
     @ObservedObject var live: HLLive
     var scale: CGFloat = 1
     var body: some View {
-        if !live.lap.isEmpty {
-            Text(live.lap).font(.system(size: 14 * scale, weight: .semibold, design: .serif)).foregroundStyle(Color(red: 0.85, green: 1.0, blue: 0.75))
-                .padding(.horizontal, 11).padding(.vertical, 5).background(Color.black.opacity(0.5), in: Capsule())
-                .overlay(Capsule().stroke(Color(red: 0.64, green: 1.0, blue: 0.24).opacity(0.8), lineWidth: 1.5))   // 周回は蛍光の縁で目立たせる
-                .padding(.top, 40).padding(.trailing, 12).allowsHitTesting(false)
+        GeometryReader { g in
+            if !live.lap.isEmpty {
+                let narrow: Bool = g.size.width < 420 * scale             // 狭い時（縦向きの iPad など）は左上の座標の札と重なるので、その下へ
+                Text(live.lap).font(.system(size: 14 * scale, weight: .semibold, design: .serif)).foregroundStyle(Color(red: 0.85, green: 1.0, blue: 0.75))
+                    .padding(.horizontal, 11).padding(.vertical, 5).background(Color.black.opacity(0.5), in: Capsule())
+                    .overlay(Capsule().stroke(Color(red: 0.64, green: 1.0, blue: 0.24).opacity(0.8), lineWidth: 1.5))   // 周回は蛍光の縁で目立たせる
+                    .padding(.top, narrow ? 40 + 92 * scale : 40).padding(.trailing, 12)
+                    .frame(width: g.size.width, height: g.size.height, alignment: .topTrailing)
+            }
         }
+        .allowsHitTesting(false)
     }
 }
 /// 走行中の座標（右の画面の左上。計器のように 1 秒に 10 回書きかわる）
