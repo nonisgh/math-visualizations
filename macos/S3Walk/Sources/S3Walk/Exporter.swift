@@ -1613,7 +1613,7 @@ extension Renderer {
         }
         guard method == 3 || (method == 0 || method == 4 ? ex.recording : rec.recording) else { finish(); ex.dualOnce = nil; return }   // 別のボタン・⌘⇧R で止めた時
         let p = wr.journey.dist / (L * max(0.01, laps)); progress = min(1, p)
-        if view == 2 && inDive(min(1, p)) != st.diveOn { setDive(!st.diveOn, cut: !zoom, st); if !zoom { st.resolveT = now } }
+        if view == 2 && inDive(min(1, p)) != st.diveOn { setDive(!st.diveOn, cut: !zoom, st); if !zoom { st.resolveT = now; st.resolveDur = 0.7 } }
         if p >= 1 || wr.pathMode == .none {
             let m = method; finish()
             if m == 0 {                                                    // 記録したダイブのまま描く（「ダイブで描く」の設定によらず）

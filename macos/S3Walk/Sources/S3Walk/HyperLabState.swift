@@ -1224,7 +1224,7 @@ final class HyperLabState: ObservableObject {
     var paneBoth: Bool { lowView == 2 && walkView && !paneDive }
     var paneMap2: Bool { map2 && paneDive }
     // アニメーションなしの切りかえ：右の画面を前の絵からリゾルブする（左の窓は黒を通って入れかわる）
-    var resolveArmed = false, resolveT = -9.0
+    var resolveArmed = false, resolveT = -9.0, resolveDur = 0.7      // 覚えた絵を重ねて消す長さ（動画の切りかえ 0.7 秒・ダイブの入りで断面を消す 0.45 秒）
     /// ダイブのカメラの計算が見るズーム：ダイブ画面を別に出している間は、寄り切っているのと同じ
     var diveLive: Double { lowDiveNow || lowBothNow || lowFirstNow || exWipeNow ? 1 : diveT }
     var exWipeNow = false                                             // 決まった道から作る書き出しで、ダイブ画面を出している（カメラは書き出しの中で動かす）

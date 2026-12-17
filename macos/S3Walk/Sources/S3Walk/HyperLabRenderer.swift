@@ -1333,6 +1333,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var sndZ = 0.0
     /// アニメーションなしの切りかえ：切りかえる前のコマを取っておいて、薄くしながら重ねる（右の画面のリゾルブ）
     var snapTex: MTLTexture?
+    var cutSnapDir = 0                                                // 断面のフェード：1 ダイブの入りで切った絵を覚えた（動き出したら重ねて消す）・−1 戻りで切っていない絵を覚えた（戻りきったら重ねて消す＝断面がスッと出る）
     /// 毎コマの受け持ち（状態を進める・画質の自動・保存など）：ふだんは左の画面。3D の球を隠している時は右の画面
     var wasIdle = false, offShown = false
     var ownerRole: Bool { !ovMotion && (diveWipe ? wipeMain && st.show3D : side == .left || overview || !st.show3D) }

@@ -58,9 +58,19 @@ extension HyperLabRenderer {
     }
     func resolvePass(_ cb: MTLCommandBuffer, _ view: MTKView, _ dst: MTLTexture) {
         guard !overview && !diveWipe else { return }
-        if view.framebufferOnly == st.resolveArmed { view.framebufferOnly = !st.resolveArmed }   // 絵を読むのは、この時だけ
-        guard st.resolveArmed || CACurrentMediaTime() - st.resolveT < 0.7 else { snapTex = nil; return }
-        let u = (CACurrentMediaTime() - st.resolveT) / 0.7
+        // 断面（カット）のフェード：ダイブ中は切らないので、そのままだと断面がパッと消える・パッと出る。右の超球の画面だけ
+        //   入り：ダイブが動き出すまで毎コマ切った絵を覚えておき、動き出したらそれを重ねて 0.45 秒でフェードして消す
+        //   戻り：戻りきる少し前から毎コマ切っていない絵を覚えておき、戻りきって断面が出たら、それを重ねて 0.45 秒で消す（断面がスッと出る）
+        let armIn = side == .right && st.cutOn && st.diveOn && dvT == 0
+        let armOut = side == .right && st.cutOn && !st.diveOn && dvT > 0 && dvT < 0.15
+        let cutArm = armIn || armOut
+        let wantRead = st.resolveArmed || (side == .right && st.cutOn)
+        if view.framebufferOnly == wantRead { view.framebufferOnly = !wantRead }   // 絵を読むのは、この時だけ
+        if (cutSnapDir == 1 && dvT > 0) || (cutSnapDir == -1 && dvT == 0) { cutSnapDir = 0; st.resolveT = CACurrentMediaTime(); st.resolveDur = 0.45 }
+        if (cutSnapDir == 1 && !st.diveOn) || (cutSnapDir == -1 && st.diveOn) { cutSnapDir = 0 }   // 動き出す前・戻りきる前に向きを変えた
+        let dur = st.resolveDur
+        guard st.resolveArmed || cutArm || CACurrentMediaTime() - st.resolveT < dur else { snapTex = nil; return }
+        let u = (CACurrentMediaTime() - st.resolveT) / dur
         if u >= 0 && u < 1 {
             if exGlass == nil { exGlass = InsetGlass(device) }
             if let s = snapTex { exGlass?.blend(cb, s, into: dst, x: 0, y: 0, w: dst.width, h: dst.height, a: Float(1 - u * u * (3 - 2 * u))) }
@@ -75,6 +85,7 @@ extension HyperLabRenderer {
             b.copy(from: dst, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: dst.width, height: dst.height, depth: 1),
                    to: s, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
             b.endEncoding()
+            if cutArm { cutSnapDir = armIn ? 1 : -1 }
         }
     }
 }
