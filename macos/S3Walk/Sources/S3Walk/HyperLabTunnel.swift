@@ -375,7 +375,7 @@ extension HyperLabRenderer {
             e.setRenderPipelineState(pipe); e.setDepthStencilState(depthRead)
             v.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             e.setVertexBytes(&uu1, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uu1, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
         }
         var ub = HLUni(); ub.g = SIMD4(0, 0, 0, 0)
         put(bg, alphaPipe, ub)

@@ -273,10 +273,10 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(crisp ? alphaPipe : tunAddPipe); e.setDepthStencilState(depthRead)   // ホップは星と同じ足し合わせ、ビーズは重ねるだけ（込んだ所も白く飛ばない）
         e.setVertexBuffer(buf, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         if !add.isEmpty, let ab = add.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
             e.setRenderPipelineState(tunAddPipe); e.setVertexBuffer(ab, offset: 0, index: 0)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: add.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: add.count)
         }
     }
 }

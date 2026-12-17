@@ -18,13 +18,17 @@
 //     左右だけでなく上下・前後も分かる（ヘッドホンで）。広い場所の残響を少し。切ると、前の左右のステレオ。
 import AVFoundation
 import QuartzCore
+import simd
 
 final class HyperSound {
     static let shared = HyperSound()
     private var engine: AVAudioEngine?
     private var node: AVAudioSourceNode?
     private var envNode: AVAudioEnvironmentNode?
-    private var flyNode: AVAudioSourceNode?                            // 極のドップラーの音（風とは別の場所から鳴らす）
+    private var chimeNode: AVAudioSourceNode?                          // チリン・線路の音（風と同じ場所・同じ響き。書き出しで別のファイルにできるように別の節）
+    private var chimeEnv: AVAudioEnvironmentNode?
+    private var flyNode: AVAudioSourceNode?
+    private var scr: SynthScratch?                                     // 確かめの記録用（風・チリンの節の呼ばれ方）                            // 極のドップラーの音（風とは別の場所から鳴らす）
     /// 空間オーディオで鳴らす（切りかえたら、鳴らし直す）
     var spatial = true { didSet { if spatial != oldValue && running { stop(); start() } } }
     /// 描く側が書き、音の糸が読む目標（Float の読み書きだけ。少し古い値を読んでも音は崩れない）
@@ -41,12 +45,12 @@ final class HyperSound {
         #endif
         let e = AVAudioEngine()
         let sr = e.outputNode.outputFormat(forBus: 0).sampleRate
-        guard let (n, fmt) = makeNode(Float(sr > 0 ? sr : 48000), mono: spatial) else { return }
-        e.attach(n)
-        if spatial { envNode = attachSpatial(e, n, fmt) } else { e.connect(n, to: e.mainMixerNode, format: fmt) }
+        guard let (n, cn, fmt) = makeNode(Float(sr > 0 ? sr : 48000), mono: spatial) else { return }
+        e.attach(n); e.attach(cn)
+        if spatial { envNode = attachSpatial(e, n, fmt); chimeEnv = attachSpatial(e, cn, fmt) } else { e.connect(n, to: e.mainMixerNode, format: fmt); e.connect(cn, to: e.mainMixerNode, format: fmt) }
         attachFly(e, Float(sr > 0 ? sr : 48000))
         do { try e.start() } catch { return }
-        engine = e; node = n; running = true
+        engine = e; node = n; chimeNode = cn; running = true
         applyMute()
     }
     /// ミュート（下の帯のスピーカー）：鳴らしている音をまとめて 0 に。動画の書き出し（手で作る音）には かけない
@@ -137,7 +141,16 @@ final class HyperSound {
         m.installTap(onBus: 0, bufferSize: 2048, format: m.outputFormat(forBus: 0)) { b, t in f(b, t) }
         tapped = true
     }
-    func untap() { engine?.mainMixerNode.removeTap(onBus: 0); tapped = false }
+    func untap() { engine?.mainMixerNode.removeTap(onBus: 0); tapped = false; untapChime() }
+    /// チリンの音だけを写し取る（空間オーディオなら響きを付けたあと）。時刻は全体の音と同じ標本の時刻
+    func tapChime(_ f: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void) {
+        guard let out: AVAudioNode = chimeEnv ?? chimeNode else { return }
+        out.removeTap(onBus: 0)
+        out.installTap(onBus: 0, bufferSize: 2048, format: out.outputFormat(forBus: 0)) { b, t in f(b, t) }
+        chimeTapped = true
+    }
+    func untapChime() { (chimeEnv ?? chimeNode)?.removeTap(onBus: 0); chimeTapped = false }
+    private(set) var chimeTapped = false
     private(set) var tapped = false
     /// エンジンの低いうなりのリズム（何回目か・速さ Hz・知らせた時刻）。音が鳴っていない時は時刻が古いまま
     func beatClock() -> (cyc: Double, rate: Double, stamp: Double) {
@@ -145,13 +158,23 @@ final class HyperSound {
         return (tgt.beatCyc, tgt.beatRate, tgt.beatStamp)
     }
     /// 空間オーディオの音の場所（聞く人から見て：x 右・y 上・−z 前。長さは 1 くらい）
+    /// 空間オーディオの音の場所。毎コマ知らせると、空間オーディオの係（音の糸と同じカギ）と待たせ合って、
+    ///   重い時に音の糸が 0.1〜0.6 秒止まった（音がつまる）。1 秒 20 回まで・少し動いた時だけ知らせる（0.25 秒ごとには必ず）
+    private var posLast = SIMD3<Float>(repeating: .infinity), posT = 0.0
+    var posMaxMs = 0.0, posCount = 0
     func setPosition(_ p: SIMD3<Float>) {
         guard spatial, let n = node else { return }
+        let now = CACurrentMediaTime(), moved = simd_length(p - posLast)
+        guard (now - posT >= 0.05 && moved > 0.01) || now - posT >= 0.25 || !moved.isFinite else { return }
+        posLast = p; posT = now
+        let t0 = CACurrentMediaTime()
         n.position = AVAudio3DPoint(x: p.x, y: p.y, z: p.z)
+        chimeNode?.position = n.position                                   // チリンも同じ場所から
+        posMaxMs = max(posMaxMs, (CACurrentMediaTime() - t0) * 1000); posCount += 1
     }
     /// 音を作る節（シュー・チリン）。rate は 1 秒の標本の数
     ///   mono：空間オーディオ用に 1 つの音で（左右の振り分けは環境がする）
-    private func makeNode(_ rate: Float, mono: Bool = false) -> (AVAudioSourceNode, AVAudioFormat)? {
+    private func makeNode(_ rate: Float, mono: Bool = false) -> (AVAudioSourceNode, AVAudioSourceNode, AVAudioFormat)? {
         guard let fmt = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: mono ? 1 : 2) else { return nil }
         // 音の糸の中だけで使う状態
         var g: Float = 0, fc: Float = 400, tn: Float = 0, pr: Float = 0, ht: Float = 0, bs: Float = 1, rg: Float = 1, sw: Float = 0   // ht：w の高さ（−1〜1）、bs：低音の倍率、rg：荒さ、sw：ひねり
@@ -182,10 +205,13 @@ final class HyperSound {
         let scRatio: [Float] = [1, 1.5, 2.004, 3.006, 3.994, 6.01], scGain: [Float] = [0.8, 0.55, 0.9, 0.6, 0.45, 0.3]
         var iceT: Float = 9, iceL: Float = 0, iceB: Float = 0, iceF: [Float] = [], iceP: [Float] = []
         let t = tgt
-        let n = AVAudioSourceNode(format: fmt) { _, _, frames, abl -> OSStatus in
-            let bufs = UnsafeMutableAudioBufferListPointer(abl)
-            guard bufs.count >= 1, let L = bufs[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
-            let R = bufs.count >= 2 ? bufs[1].mData?.assumingMemoryBound(to: Float.self) : nil   // nil：空間オーディオ（1 つの音）
+        // The synth runs once per render cycle into a scratch block; the wind node and the chime node each copy their part
+        // (whichever of the two is pulled first in a cycle makes the block), so chimes can be tapped on their own.
+        let sc = SynthScratch(), isMono = mono
+        scr = sc
+        func synth(_ frames: AVAudioFrameCount) {
+            let L = sc.l, C = sc.c
+            let R: UnsafeMutablePointer<Float>? = isMono ? nil : sc.r   // nil：空間オーディオ（1 つの音）
             t.lock.lock(); let tg = t.gain * t.vol, tc = t.cutoff, tt = t.turn, tp = t.press * t.vol, vol = t.vol, tnr = t.near, tzm = t.zoom, tht = t.height, tbs = t.bass, trg = t.rough, tph = t.phones, trs = t.rush, tsw = t.swing, tair = t.air, tsg = t.song, twd = t.wind; for k in 0..<64 { scT[k] = t.scan[k] }; let kicks = t.kick; t.kick = 0; let rails = t.rail; t.rail = 0; let trk = t.railK; let lays = t.layer; t.layer = 0; let ices = t.ice; t.ice = 0; let new = t.chimes; t.chimes = []; t.lock.unlock()
             for c in new where voices.count < 8 { voices.append((c.f, c.a * vol, 0, 0)) }
             if kicks > 0 { wob = 1 }
@@ -376,27 +402,63 @@ final class HyperSound {
                 // 端はやわらかく丸める（割れない）。チリンは丸める外で足す（風が強くても埋もれない）
                 let duck = 1 - min(0.5, bellE * 0.7), bl = tanh(bell * 0.55) * 0.75
                 if let R {
-                    L[i] = tanh(sL * (1 - pan) * 2.6 + press * wd + soOutL) * duck + bl + rail
-                    R[i] = tanh(sR * pan * 2.6 + press * wd + soOutR) * duck + bl + rail
+                    L[i] = tanh(sL * (1 - pan) * 2.6 + press * wd + soOutL) * duck
+                    R[i] = tanh(sR * pan * 2.6 + press * wd + soOutR) * duck
                 } else {
-                    L[i] = tanh(sL * 1.6 + press * wd + 0.5 * (soOutL + soOutR)) * duck + bl + rail   // 空間オーディオ：方向は環境が付ける
+                    L[i] = tanh(sL * 1.6 + press * wd + 0.5 * (soOutL + soOutR)) * duck   // 空間オーディオ：方向は環境が付ける
                 }
+                C[i] = bl + rail                                               // チリン・線路の音は別の節から（同じ場所・同じ響きで鳴らす）
             }
             voices.removeAll { $0.t > 2.2 }
             if t.lock.try() { t.beatCyc = beat; t.beatRate = Double(beatF); t.beatStamp = CACurrentMediaTime(); t.lock.unlock() }   // 音の糸は待たない（取れない時は次の回に）
+        }
+        // 風の節とチリンの節は、同じ音の作り場から、それぞれ自分の読む所を持って順に読む（輪の入れ物）。
+        //   前は「先に呼ばれた方が 1 回ぶん作り、もう片方が写す」だった。重くて音の糸が 1 回を分けて呼ぶ時（呼ばれる長さ・回数が風とチリンでずれる時）に、
+        //   足りない所が無音になったり同じ所をくり返したりして、音が切れ切れになった
+        func fill(_ need: Int, chime: Bool) {
+            let t0 = mach_absolute_time()
+            defer { sc.timeIt(t0, chime: chime) }
+            sc.note(need, chime: chime)
+            while (chime ? sc.w - sc.rc : sc.w - sc.rw) < need {
+                let k = min(SynthScratch.cap, need - (chime ? sc.w - sc.rc : sc.w - sc.rw))
+                synth(AVAudioFrameCount(k)); sc.push(k)
+            }
+        }
+        let n = AVAudioSourceNode(format: fmt) { _, _, frames, abl -> OSStatus in
+            let need = min(Int(frames), SynthScratch.cap)
+            fill(need, chime: false)
+            let bufs = UnsafeMutableAudioBufferListPointer(abl)
+            for (j, b) in bufs.enumerated() {
+                guard let D = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                sc.read((j == 0 || isMono) ? sc.ql : sc.qr, from: sc.rw, need, into: D)
+                if need < Int(frames) { (D + need).update(repeating: 0, count: Int(frames) - need) }
+            }
+            sc.rw += need
             return noErr
         }
-        return (n, fmt)
+        let cn = AVAudioSourceNode(format: fmt) { _, _, frames, abl -> OSStatus in
+            let need = min(Int(frames), SynthScratch.cap)
+            fill(need, chime: true)
+            let bufs = UnsafeMutableAudioBufferListPointer(abl)
+            for b in bufs {
+                guard let D = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                sc.read(sc.qc, from: sc.rc, need, into: D)
+                if need < Int(frames) { (D + need).update(repeating: 0, count: Int(frames) - need) }
+            }
+            sc.rc += need
+            return noErr
+        }
+        return (n, cn, fmt)
     }
     /// 確かめ用：画面も音も出さずに seconds 秒ぶん作って、平均の大きさ（RMS）といちばん大きい値を返す
     ///   at：空間オーディオで、この場所から鳴らす（nil ならステレオ）。rmsR：右の耳の大きさ
     func renderTest(seconds: Double, speed: Double, zoom: Double, turn: Double = 0, chimeAt: Double? = nil, iceAt: Double? = nil, wav: String? = nil, at: SIMD3<Float>? = nil, fade: Double = 1, fly: Double = 0) -> (rms: Float, peak: Float, rmsR: Float) {
         let e = AVAudioEngine(), rate: Float = 48000
-        guard let (n, fmt) = makeNode(rate, mono: at != nil), let outFmt = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else { return (0, 0, 0) }
-        e.attach(n)
+        guard let (n, cn, fmt) = makeNode(rate, mono: at != nil), let outFmt = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else { return (0, 0, 0) }
+        e.attach(n); e.attach(cn)
         do { try e.enableManualRenderingMode(.offline, format: outFmt, maximumFrameCount: 4800) } catch { return (0, 0, 0) }
         var flyTest: AVAudioSourceNode?
-        if let p = at { _ = attachSpatial(e, n, fmt); n.position = AVAudio3DPoint(x: p.x, y: p.y, z: p.z) } else { e.connect(n, to: e.mainMixerNode, format: fmt) }
+        if let p = at { _ = attachSpatial(e, n, fmt); _ = attachSpatial(e, cn, fmt); n.position = AVAudio3DPoint(x: p.x, y: p.y, z: p.z); cn.position = n.position } else { e.connect(n, to: e.mainMixerNode, format: fmt); e.connect(cn, to: e.mainMixerNode, format: fmt) }
         if fly > 0, let (fn, ff) = makeFly(rate) { e.attach(fn); e.connect(fn, to: e.mainMixerNode, format: ff); flyTest = fn; tgt.lock.lock(); tgt.flyA = Float(fly); tgt.flyF = 240; tgt.lock.unlock() }
         do { try e.start() } catch { return (0, 0, 0) }
         update(speed: speed, zoom: zoom, turn: turn, volume: 1, fade: fade)
@@ -417,14 +479,14 @@ final class HyperSound {
     }
     /// 動画の書き出し用：鳴らさずに、手で少しずつ音を作る（決まった道から作る動画の音。shared とは別に作って使う）
     func startOffline(rate: Double = 48000) -> AVAudioFormat? {
-        guard !running, let outFmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2), let (n, fmt) = makeNode(Float(rate), mono: spatial) else { return nil }
+        guard !running, let outFmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2), let (n, cn, fmt) = makeNode(Float(rate), mono: spatial) else { return nil }
         let e = AVAudioEngine()
-        e.attach(n)
+        e.attach(n); e.attach(cn)
         do { try e.enableManualRenderingMode(.offline, format: outFmt, maximumFrameCount: 4096) } catch { return nil }
-        if spatial { envNode = attachSpatial(e, n, fmt) } else { e.connect(n, to: e.mainMixerNode, format: fmt) }
+        if spatial { envNode = attachSpatial(e, n, fmt); chimeEnv = attachSpatial(e, cn, fmt) } else { e.connect(n, to: e.mainMixerNode, format: fmt); e.connect(cn, to: e.mainMixerNode, format: fmt) }
         attachFly(e, Float(rate))
         do { try e.start() } catch { return nil }
-        engine = e; node = n; running = true
+        engine = e; node = n; chimeNode = cn; running = true
         return e.manualRenderingFormat
     }
     /// 書き出し用：次の frames 標本ぶんの音を作る
@@ -436,7 +498,8 @@ final class HyperSound {
     func stop() {
         guard running else { return }
         engine?.stop(); if let n = node { engine?.detach(n) }; if let n = flyNode { engine?.detach(n) }; if let v = envNode { engine?.detach(v) }
-        engine = nil; node = nil; flyNode = nil; envNode = nil; running = false; tapped = false
+        if let n = chimeNode { engine?.detach(n) }; if let v = chimeEnv { engine?.detach(v) }
+        engine = nil; node = nil; flyNode = nil; envNode = nil; chimeNode = nil; chimeEnv = nil; running = false; tapped = false
         tgt.lock.lock(); tgt.flyA = 0; tgt.gain = 0; tgt.press = 0; tgt.turn = 0; tgt.height = 0; tgt.chimes = []; tgt.lock.unlock()
     }
     /// 毎コマ：速さ（0〜1）・ズーム（0〜1）・曲がる速さ（−1〜1、＋は右へ）・音量から、風の大きさ・高さ・圧・曲がり
@@ -454,10 +517,18 @@ final class HyperSound {
         tgt.lock.lock(); tgt.gain = gain; tgt.press = press; tgt.cutoff = cutoff; tgt.turn = tr * s; tgt.swing = Float(max(0, min(1, swing))) * s.squareRoot(); tgt.vol = Float(volume); tgt.zoom = z; tgt.near = 1;   // チリンはいつもはっきり（チェックポイントの通過は聞こえた方がいい）
         tgt.lock.unlock()
         logValues(s, z, gain, press, cutoff)
+        if Self.logPath != nil, let sc = scr, CACurrentMediaTime() - scrLogT >= 1 {
+            scrLogT = CACurrentMediaTime()
+            let line = String(format: "音の節 風 %d 回（%d）・チリン %d 回（%d）・前の作り方ならずれた %d 回・置いていかれた %d 回・間隔の最長 %.1f ms・作る時間 最長 %.2f ms 合計 %.0f ms・場所を知らせた %d 回 最長 %.2f ms・空間 %d\n", sc.windPulls, sc.lastWind, sc.chimePulls, sc.lastChime, sc.oldBad, sc.dropped, sc.maxGap, sc.maxWork, sc.sumWork, posCount, posMaxMs, spatial ? 1 : 0)
+            posCount = 0; posMaxMs = 0
+            sc.windPulls = 0; sc.chimePulls = 0; sc.oldBad = 0; sc.dropped = 0; sc.maxGap = 0; sc.maxWork = 0; sc.sumWork = 0
+            if let p = Self.logPath, let d = line.data(using: .utf8), let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(d); h.closeFile() }
+        }
     }
     /// 確かめ用（環境変数 S3_SND_LOG にファイルの場所）：1 秒ごとに、音へ渡した値を書く（動いている時と書き出しの時を比べる）
     private static let logPath = ProcessInfo.processInfo.environment["S3_SND_LOG"]
     private var logT = 0.0
+    private var scrLogT = 0.0
     private func logValues(_ s: Float, _ z: Float, _ gain: Float, _ press: Float, _ cutoff: Float) {
         guard let p = Self.logPath else { return }
         let now = CACurrentMediaTime(); if now - logT < 1 { return }; logT = now
@@ -620,4 +691,45 @@ final class AirSim {
     }
     /// 音の大きさの倍率：渦のゆれと乱れで、風が息をする
     var gust: Double { Double(max(0.55, min(1.7, 1 + 0.4 * abs(lift) + 0.5 * (turb - 0.4)))) }
+}
+
+/// One render block of the synth, shared by the wind node and the chime node (each copies its own part)
+final class SynthScratch {
+    static let cap = 16384                                             // 1 回に作る長さの上限（作り場 l・r・c）
+    static let ring = 65536                                            // 輪の入れ物の長さ（2 のべき）
+    let l = UnsafeMutablePointer<Float>.allocate(capacity: cap), r = UnsafeMutablePointer<Float>.allocate(capacity: cap), c = UnsafeMutablePointer<Float>.allocate(capacity: cap)
+    let ql = UnsafeMutablePointer<Float>.allocate(capacity: ring), qr = UnsafeMutablePointer<Float>.allocate(capacity: ring), qc = UnsafeMutablePointer<Float>.allocate(capacity: ring)
+    var w = 0, rw = 0, rc = 0                                          // 作った数・風が読んだ数・チリンが読んだ数（通しの番号）
+    // 確かめの記録（1 秒ごと）：呼ばれた回数、前の作り方なら無音・くり返しになった回数、置いていかれて捨てた回数
+    var windPulls = 0, chimePulls = 0, oldBad = 0, dropped = 0, lastWind = 0, lastChime = 0
+    // 音の糸の時間（確かめ）：呼ばれる間隔のいちばん長いもの、1 回の作る時間のいちばん長いもの・合計（ms）
+    var lastPull: UInt64 = 0, maxGap = 0.0, maxWork = 0.0, sumWork = 0.0
+    static let tick: Double = { var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb); return Double(tb.numer) / Double(tb.denom) / 1e6 }()
+    func timeIt(_ t0: UInt64, chime: Bool) {
+        let t1 = mach_absolute_time(), work = Double(t1 - t0) * Self.tick
+        maxWork = max(maxWork, work); sumWork += work
+        if !chime { if lastPull > 0 { maxGap = max(maxGap, Double(t0 - lastPull) * Self.tick) }; lastPull = t0 }
+    }
+    init() {
+        l.initialize(repeating: 0, count: Self.cap); r.initialize(repeating: 0, count: Self.cap); c.initialize(repeating: 0, count: Self.cap)
+        ql.initialize(repeating: 0, count: Self.ring); qr.initialize(repeating: 0, count: Self.ring); qc.initialize(repeating: 0, count: Self.ring)
+    }
+    deinit { l.deallocate(); r.deallocate(); c.deallocate(); ql.deallocate(); qr.deallocate(); qc.deallocate() }
+    /// 作り場の k 個を輪へ。片方が呼ばれない間（チリンの節を書き出していない時など）は、古い所を捨てて進める
+    func push(_ k: Int) {
+        let m = Self.ring - 1
+        for i in 0..<k { let j = (w + i) & m; ql[j] = l[i]; qr[j] = r[i]; qc[j] = c[i] }
+        w += k
+        let lim = Self.ring - Self.cap
+        if w - rw > lim { rw = w - lim; dropped += 1 }
+        if w - rc > lim { rc = w - lim }
+    }
+    func read(_ q: UnsafeMutablePointer<Float>, from s: Int, _ n: Int, into D: UnsafeMutablePointer<Float>) {
+        let m = Self.ring - 1
+        for i in 0..<n { D[i] = q[(s + i) & m] }
+    }
+    func note(_ n: Int, chime: Bool) {
+        if chime { chimePulls += 1; lastChime = n } else { windPulls += 1; lastWind = n }
+        if abs(windPulls - chimePulls) > 1 || (windPulls == chimePulls && lastWind != lastChime) { oldBad += 1 }
+    }
 }

@@ -1906,6 +1906,18 @@ final class HyperLabState: ObservableObject {
     static var shellPixelLight = ProcessInfo.processInfo.environment["S3_PIXLIGHT"] != nil   // 確かめ用：殻の光を画素ごとに（前のやり方）
     // 画質：0 自動・1 高・2 中・3 低。描く画素の数（画面の細かさ × renderK）。自動は、コマ数が目標に届かない時に下げ、余裕が戻ったら上げる
     @Published var quality = 0
+    /// M1 のつもり（確かめ用・覚えない）：GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいかを見る
+    @Published var m1Sim = false { didSet { Self.m1On = m1Sim; Self.m1CleanFrom = 0 } }
+    /// M1 モード：見た目が少し変わる軽い描き方（地図の網目の曲がりを半分の細かさに・大きな画面の網目の線の曲がりを半分に。線の本数・色・重ね方はそのまま）
+    @Published var m1Mode = false
+    static var m1On = false
+    /// M1 のつもり：3 秒ごとに少しの間おもりを止めて、素の GPU の時間を測る（この間のコマは fps に数えない）。
+    ///   止める長さは、その時の 1 コマの 5 倍（0.12〜2 秒）。積んであったおもりが全部終わってから描いたコマだけを素の時間にする
+    ///   （前は 0.06 秒待つだけで、1 コマが重い時は残りのおもりと重なった時間を素の時間にして、おもりがどんどん増えていた）
+    static var m1CleanFrom = 0.0
+    static var m1Window = 0.12
+    static let m1Period = 3.0
+    static let m1K = 4
     @Published var wireW = 1.8                                        // ワイヤー（網目の線）の太さ（画面の画素。Retina の 1 画素の線は細すぎて色が薄く見える）
     @Published var wireT = 0.0                                        // ワイヤーの透明度（0 そのまま・1 見えない）
     @Published var wireAuto = true                                    // 線の自動整理（ダイブ画面：密な線と遠い線を薄くして、遠い殻を溶かし、赤星・紫星までの視線を開ける）
@@ -1988,7 +2000,7 @@ final class HyperLabState: ObservableObject {
         .d("followDrift", \.followDrift), .b("diveBlend", \.diveBlend), .b("soundPhones", \.soundPhones), .d("soundRush", \.soundRush), .b("seeThrough", \.seeThrough),
         .d("soundRail", \.soundRail), .d("soundSong2", \.soundSong), .d("soundWind2", \.soundWind), .b("soundFar", \.soundFar), .d("soundFarK", \.soundFarK),
         .d("feelK", \.feelK), .b("airOn", \.airOn), .b("coaster", \.coaster), .b("dopplerOn", \.dopplerOn), .d("dopK", \.dopK), .d("meriK", \.meriK), .d("topK", \.topK),
-        .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
+        .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("m1Mode", \.m1Mode), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
         .d("soundPlace", \.soundPlace), .b("passOn", \.passOn), .b("noteOn", \.noteOn), .b("soundLayer", \.soundLayer), .d("soundBass", \.soundBass),
         .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .i("diveRot", \.diveRot), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),

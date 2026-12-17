@@ -213,7 +213,7 @@ extension HyperLabRenderer {
         e.setDepthStencilState(ghost ? depthAlways : depthWrite)       // ghost：前の物にかくれていても描く（うすく透かす）
         tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// 右：x・y・z・w の 4 本の軸を、殻と同じ 4D の回転・遠近で写す（4D の直線は遠近で写しても直線）
     func axis4(_ k: Int, _ s: Double) -> SIMD3<Double> {
@@ -360,7 +360,7 @@ extension HyperLabRenderer {
         // y：周辺減光とコントラスト（ダイブで寄るほど。黒をより黒く・端を暗く）、z：横÷縦
         var k = SIMD4<Float>(Float(diveMirror), Float(Self.diveEase(dvT).1), Float(src.width) / Float(max(1, src.height)), 1)
         f.setRenderPipelineState(mirPipe); f.setFragmentTexture(src, index: 0); f.setFragmentBytes(&k, length: 16, index: 0)
-        f.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); f.endEncoding()
+        f.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3); f.endEncoding()
     }
     /// 札を 1 枚：c を真ん中に、いつも画面に向く板で（大きさは画面の上でだいたい同じに。k で倍率）
     func drawLabel(_ e: MTLRenderCommandEncoder, _ s: String, _ col: SIMD3<Float>, _ c: SIMD3<Double>, k: Double = 1, math: Bool = true, serif: Bool = false) {
@@ -371,7 +371,7 @@ extension HyperLabRenderer {
         func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
         var q = [lv(c - rx - uy, [0, 1]), lv(c + rx - uy, [1, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx - uy, [0, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx + uy, [0, 0])]
         e.setVertexBytes(&q, length: MemoryLayout<HLLabelVert>.stride * 6, index: 0); e.setFragmentTexture(tex, index: 0)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
     func tickGlint(_ eye: SIMD3<Double>, _ Rv: SIMD3<Double>, _ Uv: SIMD3<Double>, _ key: SIMD3<Double>) -> Float {
         let now = nowT, dt = max(0, min(0.1, now - glintLast)); glintLast = now
@@ -529,14 +529,14 @@ extension HyperLabRenderer {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthAlways)
             tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         if !ctri.isEmpty {                                              // 光の極・目印（足し合わせ）
             e.setRenderPipelineState(cometPipe); e.setDepthStencilState(depthAlways)
             ctri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ctri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: ctri.count)
         }
         e.setRenderPipelineState(lbPipe); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         let lk = side == .right && dvT > 0 ? 0.5 : 0.7                // 寄っている間も名前を（小さく）。目印の番号はこの大きさ
@@ -564,7 +564,7 @@ extension HyperLabRenderer {
                 e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthAlways)
                 glow.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: glow.count)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: glow.count)
             }
             drawAxisTris(e, u0, ghost, depthTest: false, flat: true, ghost: true)
         }
@@ -665,7 +665,7 @@ extension HyperLabRenderer {
             func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
             var q = [lv(c - rxD - uyD, [0, 1]), lv(c + rxD - uyD, [1, 1]), lv(c + rxD + uyD, [1, 0]), lv(c - rxD - uyD, [0, 1]), lv(c + rxD + uyD, [1, 0]), lv(c - rxD + uyD, [0, 0])]
             e.setVertexBytes(&q, length: MemoryLayout<HLLabelVert>.stride * 6, index: 0); e.setFragmentTexture(tex, index: 0)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
     }
     /// 平面で切る：平面の向きと位置を定数へ（左右とも。くさびは右だけ、別に）。画面に固定は手前・右・上、物体に固定は x・y・z（左は球と一緒に傾く）
@@ -933,7 +933,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(buf, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// えぐれ面の断面：えぐる球の球面（超球の絵の中）の 1 升ごとに、そこへ写る超球の点（4D の遠近を逆にたどる。表 w′ 大・裏 w′ 小の 2 つ）を求め、
     ///   その点が殻（物体の w ＝ 一定の球面）のそばなら殻の色、あいだなら すき間の色で塗る。殻はうすい膜なので、この面が「玉ねぎの輪切り」の断面になる
@@ -1000,7 +1000,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(buf, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// クレーター（3D でえぐった球面）と殻のぶつかる輪：殻ごとに、えぐる球面の上で 殻の高さ（物体の w の角度 θ）が その殻の θ になる線。
     ///   えぐる球面を升目に分け、升の辺で θ が殻をまたぐ所を 二分探しでぴったり求めて（なめらか）、辺の番号でつないで線にする。
@@ -1284,7 +1284,7 @@ extension HyperLabRenderer {
             guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
             e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         draw(glow, tunAddPipe, depthRead); draw(core, tunAddPipe, depthRead)
     }
@@ -1401,7 +1401,7 @@ extension HyperLabRenderer {
                 guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
                 e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
                 e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
             }
             draw(solid, alphaPipe, depthWrite); draw(glass, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
             return
@@ -1439,7 +1439,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(tunAddPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(buf, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// 三日月切りの「つのの輪」：明暗の境目（v·s ＝ 0）と見えるふち（w′ ＝ 0）が交わる大円（2 枚の境目の芯）。
     ///   3D の月の 2 つのつのが、4D では この輪になる。光る金色の細い輪で
@@ -1456,7 +1456,7 @@ extension HyperLabRenderer {
             e.setRenderPipelineState(pipe!); e.setDepthStencilState(depthAlways)
             tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
     }
     func drawWedgeFaces(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
@@ -1517,7 +1517,7 @@ extension HyperLabRenderer {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(write ? depthWrite : depthRead)
             tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
     }
     /// 線（半径 rr の超球面の上の点の列）を、d の側（p·d ≧ 0）だけに切り分ける。またぐ所は 境目の点を足す
@@ -1627,7 +1627,7 @@ extension HyperLabRenderer {
             guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
             e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         draw(solid, alphaPipe, depthWrite); draw(glass, alphaPipe, depthRead); draw(glow, tunAddPipe, depthRead)
         if look == 9 || look == 10 || look == 12 {
@@ -1746,7 +1746,7 @@ extension HyperLabRenderer {
             for pass in [0, 1] {
                 sl.k = SIMD4(5, Float(pass), Float(Self.meshM0(n)) * (st.gridPoleZ ? -1 : 1), 0)
                 e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
             }
         }
         // ふち：芯の面の大円（2 枚の切り口がつながる所）をうっすら
@@ -1758,7 +1758,7 @@ extension HyperLabRenderer {
         if let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) {
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthWrite); e.setVertexBuffer(buf, offset: 0, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
     }
     /// 4D で切る（右）：見る人に固定の超平面 w′ ＝ c（c ＝ cutPos × R）と超球の切り口。切り口は半径 √(R² − c²) の球（2 次元球面）で、
@@ -1797,7 +1797,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthWrite)
         tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// 4D で切る（左）：アナロジー。見る人に固定の平面（右の切る向きに当たる軸 ＝ c）の円盤と、輪（円）がそれを貫く点（2 点ずつ）。
     ///   右の「殻（球）∩ 超平面 ＝ 円」に当たるのが、左の「輪（円）∩ 平面 ＝ 2 点」
@@ -1898,7 +1898,7 @@ extension HyperLabRenderer {
                 }
                 e.setVertexBytes(&u2, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u2, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&s2, length: MemoryLayout<HLSlice>.stride, index: 2)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: sliceMeshCount)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: sliceMeshCount)
             }
         }
     }
@@ -1940,9 +1940,9 @@ extension HyperLabRenderer {
             let dim = tri.map { var t = $0; t.c.w *= 0.3; return t }
             let bufDim = dim.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
             e.setDepthStencilState(depthAlways); e.setVertexBuffer(bufDim, offset: 0, index: 0)   // 球にかくれた所も薄く
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: dim.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: dim.count)
             e.setDepthStencilState(depthRead); e.setVertexBuffer(buf, offset: 0, index: 0)        // 見えている所ははっきり
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         e.setRenderPipelineState(lbPipe); e.setDepthStencilState(depthAlways)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
@@ -1972,7 +1972,7 @@ extension HyperLabRenderer {
             func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
             var qv = [lv(cpos - rx - uy, [0, 1]), lv(cpos + rx - uy, [1, 1]), lv(cpos + rx + uy, [1, 0]), lv(cpos - rx - uy, [0, 1]), lv(cpos + rx + uy, [1, 0]), lv(cpos - rx + uy, [0, 0])]
             e.setVertexBytes(&qv, length: MemoryLayout<HLLabelVert>.stride * 6, index: 0); e.setFragmentTexture(tex, index: 0)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
     }
     /// 平面の点の凸包（反時計回り・Andrew の方法）
@@ -2229,7 +2229,7 @@ extension HyperLabRenderer {
         for pass in see ? [0, 1] : [1] {
             sl.k = SIMD4(Float(gap), Float(pass), kz, kw)
             e.setFragmentBytes(&sl, length: MemoryLayout<HLSlice>.stride, index: 2)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         walkOnFace()
     }
@@ -2468,7 +2468,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)   // 宇宙の明るい殻の上でも色が白く飛ばないよう、足し合わせにしない
         e.setVertexBuffer(buf, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     func drawSlicePlane2(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         let R = Self.R, c = st.cutPos * R, lr = leftRot(), (eye, Rv, Uv, _) = camBasis()
@@ -2507,7 +2507,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthAlways)
         tri.withUnsafeBytes { bb in if let buf = device.makeBuffer(bytes: bb.baseAddress!, length: bb.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
     }
     /// 宇宙の背景の絵：画面の大きさ（左は 2 倍で描くので、その半分）で 1 度だけ作る
     func spaceBackground(_ sz: CGSize) -> MTLTexture? {
@@ -2520,7 +2520,7 @@ extension HyperLabRenderer {
         let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = tex; rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
         guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return nil }
         var k = SIMD4<Float>(Float(Double(w) / Double(h)), 0, 0, 0)
-        e.setRenderPipelineState(bgMakePipe); e.setFragmentBytes(&k, length: 16, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+        e.setRenderPipelineState(bgMakePipe); e.setFragmentBytes(&k, length: 16, index: 0); e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
         cb.commit()                                                     // この後で積む絵より先に GPU で描かれる（同じ列）
         bgTex2 = bgTex; bgTex = tex
         return tex
@@ -2543,7 +2543,7 @@ extension HyperLabRenderer {
         e.setRenderPipelineState(starPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&uu, length: MemoryLayout<HLUni>.stride, index: 1)
         e.setVertexBytes(&hh, length: MemoryLayout<HLRight>.stride, index: 2); e.setVertexBytes(&k, length: 16, index: 3)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slice ? all : all / step)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slice ? all : all / step)
     }
     func drawLightWrap(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.lightWrap, side == .right, !overview, !diveWipe, dvT == 0, st.walk, let src = wsrc else { return }
@@ -2604,7 +2604,7 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
     /// 光のゴースト（左の球。2 次元のたとえ）：カタ極から出た光を、球の表面に広がる光の輪で見せる。
     ///   輪は赤道でいちばん大きくなり、アナ極で 1 点に集まって、また広がりながらカタ極へ戻る（1 周）。
@@ -2787,7 +2787,7 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
     /// レンズフレア：天の川（さんぽと同じ y・z の大きな円）が画面に入ると、帯の上で画面の真ん中にいちばん近い所を光の元にして、
     ///   そこに光のにじみ、画面の真ん中をはさんだ反対側へ光の輪（色つき）が並び、横に光の筋。真ん中に近いほど強く、端から出ると消える。
@@ -2825,7 +2825,7 @@ extension HyperLabRenderer {
         vs.withUnsafeBytes { b in e.setVertexBytes(b.baseAddress!, length: b.count, index: 0) }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vs.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: vs.count)
     }
     /// 視点：左は正面（+z の 5.5 から、北極が手前）。右は正面から、ドラッグで回した向き
     /// 画面（観察者）の向きを超球の元の座標へ戻して、手前を向いている経度（ウェブ版の viewerPhi。SphereGeometry：x ＝ −cosφ·sinθ、z ＝ sinφ·sinθ）
@@ -2973,7 +2973,7 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
     /// 超球ラン（ダイブ画面）：通った道を金色の線で。古い所ほど薄く、中心を抜けて反対側へ続く
     func drawRunLine(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
@@ -3003,7 +3003,7 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
     /// 芯の近道レース（B⁴Lab）：同じ速さの 2 つの光が、出発点 p から真裏の −p まで競走する。
     ///   ピンク：表面（S³）の大円を半周（長さ πR）。金：芯をまっすぐ（長さ 2R）。道の全体は細くうすく、通った所は太く、先頭に光の玉。
@@ -3030,9 +3030,9 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(0, 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)      // 大きな光：上にのせる
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)      // 大きな光：上にのせる
         e.setRenderPipelineState(cometPipe)
-        e.drawPrimitives(type: .triangle, vertexStart: 6, vertexCount: 6)      // 小さな光：足し合わせ
+        e.hlDraw(type: .triangle, vertexStart: 6, vertexCount: 6)      // 小さな光：足し合わせ
     }
     func drawRace(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard side == .right, !overview, st.raceOn else { return }
@@ -3053,8 +3053,8 @@ extension HyperLabRenderer {
             e.setRenderPipelineState(alphaPipe)
             tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
             e.setVertexBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.setDepthStencilState(depthAlways); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
-            e.setDepthStencilState(depthRead); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.setDepthStencilState(depthAlways); e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.setDepthStencilState(depthRead); e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         var v: [HLCometVert] = []
         let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
@@ -3070,7 +3070,7 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
         // 道の長さの札：芯の道は真ん中（＝中心）の横、表面の道は真ん中の外がわ
         var side2: SIMD3<Double> = simd_cross(goal - start, eye - ctr)
         let sl = simd_length(side2); side2 = sl > 1e-9 ? side2 / sl : Uv
@@ -3110,6 +3110,6 @@ extension HyperLabRenderer {
         v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
         var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
         e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
     }
 }

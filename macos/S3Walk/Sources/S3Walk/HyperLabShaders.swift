@@ -337,7 +337,7 @@ inline float2 cutPH(float4 b, constant U& u, constant HR& h) {
     if (u.cut.x > 4.5 && u.cut.x < 5.5) { float4 v = h.m4 * (b * (1.0 - h.ms.w)); return float2(v[clamp(int(u.cut.y + 0.5), 0, 3)] - u.cut.w, 0.0); }
     return cutPQ(b, u.cut.w);
 }
-vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]], const device float4* lc [[buffer(3)]]) {
+inline O hrvBody(uint vid, const device float4* base, constant U& u, constant HR& h, const device float4* lc) {
     uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, L = vid / per, k = vid % per, i = k / M1, j = k % M1, o0 = L * per;
     float4 b = base[vid], v = h.m4 * b + h.tr; float3 P = hprojC(b, h);
     float3 a = hproj(base[o0 + min(M, i + 1) * M1 + j], h) - hproj(base[o0 + (i > 0 ? i - 1 : 0) * M1 + j], h);
@@ -378,6 +378,7 @@ vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], co
     o.c.a *= ballK(b, h) * coreK(b, h) * hzA(b, h);                                                           // 反射・斜めの濃さ・ふちも一緒に透かす（どれも不透明さを足すので、いちばんあとで。ふちだけ残らない）
     return o;
 }
+vertex O hrv(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]], const device float4* lc [[buffer(3)]]) { return hrvBody(vid, base, u, h, lc); }
 // ---- なめらかの「もやの玉」（丸ごと見る時）：殻を使わず、画素ごとに視線が玉の中を通る間の色を集める ----
 //   絵の中の点 P には、超球面の 2 つの点（4D の手前がわ・奥がわ）が重なっている。P ＝ v.xyz・S・C／（C − w）、|v| ＝ R を w について解くと
 //   （k²＋1）w² − 2k²C w ＋ k²C² − R² ＝ 0（k ＝ |P|／（S・C））。2 つの根が その 2 点。どちらも同じ重みで色（4 軸の色まぜ）を足して平均する。
@@ -689,6 +690,68 @@ vertex WO hrwv(uint vid [[vertex_id]], uint iid [[instance_id]], const device fl
     }
     return wideLine(ca, cb, cA, cB, Pa, Pb, qa, qb, vid, k, ba, bb);
 }
+// 網目の点ごとの計算を 1 回だけ（たぬおエンジン）：hshade・hprojC・cutPH の答えを点ごとに取っておく。
+//   線の 6 つの点がそれぞれ同じ計算をしていた（1 つの点を 4 本の線 × 3 回 ＝ 約 12 回）。h.ms.x（殻ごとの濃さ）は 1 にして、線を描く時にかける
+struct HC { float4 p; half4 c; float2 q; };                             // 32 バイト。p.xyz 場所・p.w ぼかし、c 色、q 断面カットの角度
+//   使う殻の点だけ（rg.x から rg.y 個）を計算する。入れ物は点の番号そのままの場所に書く
+kernel void hcache(uint t [[thread_position_in_grid]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]],
+                   const device float4* lc [[buffer(3)]], device HC* out [[buffer(4)]], constant uint2& rg [[buffer(5)]]) {
+    if (t >= rg.y) return;
+    uint vid = rg.x + t;
+    float3 P; float4 c; float ph, bl;
+    hshade(vid, base, h, lc, P, c, ph, bl);
+    out[vid].p = float4(P, bl); out[vid].c = half4(c); out[vid].q = cutPH(base[vid], u, h);
+}
+// hrwv と同じ線を、取っておいた点の答えで描く
+// 線の荷物を小さく（たぬおエンジン）：GPU にためこむ 1 点の値を 64 → 52 バイトに（色と太さ・ぼかしを half に）。場所・角度は float のまま
+struct WOC { float4 pos [[position]]; half4 c; float3 wp; float2 ph; float side; half2 hs; };
+inline WOC toC(WO o) { WOC r; r.pos = o.pos; r.c = half4(o.c); r.wp = o.wp; r.ph = o.ph; r.side = o.side; r.hs = half2(o.hw, o.sf); return r; }
+inline WO hrwvBody(uint vid0, uint iid, const device float4* base, constant U& u, constant HR& h, const device HC* hc, const device uint* idx, constant float4& k) {
+    // 帯（triangle strip）で描く時は vertexStart 100 から 4 つの点：0 A−・1 A＋・2 B−・3 B＋（wideLine の 6 点の並びの 0・1・2・5 と同じ角）
+    uint vid = vid0 >= 100 ? (vid0 == 103 ? 5u : vid0 - 100) : vid0;
+    uint ia = idx[iid * 2], ib = idx[iid * 2 + 1];
+    bool atB = vid == 2 || vid == 3 || vid == 5;
+    uint io = atB ? ib : ia;
+    HC o = hc[io];
+    float3 Po = o.p.xyz; float4 co = float4(o.c); co.a *= h.ms.x; float bo = o.p.w;
+    float3 Pa = atB ? hc[ia].p.xyz : Po, Pb = atB ? Po : hc[ib].p.xyz;
+    float4 cA = co, cB = co; float ba = bo, bb = bo;
+    float2 qo = o.q, qa = qo, qb = qo;
+    // 測るだけ（k.w）：1 線を全部描かない（頂点だけの重さ）・2 両はしとも見えない線（濃さ 0.003 未満）を描かない・3 ぼかしで太くしない・4 線を半分の太さに
+    if (k.w > 0.5 && k.w < 1.5) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, qa, qb, vid, k, ba, bb);
+    if (k.w > 1.5 && k.w < 2.5 && max(float(hc[ia].c.a), float(hc[ib].c.a)) * h.ms.x < 0.003) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, qa, qb, vid, k, ba, bb);
+    if (k.w > 2.5 && k.w < 3.5) { ba = 0.0; bb = 0.0; }
+    float4 kk = k; if (k.w > 3.5 && k.w < 4.5) kk.z *= 0.5;
+    if (h.n.w > 0.0 && holeRad(Pa, h) < 0.42 * h.n.w + 0.35) {
+        uint M = uint(h.r.y), M1 = M + 1, per = M1 * M1, S = uint(h.ey.w), o0 = (ia / per) * per, a = ia % per, c = ib % per, i0 = a / M1, j0 = a % M1, i1 = c / M1, j1 = c % M1;
+        uint ci = min(min(i0, i1) - min(i0, i1) % S, M - S), cj = min(min(j0, j1) - min(j0, j1) % S, M - S);
+        bool gone;
+        if (i0 == i1) gone = (i0 == 0 || cellIn(base, o0, i0 - S, cj, S, M1, h)) && (i0 >= M || cellIn(base, o0, i0, cj, S, M1, h));
+        else if (j0 == j1) gone = cellIn(base, o0, ci, j0 == 0 ? M - S : j0 - S, S, M1, h) && cellIn(base, o0, ci, min(j0, M - S), S, M1, h);
+        else gone = cellIn(base, o0, ci, cj, S, M1, h);
+        if (gone) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, qa, qb, vid, kk, ba, bb);
+    }
+    // 殻の半分だけ描く時（断面カットで手前を切った時は、殻を奥の半分・手前の半分の 2 回描く）：線がまるごと捨てる側なら、画素ごとに捨てる前に線ごと描かない。
+    //   手前 ＝ 中心とカメラを直径の両はしにした球の中（halfCut と同じ）。奥の半分の時は両はしが球の中なら全部中（球はふくらんでいる）。
+    //   手前の半分の時は、線分の球の中心にいちばん近い所も球の外なら全部外。どちらも画素ごとの答えと同じ（絵は変わらない）。k.w 9：しない（くらべる用）
+    if (u.hb.w > 0.5 && !(k.w > 8.5)) {
+        float3 m = 0.5 * (u.hb.xyz + u.eye.xyz); float r2 = 0.25 * length_squared(u.eye.xyz - u.hb.xyz);
+        bool gone;
+        if (u.hb.w < 1.5) gone = length_squared(Pa - m) < r2 * 0.999 && length_squared(Pb - m) < r2 * 0.999;
+        else { float3 d = Pb - Pa; float t = clamp(dot(m - Pa, d) / max(dot(d, d), 1e-12), 0.0, 1.0); gone = length_squared(Pa + d * t - m) > r2 * 1.001; }
+        if (gone) return wideLine(float4(0), float4(0), cA, cB, Pa, Pb, qa, qb, vid, kk, ba, bb);
+    }
+    float4 ca = u.mvp * float4(Pa, 1), cb = u.mvp * float4(Pb, 1);
+    if (h.fd.x > 0.0 && h.fd.w > 0.5 && ca.w > 1e-4 && cb.w > 1e-4) {
+        float cell = length((ca.xy / ca.w - cb.xy / cb.w) * 0.5) * h.ey.w, dense = mix(0.2 + 0.8 * smoothstep(0.03, 0.14, cell), 1.0, poleKeep(base[ia], h));
+        cA.a *= dense; cB.a *= dense;
+    }
+    return wideLine(ca, cb, cA, cB, Pa, Pb, qa, qb, vid, kk, ba, bb);
+}
+vertex WO hrwvC(uint vid0 [[vertex_id]], uint iid [[instance_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]],
+                const device HC* hc [[buffer(3)]], const device uint* idx [[buffer(4)]], constant float4& k [[buffer(5)]]) { return hrwvBody(vid0, iid, base, u, h, hc, idx, k); }
+vertex WOC hrwvS(uint vid0 [[vertex_id]], uint iid [[instance_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]],
+                 const device HC* hc [[buffer(3)]], const device uint* idx [[buffer(4)]], constant float4& k [[buffer(5)]]) { return toC(hrwvBody(vid0, iid, base, u, h, hc, idx, k)); }
 // 左など：線分 iid ＝ 頂点 2 iid と 2 iid ＋ 1（HLVert の並び）
 vertex WO segwv(uint vid [[vertex_id]], uint iid [[instance_id]], constant V* vs [[buffer(0)]], constant U& u [[buffer(1)]], constant float4& k [[buffer(5)]]) {
     V a = vs[iid * 2], b = vs[iid * 2 + 1];
@@ -704,7 +767,7 @@ inline bool cut3D(float3 p, constant U& u) {
     a -= 2.0 * M_PI_F * floor((a + M_PI_F) / (2.0 * M_PI_F));
     return (abs(a) < abs(u.cut.z)) != (u.cut.z < 0.0);
 }
-fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) {
+inline float4 wlfBody(WO in, constant U& u) {
     if (halfCut(in.wp, u)) discard_fragment();
     if (u.cut.x > 7.5) { if (moonCut(in.ph, in.wp, u)) discard_fragment(); }   // 三日月切り
     else if (u.cut.x > 5.5) { if (cut3D(in.wp, u)) discard_fragment(); }   // 3D のくさび
@@ -720,6 +783,11 @@ fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) {
     if (in.sf > 0.01) a = a * a * (3.0 - 2.0 * a);
     if (a <= 0.0) discard_fragment();
     return moonTone(float4(in.c.rgb, in.c.a * a * haloK(in.pos.xy, u) * sightK(in.pos.xy, in.wp, u)), in.ph, in.wp, u);
+}
+fragment float4 wlf(WO in [[stage_in]], constant U& u [[buffer(1)]]) { return wlfBody(in, u); }
+fragment float4 wlfC(WOC in [[stage_in]], constant U& u [[buffer(1)]]) {
+    WO o; o.pos = in.pos; o.c = float4(in.c); o.wp = in.wp; o.ph = in.ph; o.side = in.side; o.hw = float(in.hs.x); o.sf = float(in.hs.y);
+    return wlfBody(o, u);
 }
 // 名前の札：文字の絵（色・ふちどり済み、アルファを掛けてある）を、いつも画面に向く板に貼る。奥行きは見ない（いつも見える）
 struct LVert { float4 p; float4 uv; };
@@ -1533,4 +1601,52 @@ inline float4 hlfBody(O in, constant U& u) {
     return lightHL(in.n, in.wp, in.c, max(max(dxy.x, dxy.y), dxy.z), u);
 }
 fragment float4 hlf(O in [[stage_in]], constant U& u [[buffer(1)]]) { return moonTone(hlfBody(in, u), in.ph, in.wp, u); }   // 三日月切りの太陽の光で塗る
+// M1 モード：網目の線を殻の面の中で描く（線の帯を描かない）。網目の線は面と同じ点を通る（M1 モードは線の曲がり＝面の細かさ）ので、
+//   面の画素が網目の (i, j) を知っていれば、緯線（i が S おき）・経線（j が S おき）・升の斜め（i − j が S おき）までの画素の距離がわかる。
+//   線の色・ぼかしは網目の点の答え（hc）をそのまま使い、帯と同じ太さ・ふちのやわらかさで、面の上に重ねた色を 1 回で返す（重ね方の式は同じ）
+struct OF { float4 pos [[position]]; float3 n; float3 wp; float4 c; float2 ph; float hole [[flat]]; float2 g; float4 lc; float lb; float pk; };
+vertex OF hrvF(uint vid [[vertex_id]], const device float4* base [[buffer(0)]], constant U& u [[buffer(1)]], constant HR& h [[buffer(2)]], const device float4* lc [[buffer(3)]],
+               const device HC* hc [[buffer(6)]], constant float4& fk [[buffer(7)]]) {
+    O b = hrvBody(vid, base, u, h, lc);
+    OF o; o.pos = b.pos; o.n = b.n; o.wp = b.wp; o.c = b.c; o.ph = b.ph; o.hole = b.hole;
+    uint M = uint(h.r.y), M1 = M + 1, k = vid % (M1 * M1);
+    o.g = float2(float(k / M1), float(k % M1));
+    HC q = hc[vid]; o.lc = float4(q.c); o.lc.a *= fk.z; o.lb = q.p.w; o.pk = poleKeep(base[vid], h);
+    return o;
+}
+inline float fuseA(float e, float S, float w0, float sf) {
+    float2 gd = float2(dfdx(e), dfdy(e)); float gl = max(length(gd), 1e-6);
+    float d = abs(e / S - round(e / S)) * S / gl;                       // 線までの画素の距離
+    float a = clamp((w0 + 0.5 + sf * 0.5 - d) / (1.0 + sf), 0.0, 1.0);
+    if (sf > 0.01) a = a * a * (3.0 - 2.0 * a);
+    return a;
+}
+// ダイブ画面の「線の自動整理」（hrwvBody と同じ）：線で囲まれた升が画面の上で小さい所は薄く。升の画面の大きさは、網目の (i, j) の画素あたりの変わり方の逆から
+inline float fuseDense(float2 st, float2 vp, float ew, float pk) {
+    float cell = length(st / vp) * ew;
+    return mix(0.2 + 0.8 * smoothstep(0.03, 0.14, cell), 1.0, pk);
+}
+fragment float4 hlfF(OF in [[stage_in]], constant U& u [[buffer(1)]], constant float4& fk [[buffer(7)]], constant float4& fk2 [[buffer(8)]]) {
+    O b; b.pos = in.pos; b.n = in.n; b.wp = in.wp; b.c = in.c; b.ph = in.ph; b.hole = in.hole;
+    float4 f = moonTone(hlfBody(b, u), in.ph, in.wp, u);
+    float S = fk.x, bl = max(in.lb, 0.0), w0 = fk.y * (1.0 + 5.0 * bl), sf = (fk.y + 1.5) * 3.0 * bl;
+    float ai = fuseA(in.g.x, S, w0, sf), aj = fuseA(in.g.y, S, w0, sf), ad = fuseA(in.g.x - in.g.y, S, w0, sf);
+    float di = 1.0, dj = 1.0, dd = 1.0;
+    if (fk2.z > 0.5) {
+        float2 gx = dfdx(in.g), gy = dfdy(in.g); float det = gx.x * gy.y - gy.x * gx.y;
+        if (abs(det) > 1e-12) {
+            float2 si = float2(gy.y, -gx.y) / det, sj = float2(-gy.x, gx.x) / det;   // (i, j) が 1 進む時の画素の動き
+            di = fuseDense(sj, fk2.xy, fk2.w, in.pk); dj = fuseDense(si, fk2.xy, fk2.w, in.pk); dd = fuseDense(si + sj, fk2.xy, fk2.w, in.pk);
+        }
+    }
+    float la0 = in.lc.a;
+    float cov = 1.0 - (1.0 - la0 * ai * di) * (1.0 - la0 * aj * dj) * (1.0 - la0 * ad * dd);   // 交わる所は 2 本ぶん重ねたのと同じ濃さ
+    float4 l = moonTone(float4(in.lc.rgb, cov * haloK(in.pos.xy, u) * sightK(in.pos.xy, in.wp, u)), in.ph, in.wp, u);
+    float la = clamp(l.a, 0.0, 1.0), fa = clamp(f.a, 0.0, 1.0), A = 1.0 - (1.0 - fa) * (1.0 - la);
+    if (A <= 1e-5) discard_fragment();
+    float3 fc = clamp(f.rgb, 0.0, 1.0), lcc = clamp(l.rgb, 0.0, 1.0);   // 画面の色は重ねる前に 0〜1 に切られる（てかりの 1 をこえる明るさ）。同じ順で
+    // 色に濃さを掛けた形で返す（重ね方：src ＋ dst ×（1 − a））。fk.w 2：光の線（宇宙の姿など）は線を足し合わせ（面を塗ってから線を足したのと同じ）
+    if (fk.w > 1.5) return float4(fc * fa + lcc * la, fa);
+    return float4(fc * fa * (1.0 - la) + lcc * la, A);        // 面を塗ってから線を重ねたのと同じ色
+}
 """

@@ -140,6 +140,7 @@ final class VideoExport: ObservableObject {
             if let src = b.floatChannelData, let dst = c.floatChannelData {
                 if b.format.isInterleaved { dst[0].update(from: src[0], count: n * ch) } else { for k in 0..<ch { dst[k].update(from: src[k], count: n) } }
             }
+            if t.isSampleTimeValid { Self.setST(c, t.sampleTime) }             // 音を別々に書き出す時、チリンの音と標本の時刻で合わせる
             // 音の時刻：最初の 1 回だけ時計で決めて、あとは音の長さを足していく（時刻のずれ・飛びが起きない）
             let now = t.isHostTimeValid ? AVAudioTime.seconds(forHostTime: t.hostTime) : CACurrentMediaTime()
             let len = Double(c.frameLength) / c.format.sampleRate
@@ -157,7 +158,30 @@ final class VideoExport: ObservableObject {
                 }
             }
         }
+        // チリンの音だけ（空間オーディオの響きを付けたあと）：音を別々に書き出す時に、全体から引いて効果音とチャイムに分ける
+        HyperSound.shared.tapChime { [weak self] b, t in
+            guard let self, self.stemsOn, self.recording || (self.keepLast && self.ringMoving), t.isSampleTimeValid, let c = Self.copyBuf(b) else { return }
+            let st = t.sampleTime, rec = self.recording, keep = Int64((self.ringKeep + 20) * b.format.sampleRate)
+            self.aq.async {
+                self.chimeChunks.append((st, c))
+                if !rec, let last = self.chimeChunks.last?.st, let f = self.chimeChunks.first, f.st < last - keep - Int64(2 * b.format.sampleRate) {
+                    self.chimeChunks.removeFirst(self.chimeChunks.prefix { $0.st < last - keep }.count)
+                }
+            }
+        }
     }
+    fileprivate static func copyBuf(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength) else { return nil }
+        c.frameLength = b.frameLength
+        let n = Int(b.frameLength), ch = Int(b.format.channelCount)
+        if let src = b.floatChannelData, let dst = c.floatChannelData {
+            if b.format.isInterleaved { dst[0].update(from: src[0], count: n * ch) } else { for k in 0..<ch { dst[k].update(from: src[k], count: n) } }
+        }
+        return c
+    }
+    private static var stKey: UInt8 = 0
+    fileprivate static func setST(_ b: AVAudioPCMBuffer, _ st: Int64) { objc_setAssociatedObject(b, &stKey, NSNumber(value: st), .OBJC_ASSOCIATION_RETAIN) }
+    fileprivate static func stOf(_ b: AVAudioPCMBuffer) -> Int64? { (objc_getAssociatedObject(b, &stKey) as? NSNumber)?.int64Value }
 
     // ---- ① 記録 ----
     /// 止めるタイマー（分。0 はなし）：書き出しの記録も、画面の録画も、時間が来たら止める（止め忘れても大丈夫なように）
@@ -233,6 +257,12 @@ final class VideoExport: ObservableObject {
     //   止まっている間は数えない（含めない）。途切れ（アナ極へ戻る・遠くへ飛ぶ）があったら、そこから先だけにする。跡が消えただけなら続ける（1 周で跡を消す時も、周をまたいで覚える）
     @Published var keepLast = UserDefaults.standard.object(forKey: "s3walk.export.keepLast") as? Bool ?? true { didSet { UserDefaults.standard.set(keepLast, forKey: "s3walk.export.keepLast"); if !keepLast { ringClear(nil) } } }
     @Published private(set) var ringSeconds = 0.0
+    /// 音も別々のファイルに（効果音・チャイムの WAV。動画の 0 秒から、同じ長さ）。録画した音（再生しながら・直前の走り・動画を作る）で使える
+    @Published var stemsOn = UserDefaults.standard.object(forKey: "s3walk.export.stems") as? Bool ?? false { didSet { UserDefaults.standard.set(stemsOn, forKey: "s3walk.export.stems"); if !stemsOn { aq.async { self.chimeChunks = [] } } } }
+    private var chimeChunks: [(st: Int64, b: AVAudioPCMBuffer)] = []       // チリンだけの音（標本の時刻つき。音の糸 aq の上で）
+    private var stemFx: AVAudioFile? = nil
+    private var stemCh: AVAudioFile? = nil
+    private var stemCur: Int64 = 0, stemHit = 0, stemMiss = 0, stemNone = 0, stemNote: String? = nil, stemURLs: [URL] = []
     @Published var keepMin = UserDefaults.standard.object(forKey: "s3walk.export.keepMin") as? Int ?? 5 { didSet { UserDefaults.standard.set(keepMin, forKey: "s3walk.export.keepMin"); ringKeep = Double(keepMin) * 60 } }   // 裏で覚える長さ（分。上限 10 分）
     fileprivate lazy var ringKeep = Double(keepMin) * 60
     @Published var lastLen = UserDefaults.standard.object(forKey: "s3walk.export.lastLen") as? Double ?? 30 { didSet { UserDefaults.standard.set(lastLen, forKey: "s3walk.export.lastLen") } }   // 直前の書き出しの長さ：秒。−1・−2 は 1 周・2 周ぶん
@@ -374,6 +404,19 @@ final class VideoExport: ObservableObject {
         iOut = 0; fadeNow = gen == nil && recFade; introN = diveIn ? Self.introFrames : 0
         if liveRun { nOut = Int.max / 2 } else { countOut() }               // プロキシは走り終わるまでコマ数が決まらない
         jRec = 0; trail = []; appliedTo = -1; aIdx = 0; inFlight = 0; failed = false; if pass != 2 { dropN = 0 }
+        if pass != 2 { wq.sync { stemFx = nil; stemCh = nil; stemCur = 0; stemHit = 0; stemMiss = 0; stemNone = 0; stemNote = nil }; stemURLs = [] }
+        #if os(macOS)
+        if stemsOn, pass != 2, gen == nil, ai != nil, let fmt = audioFormat {     // 音を別々に（効果音・チャイム）：動画と同じ名前で横に
+            let base = u.deletingPathExtension().lastPathComponent, dir = u.deletingLastPathComponent()
+            let fu = dir.appendingPathComponent(base + "_効果音.wav"), cu = dir.appendingPathComponent(base + "_チャイム.wav")
+            let set: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: fmt.sampleRate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 24,
+                                      AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
+            if let a = try? AVAudioFile(forWriting: fu, settings: set, commonFormat: .pcmFormatFloat32, interleaved: false),
+               let c = try? AVAudioFile(forWriting: cu, settings: set, commonFormat: .pcmFormatFloat32, interleaved: false) {
+                wq.sync { stemFx = a; stemCh = c }; stemURLs = [fu, cu]
+            }
+        }
+        #endif
         colKey = nil; colPrev = nil; colOld = nil; colFade = 0; fullPrev = nil; fullOld = nil; fullFade = 0
         let al = aq.sync { aFed = audio.count; return audio }, makingSound = gen != nil && genSnd != nil; var intro: [(AVAudioPCMBuffer, Double)] = []                       // ダイブインの間の音：寄っていくのに合わせて、風の音がだんだん大きくなる
         if introN > 0, !second, let fmt = gen != nil ? genAFmt : audioFormat {
@@ -802,6 +845,71 @@ final class VideoExport: ObservableObject {
         s.paneDive = a.pane                                                // 左の窓が入れかわるまで、地図の見え方を保つ
     }
     /// 音：書き出した絵の時刻より少し先まで、記録した音を足す
+    /// （書く糸の上で）音を別々に：効果音 = 全体 − チリン、チャイム = チリン。動画の時刻 tv の所に置く（すき間は無音・重なりは捨てる）
+    private func writeStems(_ b: AVAudioPCMBuffer, _ tv: Double, _ g: Float) {
+        guard let fx = stemFx, let chf = stemCh, let src = b.floatChannelData, !b.format.isInterleaved else { return }
+        let fmt = fx.processingFormat, sr = fmt.sampleRate, n = Int(b.frameLength), ch = Int(b.format.channelCount)
+        guard abs(b.format.sampleRate - sr) < 1, n > 0 else { return }
+        let target = Int64((tv * sr).rounded())
+        if target > stemCur { stemZeros(Int(target - stemCur)) }
+        let skip = Int(max(0, stemCur - target))
+        guard skip < n else { return }
+        let m = n - skip
+        var cv: [[Float]]? = nil
+        if let st = Self.stOf(b) { let r = chimeSamples(st, n); cv = r.v; if r.got >= n * 9 / 10 { stemHit += 1 } else { stemMiss += 1 } } else { stemNone += 1 }
+        guard let ob = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(m)), let cb = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(m)),
+              let od = ob.floatChannelData, let cd = cb.floatChannelData else { return }
+        ob.frameLength = AVAudioFrameCount(m); cb.frameLength = AVAudioFrameCount(m)
+        for c in 0..<2 {
+            let s = src[min(c, ch - 1)]
+            for i in 0..<m {
+                let x: Float = (cv?[c][skip + i] ?? 0) * g
+                od[c][i] = s[skip + i] - x; cd[c][i] = x
+            }
+        }
+        try? fx.write(from: ob); try? chf.write(from: cb); stemCur += Int64(m)
+    }
+    private func stemZeros(_ k: Int) {
+        var left = k
+        while left > 0 {
+            let m = min(left, 8192)
+            guard let fx = stemFx, let chf = stemCh, let z = AVAudioPCMBuffer(pcmFormat: fx.processingFormat, frameCapacity: AVAudioFrameCount(m)) else { return }
+            z.frameLength = AVAudioFrameCount(m)
+            if let d = z.floatChannelData { for c in 0..<Int(z.format.channelCount) { d[c].update(repeating: 0, count: m) } }
+            try? fx.write(from: z); try? chf.write(from: z); stemCur += Int64(m); left -= m
+        }
+    }
+    /// チリンだけの音を、標本の時刻 st0 から n 個（左右 2 本）。got：見つかった標本の数
+    private func chimeSamples(_ st0: Int64, _ n: Int) -> (v: [[Float]], got: Int) {
+        var v = [[Float]](repeating: [Float](repeating: 0, count: n), count: 2), got = 0
+        let cs = aq.sync { chimeChunks }
+        var lo = 0, hi = cs.count
+        while lo < hi { let mid = (lo + hi) / 2; if cs[mid].st + Int64(cs[mid].b.frameLength) <= st0 { lo = mid + 1 } else { hi = mid } }
+        var k = lo
+        while k < cs.count, cs[k].st < st0 + Int64(n) {
+            let cst = cs[k].st, cb = cs[k].b, cl = Int64(cb.frameLength)
+            if let d = cb.floatChannelData, !cb.format.isInterleaved {
+                let chn = Int(cb.format.channelCount), a = max(st0, cst), e = min(st0 + Int64(n), cst + cl)
+                if e > a {
+                    for c in 0..<2 { let s = d[min(c, chn - 1)]; for x in a..<e { v[c][Int(x - st0)] = s[Int(x - cst)] } }
+                    got += Int(e - a)
+                }
+            }
+            k += 1
+        }
+        return (v, got)
+    }
+    /// 音を別々に：動画の長さまで無音で埋めて閉じる
+    private func closeStems() {
+        guard let fx = stemFx else { return }
+        let sr = fx.processingFormat.sampleRate, want = Int64((Double(iOut) / 60 * sr).rounded())
+        if want > stemCur { stemZeros(Int(want - stemCur)) }
+        let len = Double(stemCur) / sr
+        stemFx = nil; stemCh = nil
+        let tot = stemHit + stemMiss
+        print("音を別々に：チリンが合った \(stemHit)・合わなかった \(stemMiss)・チリンなし（ダイブインなど） \(stemNone)・長さ \(len) 秒・動画 \(Double(iOut) / 60) 秒")
+        stemNote = String(format: "\n音も別々に保存しました（効果音・チャイムの WAV・%.2f 秒）", len) + (stemMiss > 0 ? String(format: "。チャイムが取れなかった所 %.0f%%", Double(stemMiss) / Double(max(1, tot)) * 100) : "")
+    }
     private func feedAudio(upTo tRel: Double) { wq.async { self.pumpAudio(upTo: tRel) } }
     /// （書く糸の上で）受け取れる間、記録した音を tRel 秒まで足す
     private func pumpAudio(upTo tRel: Double) {
@@ -812,10 +920,13 @@ final class VideoExport: ObservableObject {
             if tv > tRel { break }
             aIdx += 1
             if tv < 0 || (aIdx > introCount && tv < introSec) { continue }  // ダイブインの音と重なる所は、はじめの走りの音を飛ばす
+            var gS: Float = 1
             if fadeNow, pass != 2, let d = b.floatChannelData {            // 2 本目は 1 本目で弱めた音をそのまま使う                       // 自動の記録：音も絵と一緒にフェード
                 let g = introN > 0 ? genTail(max(0, Int((t - t0) * 60))) : genBright(max(0, Int((t - t0) * 60))), inter = b.format.isInterleaved, ch = Int(b.format.channelCount), n = Int(b.frameLength) * (inter ? ch : 1)
                 if g < 0.999 { for c in 0..<(inter ? 1 : ch) { for i in 0..<n { d[c][i] *= g } } }
+                gS = Float(g)
             }
+            if stemFx != nil { writeStems(b, tv, gS) }
             if let sb = Self.sampleBuffer(b, CMTime(seconds: tv, preferredTimescale: CMTimeScale(b.format.sampleRate))) { ai.append(sb) }
         }
         // 記録した音を全部渡したら、音はおしまいと知らせる（そうしないと、音の先の絵を待たせてしまう）
@@ -829,6 +940,7 @@ final class VideoExport: ObservableObject {
         wq.async {
             self.aLive = false
             self.pumpAudio(upTo: .infinity)
+            self.closeStems()
             self.vIn?.markAsFinished(); if !self.audioDone { self.audioDone = true; self.aIn?.markAsFinished() }
             guard let wr = self.writer else { return }
             let n = self.nOut, u = self.url, note = self.note
@@ -839,6 +951,7 @@ final class VideoExport: ObservableObject {
                     let first = self.firstURL
                     self.clearRender(); self.progress = 1
                     self.saved(ok, err, n, u, note, first: first)
+                    if let sn = self.stemNote { self.message = (self.message ?? "") + sn; self.stemNote = nil }
                 }
             }
         }
@@ -869,10 +982,12 @@ final class VideoExport: ObservableObject {
         if wq.sync(execute: { inFlight }) > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.abortRender() }; return }
         wq.async {
             self.aLive = false; self.audioDone = true
+            self.stemFx = nil; self.stemCh = nil
             self.writer?.cancelWriting()
             let u = self.url
             DispatchQueue.main.async {
                 if let u { try? FileManager.default.removeItem(at: u) }       // この書き出しで作り始めたファイルだけ
+                if self.pass != 2 { for s in self.stemURLs { try? FileManager.default.removeItem(at: s) }; self.stemURLs = [] }
                 let first = self.firstURL, n = self.nOut
                 self.clearRender(); self.canceling = false; self.progress = 0
                 self.message = "書き出しを中止しました"
@@ -885,7 +1000,7 @@ final class VideoExport: ObservableObject {
         guard ok, let u else { message = (first.map { note + "ダイブの本は保存しました：\($0.path)\n" } ?? note) + "動画を書き出せませんでした：\(err)"; return }
         #if os(macOS)
         message = note + (dropN > 0 ? "\(dropN) コマ飛びました。\n" : "") + "動画を\(first == nil ? "" : " 2 本")作りました（16:9・\(outW)×\(outH)・60 コマ・\(n) コマ）：\(first.map { $0.path + "\n" } ?? "")\(u.path)"
-        if !CommandLine.arguments.contains("--exporttest") { NSWorkspace.shared.activateFileViewerSelecting([first, u].compactMap { $0 }) }
+        if !CommandLine.arguments.contains("--exporttest") { NSWorkspace.shared.activateFileViewerSelecting([first, u].compactMap { $0 } + stemURLs) }
         #else
         if let first { saved(true, "", n, first, note) }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
@@ -1649,6 +1764,10 @@ struct EasyExportRow: View {
             Picker("書き出し方", selection: $ez.method) { Text("再生しながら").tag(0); Text("プロキシ").tag(4); Text("再生せず").tag(1); Text("キャプチャ").tag(2); Text("テスト").tag(3) }.pickerStyle(.menu).disabled(busy)
                 .onChange(of: ez.method) { _, m in if (m == 1 && ez.view == 2) || (m == 2 && ez.view == 3) { ez.view = 0 } }
                 .help("再生しながら：走る動きと音を覚えて、終わったらテロップや座標ごと描き直す（いつもの書き出し）。プロキシ：走っている間は画面を粗くして、本物の動画を裏で描く（待ち時間が短くなる。動画の画質は落ちない）。再生せず：画面で走らせず、裏で動画にする（「両方」は使えない）。キャプチャ：画面をそのまま録る。テスト：録らずに同じ流れで走って、見え方だけ確かめる")
+            #if os(macOS)
+            Toggle("音も別々に（効果音・チャイムの WAV）", isOn: $ex.stemsOn).font(.caption).disabled(busy)
+                .help("動画と同じ名前で「_効果音.wav」「_チャイム.wav」も作る。動画の 0 秒から始まり、長さも同じ。「再生しながら」と「プロキシ」で使える")
+            #endif
             if ez.running {
                 HStack { ProgressView(value: ez.progress); Button("止める") { ez.cancel() } }
             } else {
@@ -1811,6 +1930,10 @@ struct RecordPanelButton: View {
                 Toggle("画面の文字も入れる（座標・周回・極の名前・見出し）", isOn: $ex.withText).disabled(ex.recording || ex.rendering)
                     .help("超球の窓の上に出ている文字（走行中の座標・周回・角度の読み・窓の見出し）と、さんぽの景色の極の点と名前を、画面と同じ見た目で動画にも描き込む")
                 Toggle("左上に小さく地図（ダイブ画面だけの時）", isOn: $ex.withMap).disabled(ex.recording || ex.rendering || (ex.layout != 0 && !ex.dual))
+                #if os(macOS)
+                Toggle("音も別々に書き出す（効果音・チャイムの WAV。編集ソフト用）", isOn: $ex.stemsOn).disabled(ex.recording || ex.rendering)
+                    .help("動画と同じ名前で「_効果音.wav」「_チャイム.wav」も作る。どちらも動画の 0 秒から始まり、長さも同じ。録画した音（再生しながら・直前の走り・動画を作る）で使える。「再生せず」は今はまだ")
+                #endif
                 Toggle("ダイブと超球の 2 本に書き出す（編集ソフト用）", isOn: $ex.dual).disabled(ex.recording || ex.rendering)
                     .help("同じ走りから、全面のダイブの本と超球の本を順に書き出す。コマも音もそろうので、編集ソフトで重ねて切りかえられる。レイアウトの設定は使わない。時間と容量は 2 倍")
                 Divider()

@@ -8,13 +8,37 @@ extension HyperLabRenderer {
     static func layerIndex(_ w: Double, _ layers: Int) -> Int { w.isFinite ? Int(((w + 1) / 2 * Double(max(1, layers))).rounded(.down)) : 0 }
     /// 音のズーム：ダイブの出入りでぱっと変わらないよう、0.7 秒ほどかけて追いかける（音のリゾルブ）
     static func soundFollow(_ z: Double, to: Double, _ dt: Double) -> Double { z + (to - z) * (1 - exp(-dt / 0.2)) }
+    /// 確かめ用（S3_SND_LOG）：1 秒ごとに、コマごとの速さ（ならす前）のゆれを書く。コマ数が少ない時に音が切れ切れになる原因さがし
+    static var sjN = 0, sjZero = 0, sjSum = 0.0, sjSq = 0.0, sjMin = 1e9, sjMax = 0.0, sjT = 0.0, sjDt = 0.0, sjSm = 0.0, sjSmSq = 0.0
+    static let sjPath = ProcessInfo.processInfo.environment["S3_SND_LOG"]
+    static func sndJitterLog(_ sp: Double, _ sm: Double, _ dt: Double) {
+        guard let p = sjPath else { return }
+        sjN += 1; if sp == 0 { sjZero += 1 }; sjSum += sp; sjSq += sp * sp; sjMin = min(sjMin, sp); sjMax = max(sjMax, sp); sjDt += dt; sjSm += sm; sjSmSq += sm * sm
+        let now = CACurrentMediaTime(); if now - sjT < 1 { return }; sjT = now
+        let n = Double(max(1, sjN)), m = sjSum / n, sd = max(0, sjSq / n - m * m).squareRoot()
+        let mm = sjSm / n, sds = max(0, sjSmSq / n - mm * mm).squareRoot()
+        let line = String(format: "速さのゆれ コマ %d・間隔 %.0f ms・コマごと 平均 %.3f ゆれ %.0f%%（最小 %.3f 最大 %.3f・止まり %d）・ならした後 ゆれ %.0f%%\n", sjN, sjDt / n * 1000, m, m > 1e-6 ? sd / m * 100 : 0, sjN > 0 ? sjMin : 0, sjMax, sjZero, mm > 1e-6 ? sds / mm * 100 : 0)
+        if let d = line.data(using: .utf8), let h = FileHandle(forWritingAtPath: p) { h.seekToEndOfFile(); h.write(d); h.closeFile() }
+        sjN = 0; sjZero = 0; sjSum = 0; sjSq = 0; sjMin = 1e9; sjMax = 0; sjDt = 0; sjSm = 0; sjSmSq = 0
+    }
+    /// 音の速さ：最近の進みの合計 ÷ その時間（コマごとの 進み ÷ 時間 だと、さんぽの窓とコマがずれる分だけガタガタする。
+    ///   コマ数が少ない時に 0 のコマ・2 倍のコマがまざって、風の音が切れ切れになった）。窓は 0.12 秒（60 fps）〜 0.3 秒（20 fps 以下）
+    static var sndWin: [(dt: Double, d: Double)] = []
+    static func windowSpeed(_ d: Double, _ dt: Double) -> Double {
+        sndWin.append((dt, d))
+        let span = max(0.12, min(0.3, dt * 6))
+        var t = 0.0, s = 0.0, keep = 0
+        for e in sndWin.reversed() { if t >= span { break }; t += e.dt; s += e.d; keep += 1 }
+        if sndWin.count > keep { sndWin.removeFirst(sndWin.count - keep) }
+        return t > 0 ? s / t : 0
+    }
     func tickSound(_ dt: Double) {
         let snd = HyperSound.shared
         guard st.soundOn && !HyperLabState.pauseNow && !st.stopHide else { if snd.running { snd.stop() }; return }   // 一時停止・停止の間は鳴らさない
         if !snd.running { snd.start(); sndPulseT = ProcessInfo.processInfo.systemUptime }
         var sp = 0.0
         if let w = (wsrc)?() {
-            if let p0 = sndPos, dt > 0 { let d = simd_length(w.pos - p0); sp = d > 0.5 ? 0 : d / dt }   // 飛んだ時（初めに戻した時など）は数えない
+            if let p0 = sndPos, dt > 0 { let d = simd_length(w.pos - p0); sp = Self.windowSpeed(d > 0.5 ? 0 : d, dt) }   // 飛んだ時（初めに戻した時など）は数えない
             sndPos = w.pos
             let ly = Self.layerIndex(w.pos.w, st.layers)
             if let l0 = sndLayer, l0 != ly, sndSpeed > 0.02, st.soundLayer { snd.layerPass() }
@@ -28,6 +52,7 @@ extension HyperLabRenderer {
             sndTurn += (tr - sndTurn) * (1 - exp(-dt * 4)); sndSwing += (sw - sndSwing) * (1 - exp(-dt * 6))
         }
         sndSpeed += (sp - sndSpeed) * (1 - exp(-dt * 6))
+        Self.sndJitterLog(sp, sndSpeed, dt)
         let trn = max(-1, min(1, sndTurn / 1.2))
         // 低音のゆらぎ：きついカーブの時と、走っている間にときどき（不定期に。続けて起きないよう 1.2 秒あける）
         let nowS = ProcessInfo.processInfo.systemUptime, feel = (sndSpeed / 1.4).squareRoot() * st.feelK, spd01 = min(1, feel)

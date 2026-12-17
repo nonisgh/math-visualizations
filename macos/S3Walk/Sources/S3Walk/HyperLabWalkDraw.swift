@@ -837,7 +837,7 @@ extension HyperLabRenderer {
                 else if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) }
             }
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         if !ctri.isEmpty {                                              // 光の彗星：足し合わせ（重なるほど明るく、白く飛ぶ）
             e.setRenderPipelineState(cometPipe); e.setDepthStencilState(depthAlways)
@@ -847,7 +847,7 @@ extension HyperLabRenderer {
             }
             var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), Float(st.cometSpd), 0, 0)   // y：彗星の速さ（派手さ）
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ctri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: ctri.count)
         }
         }
     }
@@ -1083,7 +1083,7 @@ extension HyperLabRenderer {
             guard !tri.isEmpty, let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
             e.setRenderPipelineState(pipe); e.setDepthStencilState(ds); e.setVertexBuffer(buf, offset: 0, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
         }
         // ふさがった球（黒）の裏がわにいる時も、うっすら透かして見せる
         let dimS: [HLVert] = solid.map { var t = $0; t.c.w *= 0.25; return t }, dimG: [HLVert] = glow.map { var t = $0; t.c.w *= 0.25; return t }

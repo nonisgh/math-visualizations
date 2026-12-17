@@ -922,6 +922,10 @@ extension HyperLabView {
                 Picker("静かさ", selection: $st.hyperQ) { Text("さんぽに合わせる").tag(0); Text("静か").tag(1); Text("高画質").tag(2) }
                     .pickerStyle(.segmented).hlw(280).font(.caption)
                     .help("この窓の描き方。さんぽに合わせる：さんぽの静かモードの時だけ静か。静か：いつも静か（コマ数を少し下げる。144Hz の画面なら 72 → 48。さんぽの景色の画面は 30 コマ。描く画素は減らさないので、色や線の見え方は変わらない）。高画質：さんぽが静かモードでも、この窓はいつもなめらかに")
+                Toggle("M1 モード", isOn: $st.m1Mode).hlToggle()
+                    .help("軽い描き方（見た目が少し変わる）：自分地図・下の地図の網目の曲がりを半分の細かさに、大きな画面・ダイブの網目の線の曲がりも半分に。線の本数・色・重ね方はそのまま。地図のコマは落とさない")
+                Toggle("M1 のつもり", isOn: $st.m1Sim).hlToggle()
+                    .help("確かめ用（覚えない）：GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいの速さかを見る。右上の数字が「M1 のつもり」の fps・GPU の時間（4 倍した目安）・このアプリのメモリに変わる。本物の M1 より少しきびしめの目安")
                 Picker("画質", selection: $st.quality) { Text("自動").tag(0); Text("高").tag(1); Text("中").tag(2); Text("低").tag(3) }
                     .pickerStyle(.segmented).hlw(190).font(.caption)
                     .help("描く画素の数。自動：コマ数が目標に届かない時は下げ、余裕が戻ったら上げる（なめらかさ優先）")

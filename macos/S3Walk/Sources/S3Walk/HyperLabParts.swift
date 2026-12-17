@@ -735,7 +735,7 @@ struct HLHandoffNote: View {
 }
 struct HLStatsLabel: View {
     @ObservedObject var stats: HLStats
-    var body: some View { Text(stats.text).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
+    var body: some View { Text(stats.text).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true) }   // 2 行（決まった幅に収まるよう、GPU から下の行へ）
 }
 /// パネルの 1 行：左に小さな見出し、右に関係のあるスイッチを横に並べる（はみ出したら次の行へ）
 struct HLRow<C: View>: View {

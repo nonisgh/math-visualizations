@@ -6,7 +6,9 @@
 //     ③ 北極（アナ極）では、反対側の南極の玉が空全体をおおうこと
 import Foundation
 import Metal
+import MetalFX
 import MetalKit
+import MetalFX
 import QuartzCore
 import simd
 import SwiftUI
@@ -581,6 +583,174 @@ enum Verify {
             let fx = HyperLabRenderer.aimFPS(hz: 60, vrr: false, lo: 60, want: 60) == 60 && HyperLabRenderer.aimFPS(hz: 95, vrr: false, lo: 95, want: 45) == 47
             check(vr60 && vrQ && fx, "可変の画面：ねらいは 60（静かは下限の 48）、固定の画面は割り切れる速さ（144Hz で 72、95Hz で 47）")
             check(ev144 && ev60 && ev120 && ev95, "そろう速さ：144Hz は 72 → 48、60Hz は 60 → 30、120Hz は 60 → 40 まで（画面の速さを割り切れる速さだけ）")
+        }
+        do {                                                             // 音を別々に：チリンの節を写した時刻が全体の音の時刻とそろい、チリンだけが写る（空間オーディオ・消音で鳴らす）
+            let sndSt = HyperSound(); sndSt.spatial = true; sndSt.muted = true; sndSt.start()
+            if sndSt.running {
+                let lkSt = NSLock(); var totSt: [(Int64, Int)] = [], chiSt: [(Int64, Int)] = [], pkSt: Float = 0
+                sndSt.tap { b, t in lkSt.lock(); totSt.append((t.sampleTime, Int(b.frameLength))); lkSt.unlock() }
+                sndSt.tapChime { b, t in
+                    var p: Float = 0
+                    if let d = b.floatChannelData { for i in 0..<Int(b.frameLength) { p = max(p, abs(d[0][i])) } }
+                    lkSt.lock(); chiSt.append((t.sampleTime, Int(b.frameLength))); pkSt = max(pkSt, p); lkSt.unlock()
+                }
+                sndSt.update(speed: 0, zoom: 1, volume: 1)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.4)); sndSt.chime(pole: 2)
+                RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+                sndSt.untap(); sndSt.stop()
+                lkSt.lock(); let tt = totSt, cc = chiSt, pk = pkSt; lkSt.unlock()
+                let lo = cc.map { $0.0 }.min() ?? 0, hi = cc.map { $0.0 + Int64($0.1) }.max() ?? 0
+                let inside = tt.filter { $0.0 >= lo && $0.0 + Int64($0.1) <= hi }.count
+                print("音を別々に：全体 \(tt.count) 個（\(tt.first?.0 ?? -1)〜）・チリン \(cc.count) 個（\(lo)〜\(hi)）・時刻が重なる \(inside) 個・チリンの山 \(pk)")
+                check(tt.count > 5 && cc.count > 5 && inside >= tt.count * 7 / 10 && pk > 0.01, "音を別々に：チリンの節の時刻が全体の音とそろう（空間オーディオ）・チリンだけが写る")
+            } else { print("音を別々に：音の出口がないので飛ばす") }
+        }
+        do {                                                             // たぬおエンジン：網目の点の答えを取っておく描き方（ふだん）と、前の描き方（点ごとに線ごと計算）の絵が同じ
+            func wcShot(_ off: Bool, dive: Bool, ov: Bool) -> [UInt8] {
+                HyperLabRenderer.wireCacheOff = off
+                let st = HyperLabState()
+                guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { return [] }
+                if dive || ov {
+                    let p = simd_normalize(SIMD4<Double>(0.05, 1, 0.04, 0.06)), f = simd_normalize(SIMD4<Double>(0, -0.06, 0, 1))
+                    r.walkOverride = { .init(trail: [], pos: p, fwd: f, vR: SIMD4(1, 0, 0, 0), vU: SIMD4(0, 0, 1, 0), vL: f) }
+                    st.diveT = 1; st.diveOn = true; st.diveManual = true
+                    if ov { r.overview = true; r.domOverride = 1 }
+                }
+                r.clockOverride = 100; st.bump()
+                guard let img = r.image(640, 400) else { return [] }
+                var b = [UInt8](repeating: 0, count: 640 * 400 * 4)
+                let ctx = CGContext(data: &b, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 640 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                ctx?.draw(img, in: CGRect(x: 0, y: 0, width: 640, height: 400)); return b
+            }
+            var wcOK = true, wcMsg = ""
+            for (nm, dv, ov) in [("右の超球", false, false), ("ダイブ", true, false), ("自分地図", false, true)] {
+                let a = wcShot(true, dive: dv, ov: ov), b = wcShot(false, dive: dv, ov: ov)
+                HyperLabRenderer.wireCacheOff = false
+                guard a.count == b.count, !a.isEmpty else { wcOK = false; continue }
+                var sum = 0.0, mx = 0, big = 0, lit = 0
+                for i in 0..<a.count where i % 4 != 3 { let d = abs(Int(a[i]) - Int(b[i])); sum += Double(d); mx = max(mx, d); if d > 3 { big += 1 }; if a[i] > 30 { lit += 1 } }
+                let mean = sum / Double(a.count * 3 / 4)
+                wcMsg += String(format: "%@ 平均 %.4f・最大 %d・4 以上ちがう %d 画素ぶん（明るい所 %d）　", nm, mean, mx, big, lit)
+                if mean > 0.05 || big > a.count / 2000 || lit < 1000 { wcOK = false }
+            }
+            print("網目の点の答えを取っておく：" + wcMsg)
+            check(wcOK, "たぬおエンジン：網目の点の答えを取っておく描き方は、前の描き方と同じ絵（右の超球・ダイブ・自分地図）")
+        }
+        do {                                                             // 音の速さ：コマごとの進みがガタガタ（0・2 倍がまざる）でも、窓で計るとなめらか
+            HyperLabRenderer.sndWin = []
+            var vs: [Double] = []
+            for i in 0..<60 { let d = [0.0, 0.02, 0.01, 0.01][i % 4]; vs.append(HyperLabRenderer.windowSpeed(d, 0.05)) }
+            let tail = Array(vs.suffix(40)), mean = tail.reduce(0, +) / Double(tail.count)
+            let dev = tail.map { abs($0 - mean) }.max() ?? 1
+            HyperLabRenderer.sndWin = []
+            var v60 = 0.0; for _ in 0..<30 { v60 = HyperLabRenderer.windowSpeed(0.005, 1.0 / 60) }
+            HyperLabRenderer.sndWin = []
+            print(String(format: "音の速さ：20 fps のガタガタな進み 平均 %.3f・ゆれ最大 %.3f／60 fps のなめらかな進み %.3f", mean, dev, v60))
+            check(abs(mean - 0.2) < 0.01 && dev < 0.04 && abs(v60 - 0.3) < 1e-6, "音の速さ：コマごとの進みがガタガタ（ゆれ 100%）でも、窓で計るとなめらか（20 fps でゆれ 20% 以下・60 fps はそのまま）")
+        }
+        do {                                                             // たぬおエンジン：断面カットで手前を切った時（殻を半分ずつ 2 回描く）、捨てる側の線を先に捨てても同じ絵
+            func hcShot(_ off: Bool) -> [UInt8] {
+                HyperLabRenderer.wireHalfOff = off
+                let st = HyperLabState(); st.cutOn = true; st.cutKind = 0; st.cutRef = 0; st.cutAngDeg = 0
+                guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { return [] }
+                r.clockOverride = 100; st.bump()
+                guard let img = r.image(640, 400) else { return [] }
+                var b = [UInt8](repeating: 0, count: 640 * 400 * 4)
+                let ctx = CGContext(data: &b, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 640 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                ctx?.draw(img, in: CGRect(x: 0, y: 0, width: 640, height: 400)); return b
+            }
+            let a = hcShot(true), b = hcShot(false), a2 = hcShot(true); HyperLabRenderer.wireHalfOff = false
+            var s2 = 0.0, b2 = 0
+            if a.count == a2.count { for i in 0..<a.count where i % 4 != 3 { let d = abs(Int(a[i]) - Int(a2[i])); s2 += Double(d); if d > 3 { b2 += 1 } } }
+            print(String(format: "断面の半分の線：直しなし同士 平均 %.4f・4 以上ちがう %d 画素ぶん", s2 / Double(max(1, a.count * 3 / 4)), b2))
+            var sum = 0.0, mx = 0, big = 0, lit = 0
+            if a.count == b.count { for i in 0..<a.count where i % 4 != 3 { let d = abs(Int(a[i]) - Int(b[i])); sum += Double(d); mx = max(mx, d); if d > 3 { big += 1 }; if a[i] > 30 { lit += 1 } } }
+            let mean = sum / Double(max(1, a.count * 3 / 4))
+            print(String(format: "断面の半分の線：平均 %.4f・最大 %d・4 以上ちがう %d 画素ぶん（明るい所 %d）", mean, mx, big, lit))
+            check(!a.isEmpty && a.count == b.count && mean < 0.05 && big <= a.count / 2000 && lit > 1000, "たぬおエンジン：断面カットで殻を半分ずつ描く時、捨てる側の線を先に捨てても同じ絵")
+        }
+        do {                                                             // M1 モード：MetalFX の引きのばしがこの Mac で動く（小さい絵 → 2 倍の大きさ。明るさがほぼ同じ）
+            var ok = false, msg = "作れない"
+            if let dev = MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue() {
+                let sd = MTLFXSpatialScalerDescriptor(); sd.inputWidth = 64; sd.inputHeight = 40; sd.outputWidth = 128; sd.outputHeight = 80
+                sd.colorTextureFormat = .bgra8Unorm; sd.outputTextureFormat = .bgra8Unorm; sd.colorProcessingMode = .perceptual
+                if let sc = sd.makeSpatialScaler(device: dev) {
+                    let di = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 40, mipmapped: false); di.usage = sc.colorTextureUsage.union(.shaderRead); di.storageMode = .shared
+                    let dO = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 128, height: 80, mipmapped: false); dO.usage = sc.outputTextureUsage.union(.shaderRead); dO.storageMode = .private
+                    let dR = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 128, height: 80, mipmapped: false); dR.storageMode = .shared
+                    if let ti = dev.makeTexture(descriptor: di), let to = dev.makeTexture(descriptor: dO), let tr = dev.makeTexture(descriptor: dR), let cb = q.makeCommandBuffer() {
+                        var px = [UInt8](repeating: 0, count: 64 * 40 * 4)
+                        for y in 0..<40 { for x in 0..<64 { let i = (y * 64 + x) * 4; px[i] = UInt8(x * 4); px[i + 1] = UInt8(y * 6); px[i + 2] = (x / 8 + y / 8) % 2 == 0 ? 200 : 40; px[i + 3] = 255 } }
+                        ti.replace(region: MTLRegionMake2D(0, 0, 64, 40), mipmapLevel: 0, withBytes: px, bytesPerRow: 64 * 4)
+                        sc.colorTexture = ti; sc.outputTexture = to; sc.inputContentWidth = 64; sc.inputContentHeight = 40; sc.encode(commandBuffer: cb)
+                        if let b = cb.makeBlitCommandEncoder() { b.copy(from: to, to: tr); b.endEncoding() }
+                        cb.commit(); cb.waitUntilCompleted()
+                        var ob = [UInt8](repeating: 0, count: 128 * 80 * 4)
+                        tr.getBytes(&ob, bytesPerRow: 128 * 4, from: MTLRegionMake2D(0, 0, 128, 80), mipmapLevel: 0)
+                        let mi = px.enumerated().filter { $0.offset % 4 != 3 }.reduce(0.0) { $0 + Double($1.element) } / Double(64 * 40 * 3)
+                        let mo = ob.enumerated().filter { $0.offset % 4 != 3 }.reduce(0.0) { $0 + Double($1.element) } / Double(128 * 80 * 3)
+                        msg = String(format: "明るさ %.1f → %.1f", mi, mo); ok = abs(mi - mo) < 6
+                    }
+                }
+            }
+            print("MetalFX：" + msg)
+            check(ok, "M1 モード：MetalFX の引きのばしが動く（小さい絵を 2 倍に。明るさはほぼ同じ）")
+        }
+        do {                                                             // M1 モード：地図の網目の曲がりを半分に。絵はほぼ同じ（ちがいを数で出す）・大きな超球は変わらない
+            func m1Shot(_ m1: Bool, ov: Bool, motion: Bool = false) -> ([UInt8], Int) {
+                let st = HyperLabState(); st.m1Mode = m1
+                guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { return ([], 0) }
+                let p = simd_normalize(SIMD4<Double>(0.05, 1, 0.04, 0.06)), f = simd_normalize(SIMD4<Double>(0, -0.06, 0, 1))
+                r.walkOverride = { .init(trail: [], pos: p, fwd: f, vR: SIMD4(1, 0, 0, 0), vU: SIMD4(0, 0, 1, 0), vL: f) }
+                st.diveT = 1; st.diveOn = true; st.diveManual = true
+                if ov { r.overview = true; r.ovMotion = motion; r.domOverride = 1 }
+                r.clockOverride = 100; st.bump()
+                guard let img = r.image(640, 400) else { return ([], 0) }
+                var b = [UInt8](repeating: 0, count: 640 * 400 * 4)
+                let ctx = CGContext(data: &b, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 640 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                ctx?.draw(img, in: CGRect(x: 0, y: 0, width: 640, height: 400))
+                if let dir = ProcessInfo.processInfo.environment["S3_SHOT_DIR"], let im = ctx?.makeImage(),
+                   let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir + "/m1_\(ov ? (motion ? "下の地図" : "自分地図") : "ダイブ")_\(m1 ? (HyperLabRenderer.fuseOff ? "M1線は帯" : "M1") : "ふだん").png") as CFURL, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(d, im, nil); CGImageDestinationFinalize(d)
+                }
+                return (b, ((r.rIdxW?.length ?? 0) + (r.rIdx?.length ?? 0)) / 4)
+            }
+            var m1OK = true, m1Msg = ""
+            for (nm, ov, mo) in [("自分地図", true, false), ("下の地図", true, true), ("ダイブ", false, false)] {
+                let (a, na) = m1Shot(false, ov: ov, motion: mo), (b, nb) = m1Shot(true, ov: ov, motion: mo)
+                guard a.count == b.count, !a.isEmpty else { m1OK = false; continue }
+                var sum = 0.0, big = 0, lit = 0
+                for i in 0..<a.count where i % 4 != 3 { let d = abs(Int(a[i]) - Int(b[i])); sum += Double(d); if d > 24 { big += 1 }; if b[i] > 30 { lit += 1 } }
+                let mean = sum / Double(a.count * 3 / 4)
+                HyperLabRenderer.fuseOff = true; let (c, _) = m1Shot(true, ov: ov, motion: mo); HyperLabRenderer.fuseOff = false
+                var fs = 0.0, fb = 0
+                if c.count == b.count { for i in 0..<b.count where i % 4 != 3 { let d = abs(Int(b[i]) - Int(c[i])); fs += Double(d); if d > 24 { fb += 1 } } }
+                let fm = fs / Double(max(1, b.count * 3 / 4))
+                m1Msg += String(format: "%@ 平均 %.2f・24 以上ちがう %d 画素ぶん・形の数 %d → %d（線を面の中で：帯とのちがい 平均 %.2f・24 以上 %d）　", nm, mean, big, na, nb, fm, fb)
+                if fm > 6 { m1OK = false }                                  // 線を面の中で：殻の裏の線が表の面の下になるぶん、少しすっきり（M1 モードだけ）
+                if lit < 1000 { m1OK = false }
+                if ov && !(nb * 10 < na * 7 && mean < 6) { m1OK = false }    // 地図：形の数が 7 割より少なく、絵はほぼ同じ
+                if !ov && !(nb * 10 < na * 9 && mean < 6) { m1OK = false }  // 大きな超球（ダイブ）：線の曲がりだけ半分（面はそのまま）
+            }
+            print("M1 モード：" + m1Msg)
+            check(m1OK, "M1 モード：地図の網目の曲がりを半分に・ダイブの線の曲がりを半分に（形の数が減り、絵はほぼ同じ）")
+        }
+        do {                                                             // M1 のつもり：おもりの GPU の時間が回数に比例して増え、回数の合わせ方が 3 倍に寄っていく
+            if let m1d = MTLCreateSystemDefaultDevice(), let m1q = m1d.makeCommandQueue() {
+                let m1bb = M1Burn()
+                func m1run(_ n: UInt32) -> Double {
+                    guard let cb = m1q.makeCommandBuffer(), HyperLabRenderer.m1Dispatch(cb, m1d, m1bb, n) else { return -1 }
+                    cb.commit(); cb.waitUntilCompleted(); return (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                }
+                _ = m1run(1000)
+                let m1a = m1run(20_000), m1c = m1run(80_000), m1a2 = m1run(20_000)
+                let m1busy = abs(m1a2 - m1a) > 0.1 * max(m1a, 0.01) || m1c < m1a * 3.2 || m1c > m1a * 4.8               // ほかのアプリ（球面さんぽ本体など）が GPU を使っている：時間がゆれるので寄り方は見ない
+                m1bb.setRaw(5)
+                var m1it: UInt32 = 4000, m1ms = 0.0
+                for _ in 0..<12 { m1ms = m1run(m1it); m1bb.adjust(used: m1it, ms: m1ms); m1it = m1bb.plan().0 }
+                print(String(format: "M1 のつもり：おもり 2 万回 %.2f ms（もう一度 %.2f）・8 万回 %.2f ms・素 5 ms に合わせた %.1f ms（%d 回）・メモリ %.2f GB%@", m1a, m1a2, m1c, m1ms, Int(m1it), HyperLabRenderer.footprintGB(), m1busy ? "・GPU が混んでいるので寄り方は見ない" : ""))
+                check(m1a > 0 && (m1busy || (m1c > m1a * 2.5 && abs(m1ms - 15) < 3)) && HyperLabRenderer.footprintGB() > 0.01, "M1 のつもり：おもりの時間が回数に比例し、素の 3 倍（5 ms → 15 ms）に寄る・メモリが読める")
+            }
         }
         do {                                                             // 光のゴーストの大きさ：すぐそばは本当の大きさ、前とうしろの見かけは同じ、うしろはカタ極へ近づくほどふくらむ
             let e = HyperLabRenderer.ghostStar

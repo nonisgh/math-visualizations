@@ -2,6 +2,9 @@
 import SwiftUI
 import MetalKit
 import CoreVideo
+#if os(macOS)
+import MetalFX
+#endif
 
 /// 左右どちらかの画面を描く
 final class HyperLabRenderer: NSObject, MTKViewDelegate {
@@ -29,7 +32,18 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     // 動画の書き出し（記録 → 書き出し）で、記録した時刻・拍・細かさで描き直すための差しかえ。nil ならふだんどおり
     var clockOverride: Double? = nil, domOverride: Double? = nil, renderKOverride: Double? = nil
     var nowT: Double { clockOverride ?? CACurrentMediaTime() }
-    var rK: Double { renderKOverride ?? HyperLabState.renderK }
+    var rK: Double { renderKOverride ?? HyperLabState.renderK * Self.capK(overview) }
+    /// 地図は小さい窓なので、中の大きさを大きな画面の 2 倍（画素は 4 倍）に（小さくしすぎると引きのばしても細かさが戻らない）
+    static func capK(_ ov: Bool) -> Double { ov ? min(1, m1Cap * 2) : m1Cap }
+    /// M1 モード：中で描く大きさを 2K（窓の横 2048 画素）までに。画面には拡大して出す（塗る量がいちばん重いので）。線の太さは rK で合わせる
+    static var m1Cap = 1.0
+    /// M1 モードの自動：1 コマの GPU（M1 のつもりの時は M1 の見積もり）が 28 ms をこえたら 1 段粗く、22 ms より軽ければ 1 段細かく（30 fps に 2 割の余裕。ファンのない M1 Air 向け）。
+    ///   いちばん粗くて 2K（窓の横 2048 画素）、いちばん細かくて画面そのまま。始めは 2K から
+    static var m1Auto = 0.0
+    /// M1 モード：小さく描いた絵を MetalFX（Apple のゲーム向けの引きのばし）で画面の大きさへ。画面そのものはいつもの細かさ。S3_FX0：使わない（くらべる用）
+    static var fxOff = ProcessInfo.processInfo.environment["S3_FX0"] != nil
+    static var fxNow: Bool { m1ModeNow && !fxOff && m1Cap < 0.999 }
+    var fxMS: MTLTexture?, fxDep: MTLTexture?, fxIn: MTLTexture?, fxMir: MTLTexture?, fxOut: MTLTexture?, fxScaler: AnyObject?, fxKey = ""
     /// いま画面に出ている、右の超球の画面（記録はこの画面から取る）
     static weak var liveMain: HyperLabRenderer?
     static var liveRightW = 1390.0
@@ -48,6 +62,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// ヘビーモードで描くか（小さい地図は普通のまま）
     static var rigidKappa: Float = 40                                 // なめらかの剛体の濃さ（弦の長さ × 進んだ長さ にかける。大きいほど 浅い所で止まる）
     static var fogOff = false                                         // 確かめ用：なめらかの もやの玉を使わず、殻で描く（前の見え方と比べる）
+    static var leftSS = 2                                             // 左の超球を何倍の大きさに描いて縮めるか（測るだけ S3_HLB_SS で変える）
     static var benchSkip = ""                                         // 測るだけ（--hyperbench の S3_SKIP）：faces・wires を描かずに重さを比べる
     var heavyHere: Bool { st.heavy && !overview && !diveWipe && side == .right }
     let device: MTLDevice, queue: MTLCommandQueue
@@ -70,6 +85,24 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var knifeSizeOverride: CGSize? = nil                              // 確かめの絵：画面の代わりの大きさ（画素）
     var knifeMVP = matrix_identity_float4x4, knifeWasDown = false, knifeStartLon: Double? = nil, knifePrevLon = 0.0, knifeSpan = 0.0   // ナイフ：今のコマの写し方・押していたか・押した経度・前の経度・切った幅（回り込みも足す）
     var wirePipe: MTLRenderPipelineState!, wirePipeAdd: MTLRenderPipelineState!, segPipe: MTLRenderPipelineState!
+    var wirePipeC: MTLRenderPipelineState!
+    var wirePipeAddC: MTLRenderPipelineState!
+    var hcachePipe: MTLComputePipelineState?
+    /// 網目の点の答えを入れる入れ物（1 回の描く中で uniform がちがう時は別の入れ物。3 つまで、それより多い時は前の描き方）。
+    ///   前は描くたびに 3 組を順に使い、殻ごとに全部の点を計算していて、オートカメラでメモリが 4.7 GB になり、かえって重くなった
+    var wcPool: [MTLBuffer] = []
+    var wcUsed: [(key: [UInt8], buf: MTLBuffer, done: [Range<Int>])] = []
+    var wcVR: [String: Range<Int>] = [:]                              // 殻（線の番号の範囲）ごとの点の番号の範囲（網目を作り直すと作り直す）
+    var wcVRBuf: ObjectIdentifier?
+    var preCB: MTLCommandBuffer?
+    var preCE: MTLComputeCommandEncoder?
+    var encCB: MTLCommandBuffer?
+    var preMs = 0.0
+    static var wireExp = Float(ProcessInfo.processInfo.environment["S3_WEXP"] ?? "") ?? 0   // 測るだけ：網目の線の実験（hrwvC の k.w）
+    static var wireStrip = ProcessInfo.processInfo.environment["S3_WSTRIP0"] == nil   // 網目の線を 4 つの点の帯で描く（測るだけ S3_WSTRIP0 で前の 6 つの点に）
+    static var wireHalfOff = ProcessInfo.processInfo.environment["S3_WHALF0"] != nil   // 半分だけ描く時に、捨てる側の線を先に捨てるのをやめる（くらべる用）
+    static var wireSmall = ProcessInfo.processInfo.environment["S3_WSMALL0"] == nil   // 線の荷物を小さく（測るだけ S3_WSMALL0 で前の大きさに）
+    static var wireCacheOff = ProcessInfo.processInfo.environment["S3_WCOFF"] != nil   // 確かめ用：前の描き方（点ごとの計算を線ごとに）
     var ringPipe: MTLRenderPipelineState!, ringMesh: MTLBuffer?, ringMeshCount = 0, rings: [HLRing] = []
     var leftRings: [(rho: Double, h: Double, col: SIMD3<Float>)] = []
     var neonCacheC: [[Double]: [(p: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)]] = [:]   // 詰めた中の殻のビーズ用（刃の位置ごと）
@@ -79,6 +112,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var craterCacheMany: [[Double]: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)]] = [:]   // えぐりまくる：残した穴ごとの切り口の輪
     var craterCache: (key: [Double], curves: [(P: [SIMD3<Double>], Q: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)])?   // クレーターの切り口の輪（殻ごと。絵の 3D と物体の 4D）
     var neonCache: (key: [Double], curves: [(p: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)])?   // ネオンの線（物体の 4D の点）。切り方と面が変わらなければ使い回す
+    var rPipeF: MTLRenderPipelineState!                                 // M1 モード：網目の線を殻の面の中で描く
+    var fusedNow = false                                               // 今の殻は線を面の中で描いた（線の帯は描かない）
+    static var fuseOff = ProcessInfo.processInfo.environment["S3_FUSE0"] != nil
+    static let fuseWhy = ProcessInfo.processInfo.environment["S3_FUSE_WHY"] != nil || HLProf.inApp
+    static func fuseNote(_ k: String) { HLProf.lock.lock(); fuseLog[(HLProf.inApp ? HLProf.pane + "｜" : "") + k, default: 0] += 1; HLProf.lock.unlock() }
+    static var fuseLog = [String: Int]()
     var rPipeAdd: MTLRenderPipelineState!, starPipe: MTLRenderPipelineState!, bgPipe: MTLRenderPipelineState!, bgMakePipe: MTLRenderPipelineState!, gskyPipe: MTLRenderPipelineState!
     var bgTex: MTLTexture?                                    // 宇宙の背景の絵（大きさが変わった時だけ作る。毎コマ星雲を計算すると重い）
     var bgTex2: MTLTexture?
@@ -132,13 +171,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var k = SIMD4<Float>(0.75, 0, 1, 0.19 * z)   // 帯に集まっているので少し強めに（強すぎるとまぶしい・画面が白い雲で覆われる）
             var tz2 = tz; tz2.y = 0; tz2.z = 0; tz2.w = 0; e.setVertexBytes(&tz2, length: 16, index: 4); e.setFragmentBytes(&tz2, length: 16, index: 4)
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&k, length: 16, index: 3)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: mb.nh)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: mb.nh)
             e.setVertexBytes(&tz, length: 16, index: 4); e.setFragmentBytes(&tz, length: 16, index: 4)
         }
         if !haze, let b = mb.dust {                                       // 細かい星（またたく）
             var k = SIMD4<Float>(0.026, 0, 1, 1.0 * z)   // 星くず：景色と同じように星があると分かるくらい、ごく淡く小さく
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&k, length: 16, index: 3)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: mb.nd)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: mb.nd)
         }
     }
     lazy var starBuf: MTLBuffer? = { let s = Renderer.starList; return device.makeBuffer(bytes: s, length: MemoryLayout<StarGPU>.stride * s.count) }()
@@ -150,6 +189,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 左：2 倍の大きさで描くための絵（変わった時だけ作る）
     var ssTex: (ms: MTLTexture, dep: MTLTexture, hi: MTLTexture)?
     var builtKey = "", lastT = CACurrentMediaTime(), fpsN = 0, fpsT = CACurrentMediaTime()
+    var fpsSkip = 0.0
+    var fpsLast = CACurrentMediaTime()
+    let m1b = M1Burn()                                                // M1 のつもりのおもり（この画面のぶん）
     /// コマ数を動きに合わせる：見た目に関わる値の組（前のコマと同じなら「止まっている」）・止まっている時間・画面のいちばん速いコマ数
     var lastSig: [Double] = [], stillT = 0.0, lowFPS = false, maxFPS = 60, moveFPS = 60
     var pN = 0, pT = 0.0, slowS = 0, fastS = 0          // 実際のコマ数を数える（1 秒ごと）・遅い／速い秒が続いた数
@@ -179,13 +221,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         return (lv == 1 || next >= 40) ? next : nil
     }
     /// 描く画素の数を画質に合わせる（画面の細かさ × renderK）。画面には拡大して出す
-    static func fit(_ view: MTKView, extra: Double = 1) {
+    static func fit(_ view: MTKView, extra: Double = 1, m1: Bool = false, ov: Bool = false) {
         #if os(macOS)
         let bs = view.window?.backingScaleFactor ?? 2
+        if m1 { let ww = (view.window?.frame.width ?? 0) * bs, lo = ww > 2048 ? 2048 / ww : 1; m1Cap = m1ModeNow ? max(lo, min(1, m1Auto)) : 1 }
         #else
         let bs = view.window?.screen.scale ?? UIScreen.main.scale
         #endif
-        let k = HyperLabState.renderK * extra
+        let k = HyperLabState.renderK * extra * (m1 && !fxNow ? capK(ov) : 1)   // MetalFX の時は、画面はそのまま（中だけ小さく描く）
         let want = CGSize(width: max(8, (view.bounds.width * bs * k).rounded()), height: max(8, (view.bounds.height * bs * k).rounded()))
         if view.autoResizeDrawable { view.autoResizeDrawable = false }
         if view.drawableSize != want { view.drawableSize = want }
@@ -201,6 +244,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 文字の絵を全部の窓で使い回す（装置ごと）。新しい窓（ダイブの出入り）が、軸・極・目印の札を作り直さないように
     static let labelLock = NSLock()
     static var labelShared: [String: MTLTexture] = [:]
+    static var cpCache: [String: MTLComputePipelineState] = [:]
     static var libCache: [UInt64: MTLLibrary] = [:], pipeCache: [String: MTLRenderPipelineState] = [:], ringMeshCache: [UInt64: (MTLBuffer, Int)] = [:]
     init?(side: Side, state: HyperLabState, view: MTKView?) {
         guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { return nil }
@@ -253,9 +297,23 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         slicePipe = pipe(false, "hlv", "slf")                           // 4D の切り口の球
         facePipe = pipe(false, "sfv", "sff"); faceSeePipe = pipe(true, "sfv", "sff")   // 4D ばっさりの切り口の面
         sliceSeePipe = pipe(true, "hlv", "slf")                         // 4D の切り口の球（宇宙モード：すける）
-        opaquePipe = pipe(false); alphaPipe = pipe(true); rPipe = pipe(true, "hrv"); ringPipe = pipe(false, "ringv")
+        opaquePipe = pipe(false); alphaPipe = pipe(true); rPipe = pipe(true, "hrv"); rPipeF = cached("fusePM") {
+            let p = MTLRenderPipelineDescriptor()                        // 線を面の中で：色に濃さを掛けて返すので、src は 1 倍
+            p.vertexFunction = lib.makeFunction(name: "hrvF"); p.fragmentFunction = lib.makeFunction(name: "hlfF")
+            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = 4
+            let c = p.colorAttachments[0]!; c.isBlendingEnabled = true
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try! d.makeRenderPipelineState(descriptor: p)
+        }; ringPipe = pipe(false, "ringv")
         tunAddPipe = pipe(true, add: true)                              // トンネル：光る線・星・炉（足し合わせ）
         wirePipe = pipe(true, "hrwv", "wlf"); wirePipeAdd = pipe(true, "hrwv", "wlf", add: true); segPipe = pipe(true, "segwv", "wlf")
+        wirePipeC = Self.wireSmall ? pipe(true, "hrwvS", "wlfC") : pipe(true, "hrwvC", "wlf"); wirePipeAddC = Self.wireSmall ? pipe(true, "hrwvS", "wlfC", add: true) : pipe(true, "hrwvC", "wlf", add: true)
+        do {
+            let k = "\(dk) hcache"
+            if let p = Self.cpCache[k] { hcachePipe = p }
+            else if let f = lib.makeFunction(name: "hcache"), let p = try? d.makeComputePipelineState(function: f) { hcachePipe = p; Self.cpCache[k] = p }
+        }
         // 輪の型（周 160 × 管の周り 16 の三角形。cos u, sin u, cos v, sin v）
         if let m = Self.ringMeshCache[dk] { ringMesh = m.0; ringMeshCount = m.1 } else {
             var mesh: [SIMD4<Float>] = []; let sa = 160, sb = 16
@@ -1015,7 +1073,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let fams = smooth ? [(k: 3, list: layerList(st.layersNow))] : shellFams(left: false)
         let n = smooth ? st.layersNow : max(2, st.layers), MESH0 = n > 61 ? 12 : n > 31 ? 16 : 24
         // 網目の線はウェブ版と同じ本数（MESH0）。面と線の曲がりは 2 倍に細かく（輪郭がカクカク・ギザギザしないよう）。4 方向・軸の色は殻が 4 倍なので 2 倍まで
-        let SUB = (fams.count > 1 ? 2 : 4) * (heavyHere ? 2 : 1), M = MESH0 * SUB, M1 = M + 1, per = M1 * M1   // 光を頂点で計算するので、網目は 4 倍に細かく（照り返しがなめらか）
+        //   M1 モードの地図：曲がりの細かさを半分に（網目の線の本数はそのまま。線の点と面の数が減る）
+        let SUB0 = (fams.count > 1 ? 2 : 4) * (heavyHere ? 2 : 1)
+        let SUB = overview && st.m1Mode ? max(1, SUB0 / 2) : SUB0, M = MESH0 * SUB, M1 = M + 1, per = M1 * M1   // 光を頂点で計算するので、網目は 4 倍に細かく（照り返しがなめらか）
         rMesh = M; rSub = SUB
         let L = fams.flatMap { $0.list }, layerK = fams.flatMap { f in f.list.map { _ in f.k } }
         // 元の 4D の点（網目の並びは three.js の SphereGeometry と同じ：極が上下＝y、地球儀のように緯線が横に並ぶ。ウェブ版と同じ見た目）
@@ -1040,7 +1100,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         let base = points(M)
         // 網目の線は面の 2 倍に細かく（ダイブで寄ると線の折れ目が見える。面はなめらかなので細かくしない）。地図は小さく、ヘビーは面ごと細かいので、そのまま
-        let WK = overview || heavyHere ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
+        //   M1 モード：大きな画面も線の曲がりは面と同じ細かさ（線の本数・並び・色はそのまま。面はそのままなので光の照り返しは変わらない）
+        let WK = overview || heavyHere || st.m1Mode ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
         let baseW = WK == 1 ? base : points(WM)
         rMeshW = WM
         // つなぎ方：層ごとに「三角形」→「線（緯線・経線・升目の斜め）」。three.js の網目は三角形の辺を全部描くので、升目ごとに (i, j) → (i+1, j+1) の斜めが入る（織物のような見た目）
@@ -1129,7 +1190,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             return out
         }
         let base = points(M)
-        let WK = overview || heavyHere ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
+        //   M1 モード：大きな画面も線の曲がりは面と同じ細かさ（線の本数・並び・色はそのまま。面はそのままなので光の照り返しは変わらない）
+        let WK = overview || heavyHere || st.m1Mode ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
         let baseW = WK == 1 ? base : points(WM)
         rMeshW = WM
         var idx = [UInt32](), idxW = [UInt32]()
@@ -1422,9 +1484,29 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if now - wipeMoveT <= 0.5 { HyperLabState.sceneDrawT = now; wipeAutoK = HyperLabState.sceneK }
         }
         let wipeK = diveWipe ? max(0.5, (st.wipeLow ? 0.71 : 1) * wipeAutoK) : 1   // 左下のダイブ画面の低負荷：画素は半分（線の太さはそのまま）
-        if diveWipe { renderKOverride = HyperLabState.renderK * wipeK }
-        if !frozen { Self.fit(view, extra: wipeK) }
-        if owner { fpsN += 1; if now - fpsT >= 1 { st.saveIfChanged(); let f = Int((Double(fpsN) / (now - fpsT)).rounded()), aim = lowFPS ? Self.idleFPS : moveFPS, vtag = vrr ? "・可変" : ""; fpsN = 0; fpsT = now; DispatchQueue.main.async { [st] in st.stats.text = String(format: "%d fps（ねらい %d%@）・GPU %.1f＋%.1f ms・画質 %.0f%%", f, aim, vtag, st.gpuL, st.gpuR, HyperLabState.renderK * 100) } } }
+        if diveWipe { renderKOverride = HyperLabState.renderK * wipeK * Self.capK(overview) }
+        if !frozen { Self.fit(view, extra: wipeK, m1: true, ov: overview) }
+        if owner {
+            // M1 のつもり：3 秒ごとに素の重さを測る間を始める。その間のコマは fps に数えない
+            if HyperLabState.m1On && now - HyperLabState.m1CleanFrom >= HyperLabState.m1Period { HyperLabState.m1CleanFrom = now; HyperLabState.m1Window = min(2, max(0.12, (now - fpsLast) * 5)) }
+            if HyperLabState.m1On && now - HyperLabState.m1CleanFrom < HyperLabState.m1Window { fpsSkip += now - fpsLast } else { fpsN += 1 }
+            fpsLast = now
+            if now - fpsT >= 1 {
+                st.saveIfChanged()
+                let f = Int((Double(fpsN) / max(0.2, now - fpsT - fpsSkip)).rounded()), aim = lowFPS ? Self.idleFPS : moveFPS, vtag = vrr ? "・可変" : ""
+                fpsN = 0; fpsT = now; fpsSkip = 0
+                Self.m1ModeNow = st.m1Mode; Self.flushPaneLog(fps: f)
+                let m1 = HyperLabState.m1On, m1G = M1Burn.total() * Double(HyperLabState.m1K), mem = Self.footprintGB()
+                if st.m1Mode {                                                // M1 モード：中の大きさを 30 fps に合わせて自動で
+                    let g = m1 ? m1G : st.gpuL + st.gpuR
+                    if g > 28 { Self.m1Auto = Self.m1Cap * 0.9 } else if g > 0 && g < 22 && Self.m1Cap < 1 { Self.m1Auto = min(1, Self.m1Cap / 0.9) }
+                } else { Self.m1Auto = 0 }
+                DispatchQueue.main.async { [st] in
+                    st.stats.text = m1 ? String(format: "M1 のつもり %d fps・画質 %.0f%%\nGPU %.1f ms（×4）・メモリ %.1f GB", f, HyperLabState.renderK * Self.m1Cap * 100, m1G, mem)
+                        : String(format: "%d fps（ねらい %d%@）・画質 %.0f%%\nGPU %.1f＋%.1f ms", f, aim, vtag, HyperLabState.renderK * 100, st.gpuL, st.gpuR)
+                }
+            }
+        }
         if frozen { return }
         // 前の窓だけ描く（自動）で、さんぽの窓が前の時：この窓の画面はオフ（真っ暗を 1 回だけ出して、あとは描かない）
         // 1 つの窓の「さんぽ」の間も同じ（超球の画面はさんぽの景色の下に隠れている。計算・音はいつもの速さのまま）
@@ -1447,10 +1529,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         if side == .left {
             guard let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
-            renderLeft(cb, into: dr.texture); timeGPU(cb); cb.present(dr); cb.commit(); return
+            renderLeft(cb, into: dr.texture); timeGPU(cb); cb.present(dr); cb.commit(); m1Ballast(); return
         }
         guard let rpd = view.currentRenderPassDescriptor, let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
-        if dvT > 0 {
+        if Self.fxNow && fxDraw(cb, rpd, dr.texture) {
+        } else if dvT > 0 {
             // ダイブの間：マルチサンプルの絵を別の絵（mirTex）にまとめてから、鏡を広げて画面へ
             let W = dr.texture.width, H = dr.texture.height
             if mirTex == nil || mirTex!.width != W || mirTex!.height != H {
@@ -1460,12 +1543,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             guard let mt = mirTex else { return }
             rpd.colorAttachments[0].resolveTexture = mt
             guard let e = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
-            encode(e, view.drawableSize); e.endEncoding()
+            encodeWith(cb, e, view.drawableSize); e.endEncoding()
             mirrorPass(cb, mt, dr.texture)
         } else {
             mirTex = nil
             guard let e = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
-            encode(e, view.drawableSize); e.endEncoding()
+            encodeWith(cb, e, view.drawableSize); e.endEncoding()
         }
         resolvePass(cb, view, dr.texture)
         if mainPane && st.paneBusy && HyperLabState.swapLogOn {   // 確かめ用：シースルーを描いたか（描けない時はその理由）を、寄りの記録へ
@@ -1488,7 +1571,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if ev.drawableSize != want { ev.drawableSize = want }
             if let ed = (ev.layer as? CAMetalLayer)?.nextDrawable(), seeRender(cb, ed.texture, Int(want.width), Int(want.height), rw: Double(view.bounds.width), rh: Double(view.bounds.height), lw: Double(bw), gap: Self.seeGap, b: st.paneSeeB) { cb.present(ed) }
         }
-        timeGPU(cb); cb.present(dr); cb.commit()
+        timeGPU(cb); cb.present(dr); cb.commit(); m1Ballast()
         if !overview && !diveWipe && side == .right && !mapOnly { Self.liveMain = self; Self.liveRightW = Double(view.bounds.width) }   // 右の画面の幅（点）：書き出しの文字を画面と同じ割合にする
         if (VideoExport.shared.recording || VideoExport.shared.keepLast || VideoExport.shared.armed) && !overview && !diveWipe && !mapOnly, let f = recordFrame() { VideoExport.shared.capture(f) }   // 記録している間・直前 1 分を覚える間：この画面の動きを 1 コマずつ覚える（描き直すのは止めたあと）
     }
@@ -1687,7 +1770,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         HyperLabState.sceneK = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap, slow: false).k
                     }
                     // コマ数・画質がいっぱいに戻ってから、GPU に 4 割の余裕があれば内側の球層を 1 枚増やす（上限は R ＝ 1 の層の数）
-                    else if autoFill && s.fillLayers < max(2, s.layers) && s.gpuL + s.gpuR < 1000 / Double(top) * 0.6 { s.fillLayers += 1 }
+                    else if autoFill && s.fillLayers < max(2, s.layers) && (s.gpuL + s.gpuR) * (HyperLabState.m1On ? Double(HyperLabState.m1K) : 1) < 1000 / Double(top) * 0.6 { s.fillLayers += 1 }
                 }
             }
         } else { pN = 0; pT = 0; slowS = 0; fastS = 0 }
@@ -1702,7 +1785,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 左の輪：縦横 2 倍の大きさに 4 倍のマルチサンプルで描いて（1 画素に 16 点）、4 点を混ぜて縮める。細い管のふちと照り返しの筋がギザギザしない。
     ///   マルチサンプルの絵と奥行きは、GPU の中の小さな記憶（タイル）だけで済ませる（memoryless。大きな記憶を使わない）
     func renderLeft(_ cb: MTLCommandBuffer, into target: MTLTexture) {
-        let W = target.width * 2, H = target.height * 2
+        let W = target.width * Self.leftSS, H = target.height * Self.leftSS
         if ssTex == nil || ssTex!.hi.width != W || ssTex!.hi.height != H {
             var memless = true
             #if os(macOS)
@@ -1724,11 +1807,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         rp.colorAttachments[0].clearColor = MTLClearColor(red: 3 / 255, green: 7 / 255, blue: 18 / 255, alpha: 1)
         rp.depthAttachment.texture = s.dep; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.storeAction = .dontCare; rp.depthAttachment.clearDepth = 1
         guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
-        encode(e, CGSize(width: W, height: H)); e.endEncoding()
+        encodeWith(cb, e, CGSize(width: W, height: H)); e.endEncoding()
         let fp = MTLRenderPassDescriptor()
         fp.colorAttachments[0].texture = target; fp.colorAttachments[0].loadAction = .dontCare; fp.colorAttachments[0].storeAction = .store
         guard let f = cb.makeRenderCommandEncoder(descriptor: fp) else { return }
-        f.setRenderPipelineState(dsPipe); f.setFragmentTexture(s.hi, index: 0); f.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); f.endEncoding()
+        f.setRenderPipelineState(dsPipe); f.setFragmentTexture(s.hi, index: 0); f.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3); f.endEncoding()
     }
     /// 形を（変わっていれば）作り直して、描く命令を積む
     func encode(_ e: MTLRenderCommandEncoder, _ sz: CGSize) {
@@ -1751,7 +1834,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             st.planeN = simd_normalize(Bv)                                // 平面のポリゴンカット：手前を向いた平面（そのあとは超球の座標に固定）
         }
         let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.p3 && st.extraR != matrix_identity_double4x4 ? String(format: "eR%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,", st.extraR[0][1], st.extraR[0][2], st.extraR[0][3], st.extraR[1][2], st.extraR[1][3], st.extraR[2][3]) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "")
-        let key = (st.gridPoleZ ? "pz," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
+        let key = (st.gridPoleZ ? "pz," : "") + (side == .right && st.m1Mode ? "m1," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
         if builtKey != key {
             builtKey = key
             let tBuild = CACurrentMediaTime()
@@ -1803,13 +1886,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         defer { st.spaceNow = spaceBase }
         if st.spaceNow, let bg = spaceBackground(sz) {
             e.setRenderPipelineState(bgPipe); e.setDepthStencilState(depthAlways); e.setFragmentTexture(bg, index: 0)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         if groundNow && groundK > 0.001, let w = wk, simd_length(w.vL) > 0.5 {   // 4D の地上：空（地平線ぎわの薄明かり）と地面の空気
             var hy = groundHorizon(w, u.mvp), gk = SIMD4<Float>(Float(groundK), st.spaceNow ? 1 : 0, 0, 0)
             e.setRenderPipelineState(gskyPipe); e.setDepthStencilState(depthAlways)
             e.setFragmentBytes(&gk, length: MemoryLayout<SIMD4<Float>>.stride, index: 0); e.setFragmentBytes(&hy, length: MemoryLayout<Float>.stride * 64, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         if side == .left, !rings.isEmpty, let mb = ringMesh {
             var ul = u; ul.g.z = 1; ul.g.w = 1
@@ -1819,12 +1902,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if b.count <= 4096 { e.setVertexBytes(b.baseAddress!, length: b.count, index: 2) }
                 else if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 2) }
             }
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ringMeshCount, instanceCount: rings.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: ringMeshCount, instanceCount: rings.count)
         }
         if let b = triBuf {
             e.setRenderPipelineState(opaquePipe); e.setDepthStencilState(depthWrite); u.g.z = 1; u.g.w = 1
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tris.count)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tris.count)
         }
         if side == .right {
             // 右：層の順に「殻の面（奥行きは書かない）→ その層の線（奥行きを書く）」。ウェブ版（three.js の透明な物の描く順）と同じ。
@@ -2016,7 +2099,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             if rigidNow {
                 let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
@@ -2029,7 +2112,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
             if bassari && st.sliceGapNow == 0 && !fogLate && !rigidFull && !st.cutFaceNone {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
@@ -2055,7 +2138,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     if k == 0 { ug.sa = s; ul.sa = s; ug.sd.x = dk; ul.sd.x = dk } else { ug.sb = s; ul.sb = s; ug.sd.y = dk; ul.sd.y = dk }
                 }
             }
-            var wk = SIMD4<Float>(Float(sz.width), Float(sz.height), Float((overview && st.wireWMap > 0 ? st.wireWMap : st.wireW) * rK * 0.5 * (st.coordModel == 5 ? 1.6 : 1)), 0)   // 線の太さ（画面の点 × 細かさ）。地図は別に変えられる
+            var wk = SIMD4<Float>(Float(sz.width), Float(sz.height), Float((overview && st.wireWMap > 0 ? st.wireWMap : st.wireW) * rK * 0.5 * (st.coordModel == 5 ? 1.6 : 1)), Self.wireHalfOff ? 9 : Self.wireExp)   // 線の太さ（画面の点 × 細かさ）。地図は別に変えられる
             e.setRenderPipelineState(rPipe); e.setVertexBuffer(rb, offset: 0, index: 0); e.setVertexBuffer(rc, offset: 0, index: 3)
             // 4 方向レインボー・軸の色：面を全部先に描いてから、線をまとめて描く（線が奥行きを書くので、層ごとに交互に描くと、あとの面が線の所だけ抜けて黒い筋になる）
             let multiFam = (st.shellModeNow == 1 || st.shellModeNow == 2) && shellFams(left: false).count > 1   // 4 方向レインボー・軸の色（4 軸）
@@ -2073,10 +2156,37 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     e.setDepthStencilState(depthRead)
                     e.setVertexBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ug, length: MemoryLayout<HLUni>.stride, index: 1)
                     e.setVertexBytes(&hg, length: MemoryLayout<HLRight>.stride, index: 2)
-                    e.drawIndexedPrimitives(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4)
+                    // M1 モード：線を面の中で描けるなら（ふつうの重ね方・網目の点と面の点が同じ・遠くを消す／穴／光の線でない時）、面と一緒に
+                    fusedNow = false
+                    if Self.fuseWhy && st.m1Mode {
+                        var w = [String]()
+                        if rMeshW != rMesh { w.append("網目\(rMeshW)≠面\(rMesh)") }
+                        if multiFam { w.append("4方向") }
+                        if hl.n.w > 0 { w.append("穴") }
+                        if !(wireA > 0 && !r.l.isEmpty && hl.q.y > 0) { w.append("線なし") }
+                        if !w.isEmpty { Self.fuseNote(w.joined(separator: "・")) }
+                    }
+                    if st.m1Mode && !Self.fuseOff && rMeshW == rMesh && !multiFam && hl.n.w <= 0
+                        && wireA > 0 && !r.l.isEmpty && hl.q.y > 0, let riw = rIdxW, let rbw = rBaseW {
+                        hl.ms.x = shellK(r)
+                        if let wc = wireCache(hl, ul, rbw, rColW ?? rc, riw, r.l) {
+                            var fk = SIMD4<Float>(Float(rSub), wk.z, hl.ms.x, sp || hl.r.z > 0 ? 2 : 1)   // w 2：光の線（足し合わせ）
+                            var fk2 = SIMD4<Float>(wk.x, wk.y, hl.fd.x > 0 && hl.fd.w > 0.5 ? 1 : 0, hl.ey.w)   // 画面の大きさ・線の自動整理・升の大きさ
+                            e.setRenderPipelineState(rPipeF)
+                            e.setVertexBuffer(wc, offset: 0, index: 6); e.setVertexBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk2, length: 16, index: 8)
+                            e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4)
+                            e.setRenderPipelineState(rPipe)
+                            fusedNow = true
+                            if Self.fuseWhy { Self.fuseNote("OK") }
+                            return
+                        }
+                        if Self.fuseWhy { Self.fuseNote("点の答えを取っておけない") }
+                    }
+                    e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4)
                 }
             }
             func drawWires(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) {
+                if fusedNow { fusedNow = false; return }                     // 線は面の中で描いた
                 if wireA > 0 && !r.l.isEmpty && hl.q.y > 0 && !Self.benchSkip.contains("wires") {
                     hl.ms.x = shellK(r)
                     // 網目は太さのある帯で（1 画素の線は細すぎて色が薄く見える）。宇宙の時は足し合わせて光らせる（さんぽの景色の線のように）
@@ -2084,14 +2194,16 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     //   外から見る時は書く（書かないと、奥の線まで全部重なって白く飛ぶ）
                     //   奥行きを書かないのは 4 方向レインボーだけ（網目の濃さに上限があるので、奥まで見えても白く飛ばない）
                     e.setDepthStencilState(!multiFam || (hl.r.z > 0 && sp && dvT > 0) ? depthRead : depthWrite)
-                    e.setRenderPipelineState(sp || hl.r.z > 0 ? wirePipeAdd : wirePipe)   // 4 方向レインボーも光の線（暗い紫が黒い線に沈まない）
+                    let wc = wireCache(hl, ul, rbw, rColW ?? rc, riw, r.l)          // たぬおエンジン：網目の点の答えを 1 回だけ計算して取っておく
+                    e.setRenderPipelineState(sp || hl.r.z > 0 ? (wc != nil ? wirePipeAddC : wirePipeAdd) : (wc != nil ? wirePipeC : wirePipe))   // 4 方向レインボーも光の線（暗い紫が黒い線に沈まない）
                     e.setVertexBytes(&ul, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ul, length: MemoryLayout<HLUni>.stride, index: 1)
                     e.setVertexBytes(&hl, length: MemoryLayout<HLRight>.stride, index: 2)
                     e.setVertexBuffer(rbw, offset: 0, index: 0); e.setVertexBuffer(riw, offset: r.l.lowerBound * 4, index: 4); e.setVertexBytes(&wk, length: 16, index: 5)
-                    if let cw = rColW { e.setVertexBuffer(cw, offset: 0, index: 3) }
-                    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: r.l.count / 2)
+                    if let wc { e.setVertexBuffer(wc, offset: 0, index: 3) } else if let cw = rColW { e.setVertexBuffer(cw, offset: 0, index: 3) }
+                    if wc != nil && Self.wireStrip { e.hlDraw(type: .triangleStrip, vertexStart: 100, vertexCount: 4, instanceCount: r.l.count / 2) }   // 線 1 本を 4 つの点の帯で（6 つの点の三角形 2 枚と同じ形）
+                    else { e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: r.l.count / 2) }
                     e.setRenderPipelineState(rPipe); e.setVertexBuffer(rb, offset: 0, index: 0)
-                    if rColW != nil { e.setVertexBuffer(rc, offset: 0, index: 3) }
+                    if rColW != nil || wc != nil { e.setVertexBuffer(rc, offset: 0, index: 3) }
                 }
             }
             // 超球（試作）：同じ超球面を半径を変えて外から内へ重ねる（内側の殻は線なしで、層を 3 枚に 1 枚に間引いて軽く）
@@ -2204,10 +2316,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if smGlassEnd > 0 {                                          // なめらかの玉：まず奥の面だけ（g.w ＝ −1）
                 var ub = u; ub.g.w = -1
                 e.setVertexBytes(&ub, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ub, length: MemoryLayout<HLUni>.stride, index: 1)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
                 e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
             }
-            if glass.count > smGlassEnd { e.drawPrimitives(type: .triangle, vertexStart: smGlassEnd, vertexCount: glass.count - smGlassEnd) }
+            if glass.count > smGlassEnd { e.hlDraw(type: .triangle, vertexStart: smGlassEnd, vertexCount: glass.count - smGlassEnd) }
         }
         if let b = lineBuf {
             // 線は太さのある帯で（左は 2 倍の大きさに描くので、太さも 2 倍）
@@ -2216,7 +2328,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(segPipe); e.setDepthStencilState(depthRead); u.g.z = 0
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
             e.setVertexBytes(&k, length: 16, index: 5)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: lines.count / 2)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: lines.count / 2)
         }
         if let b = rotGlowBuf, side == .left {                          // 光る線のにじみ（太く・淡く）
             var ur = u; ur.g.z = 0                                     // 回す行列（u.model）は線のシェーダーがかける（ここで mvp にもかけると 2 回ぶん回る）
@@ -2224,7 +2336,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(segPipe); e.setDepthStencilState(depthRead)
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&ur, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ur, length: MemoryLayout<HLUni>.stride, index: 1)
             e.setVertexBytes(&k, length: 16, index: 5)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: rotGlow.count / 2)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: rotGlow.count / 2)
         }
         if let b = rotLineBuf, side == .left {                          // 左の球と一緒に回る線（正十二面体・円錐の線）：回す行列は 1 回だけ（シェーダーで）
             var ur = u; ur.g.z = 0                                     // 回す行列（u.model）は線のシェーダーがかける（ここで mvp にもかけると 2 回ぶん回る）
@@ -2232,7 +2344,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(segPipe); e.setDepthStencilState(depthRead)
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&ur, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ur, length: MemoryLayout<HLUni>.stride, index: 1)
             e.setVertexBytes(&k, length: 16, index: 5)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: rotLines.count / 2)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: rotLines.count / 2)
         }
         drawAxes3(e, u)
         if st.cutOn && st.cutKind == 2 { drawSlicePlane2(e, u) }
@@ -2240,7 +2352,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var uf = u; uf.g.z = 1; uf.g.w = -2
             e.setRenderPipelineState(alphaPipe); e.setDepthStencilState(depthRead)
             e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: smGlassEnd)
         }
         var hL = HLRight(); hL.r = SIMD4(Float(Self.R), 0, 0, 0); drawStars(e, u, hL)
         drawLightGhost(e, u)                                            // 光のゴースト（光の輪と思い込みの板）
