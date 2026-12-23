@@ -12,7 +12,28 @@ final class HyperLabState: ObservableObject {
     var yaw = 0.0                                                     // 面内
     var zw = 0.0                                                      // Z-W 傾き
     var gpuL = 0.0, gpuR = 0.0                                        // 左右それぞれの 1 コマの GPU の時間（ミリ秒、ならした値）
-    @Published var layers = 11
+    @Published var layers = 11 { didSet { if layers != oldValue { remapPick(oldValue) } } }
+    // 球層を選んで見せる：番号は w の並びの順（1 ＝ アナ極のすぐまわり … 層数 n ＝ 赤道 … 2n−1 ＝ カタ極のすぐまわり）。4 方向の時は、どの軸も同じ番号
+    @Published var pickOn = false
+    @Published var pickSet: Set<Int> = [] { didSet { pickKey = "pk" + pickSet.sorted().map { String($0) }.joined(separator: ".") + "," } }
+    var pickKey = "pk,"
+    var pickCount: Int { 2 * max(2, layers) - 1 }
+    /// 選ぶのが効く時（なめらか・経度だけ・円錐だけ・120 胞体には、緯度の球層がない）
+    var pickWorks: Bool { coordModel == 0 || coordModel == 2 || coordModel == 4 }
+    var pickNow: Bool { pickOn && pickWorks }
+    /// 層の番号（i：極から数えて 0〜n−1、south：カタ側）→ 通しの番号
+    static func pickNo(_ i: Int, _ south: Bool, _ n: Int) -> Int { south ? 2 * n - 1 - i : i + 1 }
+    func shellShown(_ i: Int, _ south: Bool, _ n: Int) -> Bool { !pickNow || pickSet.contains(Self.pickNo(i, south, n)) }
+    func pickToggle(_ m: Int) { if pickSet.contains(m) { pickSet.remove(m) } else { pickSet.insert(m) }; bump() }
+    func pickAll(_ s: Set<Int>) { pickSet = s; bump() }
+    /// 選んだ球層を、まとめて 1 つとなりへ（はしまで行ったら反対のはしへ）
+    func pickShift(_ d: Int) { let c = pickCount; pickAll(Set(pickSet.filter { $0 >= 1 && $0 <= c }.map { ($0 - 1 + d + c) % c + 1 })) }
+    /// 層数を変えたら、選んだ球層もだいたい同じ緯度の番号へ（赤道は赤道のまま）
+    func remapPick(_ old: Int) {
+        guard !pickSet.isEmpty else { return }
+        let a = Double(2 * max(2, old) - 2), b = Double(pickCount - 1)
+        pickSet = Set(pickSet.map { max(1, min(pickCount, Int((Double($0 - 1) / a * b).rounded()) + 1)) })
+    }
     @Published var auto = false { didSet { if auto { claim(.auto) } } }   // 4D 回転：超球そのものをゆっくり回す（回転ボタン）
     // 連続回転：W-X・W-Y・W-Z・X-Y の面を、面ごとに回し続ける（入れた面だけ進める。ほかの面は手で動かせる）。並びは左下の向きの札と同じ
     @Published var contOn: [Bool] = HyperLabState.contNone { didSet { if contOn != oldValue && contOn.prefix(4).contains(true) { claim(.cont) } } }   // 6 つ：W-X・W-Y・W-Z・X-Y・Y-Z・X-Z（札と同じ並び）。Y-Z・X-Z は 3D のカメラを縦・横に回す（Y-Z は頭の上をこえて 1 周する）
@@ -58,7 +79,7 @@ final class HyperLabState: ObservableObject {
     var zwEyeOn = false { didSet { eyeRetarget(oldValue || zwMorph != 0) } }
     @Published var zwMorph = 0 {                                     // クリックで z に化けた軸：0 なし・1 y・2 x
         didSet {
-            if zwMorph != 0 && oldValue != 0 && zwMorph != oldValue { zwAxis = zwMorph; zwEyeFrom = 0; zwEyeT0 = ProcessInfo.processInfo.systemUptime; return }   // 別の軸へ：元の目から化け直す
+            if zwMorph != 0 && oldValue != 0 && zwMorph != oldValue { zwAxis = zwMorph; zwEyeFrom = 0; zwEyeT0 = HLClock.now(); return }   // 別の軸へ：元の目から化け直す
             if zwMorph != 0 { zwAxis = zwMorph; zwPhi = .pi / 2 }        // 札で選んだ時は、その軸の所に z を出す（右に合わせた向きは使わない）
             eyeRetarget(zwEyeOn || oldValue != 0)
         }
@@ -82,9 +103,9 @@ final class HyperLabState: ObservableObject {
     /// 投影（新）の仲間（3 投影（新）・8 輪郭）：捨てる軸・つぶれの移植・⇧ の z の矢印などを共有する
     var p3: Bool { lzw == 3 || lzw == 8 }
     /// 4D 変身：一度 ⇧ で変身したら、見る角度は右の超球と同じ角度のまま（離しても戻さない）。0.35 秒でそちらへ
-    var d5CamOn = false { didSet { if d5CamOn != oldValue { d5CamFrom = d5CamK(); d5CamT0 = ProcessInfo.processInfo.systemUptime } } }
+    var d5CamOn = false { didSet { if d5CamOn != oldValue { d5CamFrom = d5CamK(); d5CamT0 = HLClock.now() } } }
     var d5CamFrom = 0.0, d5CamT0 = -9.0
-    func d5CamK() -> Double { let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - d5CamT0) / 0.35)), e = u * u * (3 - 2 * u); return d5CamFrom + ((d5CamOn ? 1 : 0) - d5CamFrom) * e }
+    func d5CamK() -> Double { let u = min(1, max(0, (HLClock.now() - d5CamT0) / 0.35)), e = u * u * (3 - 2 * u); return d5CamFrom + ((d5CamOn ? 1 : 0) - d5CamFrom) * e }
     var h3From = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), h3T0 = -9.0
     var hoverAxis = -1                                               // 左の球で指している札の軸（−1 なし）
     var rightHover = -1                                              // 右の超球で指している札の軸（0 x・1 y・2 z・3 w、−1 なし）。左の対応する札も光らせる
@@ -125,12 +146,12 @@ final class HyperLabState: ObservableObject {
     }
     func swapTween(_ k: Int, _ to: Double) {
         swapTw.removeAll { $0.axis == k }
-        swapTw.append(SwapTween(axis: k, from: k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg, to: to, t0: CACurrentMediaTime()))
+        swapTw.append(SwapTween(axis: k, from: k == 0 ? wxDeg : k == 1 ? wyDeg : wzDeg, to: to, t0: HLClock.now()))
     }
     /// 毎コマ：x・y の入れかえを 0.6 秒でなめらかに（近い回り方で）
     func swapStep() {
         guard !swapTw.isEmpty else { return }
-        let now = CACurrentMediaTime()
+        let now = HLClock.now()
         swapTw = swapTw.filter { tw in
             let u = min(1, max(0, (now - tw.t0) / 0.6)), e = u * u * (3 - 2 * u)
             let v = remainder(tw.from + remainder(tw.to - tw.from, 360) * e, 360)
@@ -140,7 +161,7 @@ final class HyperLabState: ObservableObject {
         version &+= 1
     }
     /// 入れかえた直後（0.8 秒）：左の縦の札を光らせる
-    func swapFlash() -> Bool { CACurrentMediaTime() - wHideT0 < 0.8 }
+    func swapFlash() -> Bool { HLClock.now() - wHideT0 < 0.8 }
     /// アナロジーを捨てるモード（z(w) の札をクリック）：右の超球だけ Z-W を −90° 回して、アナ極（w の＋）を z 軸の先へ。
     ///   左の 3D 球の形はそのまま、縦の札が z(w) → z になる（左の縦の w が、右の z の所に来るので）。0.6 秒でなめらかに
     var wHide = false, wHideFrom = 0.0, wHideT0 = -9.0
@@ -153,7 +174,7 @@ final class HyperLabState: ObservableObject {
         bump()
     }
     func wHideK() -> Double {
-        let to = wHide ? 1.0 : 0.0, t = (CACurrentMediaTime() - wHideT0) / 0.6
+        let to = wHide ? 1.0 : 0.0, t = (HLClock.now() - wHideT0) / 0.6
         if t >= 1 { return to }
         let e = t * t * (3 - 2 * t); return wHideFrom + (to - wHideFrom) * e
     }
@@ -166,7 +187,7 @@ final class HyperLabState: ObservableObject {
     func zwRightAdd() -> Double { -zwSwapK() * .pi / 2 }
     /// 左の縦の札・矢印を z と呼ぶ（半分より先）
     func wSwapNow() -> Bool { zwSwapK() > 0.5 }
-    func toggleWHide() { wHideFrom = wHideK(); wHide.toggle(); wHideT0 = CACurrentMediaTime(); bump() }
+    func toggleWHide() { wHideFrom = wHideK(); wHide.toggle(); wHideT0 = HLClock.now(); bump() }
     /// 捨てる軸 i の見方：(x,y,z) を（左の x の所・y の所・捨てる向き）へ写す回転（行列式 ＋1 になるよう、捨てる向きの符号をそろえる）
     static func h3Frame(_ i: Int) -> simd_quatd {
         switch i {
@@ -175,18 +196,18 @@ final class HyperLabState: ObservableObject {
         default: return simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)                                                                               // z を捨てる：x・y・w
         }
     }
-    func h3Prog() -> Double { min(1, max(0, (ProcessInfo.processInfo.systemUptime - h3T0) / 0.35)) }
+    func h3Prog() -> Double { min(1, max(0, (HLClock.now() - h3T0) / 0.35)) }
     func h3Q() -> simd_quatd { let u = h3Prog(), e = u * u * (3 - 2 * u); return simd_slerp(h3From, Self.h3Frame(hide3), e) }
-    func setHide3(_ i: Int) { guard i != hide3 else { return }; h3From = h3Q(); h3T0 = ProcessInfo.processInfo.systemUptime; hide3 = i }
+    func setHide3(_ i: Int) { guard i != hide3 else { return }; h3From = h3Q(); h3T0 = HLClock.now(); hide3 = i }
     @Published var zwSink = 0                                        // 沈む輪（lzw 6）：沈んだ輪の見せ方 0 暗く（沈んだ深さで）・1 遠近（カメラから遠いほど暗く）・2 両方
     /// 軸入れかえ（lzw 7）：見える軸の組（0 x・y・w、1 y・z・w、2 z・x・w）。⇧ を押すたびに 1 つ進む（切る面を 0.35 秒で回す）
     var axView = 0.0, axViewFrom = 0.0, axViewT0 = -9.0
     func axViewNow() -> Double {
-        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - axViewT0) / 0.35)), e = u * u * (3 - 2 * u)
+        let u = min(1, max(0, (HLClock.now() - axViewT0) / 0.35)), e = u * u * (3 - 2 * u)
         return axViewFrom + (axView - axViewFrom) * e
     }
     func axViewIdx() -> Int { ((Int(axView.rounded()) % 3) + 3) % 3 }
-    func axViewStep() { axViewFrom = axViewNow(); axViewT0 = ProcessInfo.processInfo.systemUptime; axView += 1 }
+    func axViewStep() { axViewFrom = axViewNow(); axViewT0 = HLClock.now(); axView += 1 }
     @Published var oblLen = 0.7                                      // 4 軸：斜めの軸の長さ（短いほど右の超球の写し方に近く、ゆがみが小さい）
     @Published var persp4 = 0.5                                      // 4 軸：見えない向きの遠近の強さ（0 なし。手前の球殻ほど大きく明るく）
     @Published var proj4 = 1                                         // 4 軸の写し方：1 まっすぐ（直角に写す。輪郭はいつも正円、中の輪がゆがむ）・0 斜め（斜めの影。中の輪は円、輪郭が卵形）
@@ -214,12 +235,12 @@ final class HyperLabState: ObservableObject {
     }
     var zwEyeFrom = 0.0, zwEyeT0 = -9.0, zwEyeDur = 0.6               // 今の切りかえにかける秒（両方（新）：右の見方へ 0.35 秒・戻りは 0.6 秒）
     private func eyeValue(_ on: Bool) -> Double {
-        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - zwEyeT0) / zwEyeDur)), e = u * u * (3 - 2 * u)
+        let u = min(1, max(0, (HLClock.now() - zwEyeT0) / zwEyeDur)), e = u * u * (3 - 2 * u)
         return zwEyeFrom + ((on ? 1 : 0) - zwEyeFrom) * e
     }
     private func eyeRetarget(_ was: Bool) {
         let now = zwEyeOn || zwMorph != 0
-        if now != was { zwEyeFrom = eyeValue(was); zwEyeT0 = ProcessInfo.processInfo.systemUptime; zwEyeDur = lzw == 6 || lzw == 3 || lzw == 8 || lzw == 5 ? (now ? 0.35 : 0.6) : 0.6 }
+        if now != was { zwEyeFrom = eyeValue(was); zwEyeT0 = HLClock.now(); zwEyeDur = lzw == 6 || lzw == 3 || lzw == 8 || lzw == 5 ? (now ? 0.35 : 0.6) : 0.6 }
     }
     /// 今の目：1 ＝ z を見る目（z に化けた軸＝0 で切る）、0 ＝ 元の目（z＝0 で切る）。間は切る面を、その軸と z の間で回す
     func zwEyeNow() -> Double { eyeValue(zwEyeOn || zwMorph != 0) }
@@ -439,11 +460,11 @@ final class HyperLabState: ObservableObject {
     var meteorClick: CGPoint? = nil                                   // 押された所（右の窓の中の 0〜1）。次のコマで 描く側が 3D の向きに直して落とす
     var meteorSnd = 0                                                 // 鳴らした音の番号（同じ音を 2 度鳴らさない）
     static let meteorFly = 0.75, meteorGrow = 1.4
-    var meteorAge: Double { meteorAgeFix ?? (CACurrentMediaTime() - meteorT0) }
+    var meteorAge: Double { meteorAgeFix ?? (HLClock.now() - meteorT0) }
     func meteorDrop(_ n: SIMD3<Double>) {
         if let d = meteorDir, meteorAge > Self.meteorFly { meteorPrevDir = d; meteorPrevFly = meteorFly } else if meteorDir == nil { meteorPrevDir = nil; meteorPrevFly = nil }
         meteorS = nil; meteorC = nil; meteorFly = nil
-        meteorDir = simd_normalize(n); meteorT0 = CACurrentMediaTime(); meteorSeed = UInt64.random(in: 1...UInt64.max); meteorSnd = 0
+        meteorDir = simd_normalize(n); meteorT0 = HLClock.now(); meteorSeed = UInt64.random(in: 1...UInt64.max); meteorSnd = 0
         cutOn = true; cutKind = 3; moonCarve = true; moonCarve4D = false
         bump()
     }
@@ -654,7 +675,7 @@ final class HyperLabState: ObservableObject {
     }
     /// 毎コマ（0.3 秒ごと）：自動の時、今の道が 2 回続けて同じ大円なら、その大円に見せる（前に見せた大円と同じなら何もしない）
     func gcAutoStep() {
-        let now = CACurrentMediaTime()
+        let now = HLClock.now()
         guard now - gcCheckT > 0.3 else { return }
         gcCheckT = now
         let d = gcDetect()
@@ -675,7 +696,10 @@ final class HyperLabState: ObservableObject {
                 }
             }
         } else { gcCand = nil }
-        if note != gcNote { gcNote = note; objectWillChange.send() }
+        // 判定の文は 0.3 秒ごとに角度が変わるので、軽い表示（live）だけ描き直す。超球の設定ぜんぶに知らせると、
+        // パネルまるごとの描き直しで 25〜30 ms 止まり、ダイブの入りが 0.3 秒ごとにカクついていた。「今の道で」のボタンの可否が変わる時だけ知らせる
+        if note != live.gcNote { live.gcNote = note }
+        if note != gcNote { let flip = note.hasPrefix("大円 ✓") != gcNote.hasPrefix("大円 ✓"); gcNote = note; if flip { objectWillChange.send() } }
     }
     /// 面から：アナを通れば 方位・仰角 の数字も入れて、その大円に見せる
     func gcFromPlane(_ p: (a: SIMD4<Double>, b: SIMD4<Double>), instant: Bool = false) {
@@ -686,10 +710,10 @@ final class HyperLabState: ObservableObject {
     }
     func gcGo(instant: Bool = false) {
         extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3   // 4D 変身で積んだ回転は外す（角度だけで決まるように）
-        gcShow = true; gcCoverReset(); gcLastKind = 1; gcShowT0 = gcFade ? CACurrentMediaTime() : -1
+        gcShow = true; gcCoverReset(); gcLastKind = 1; gcShowT0 = gcFade ? HLClock.now() : -1
         let to = gcTarget()
         gcLast = to
-        if instant { gcTw = nil; gcSet(to) } else { gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime()) }
+        if instant { gcTw = nil; gcSet(to) } else { gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: HLClock.now()) }
         bump()
     }
     /// 今さんぽが乗っている円：大円・小円で走っている時（gcRide。決まった道・自分の道の間は 前に走った円が残っていても使わない。
@@ -721,10 +745,10 @@ final class HyperLabState: ObservableObject {
             if g.isGreat { gcPlaneSet((g.e1, g.e2)) } else { var s = g; s.t = 0; gcSmall = s }
         } else if let p = gcDetect().plane { gcPlaneSet(p) }
         extraR = matrix_identity_double4x4; rot2L = matrix_identity_double3x3
-        gcShow = true; gcCoverReset(); gcLastKind = 2; gcShowT0 = gcFade ? CACurrentMediaTime() : -1
+        gcShow = true; gcCoverReset(); gcLastKind = 2; gcShowT0 = gcFade ? HLClock.now() : -1
         let to = gcLineTarget(gcRingNow())
         gcLast = to
-        gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: CACurrentMediaTime())
+        gcTw = (from: [zw, yaw, pitch, roll, viewYaw, viewPitch], to: to, t0: HLClock.now())
         bump()
     }
     /// 面を覚えて、4 つの数字も入れる（回さない）
@@ -828,7 +852,7 @@ final class HyperLabState: ObservableObject {
         guard let r = HyperLabState.walkRendererGet?() else { return }
         let s = gcStartPoint()
         r.takeOff(p: s.p, f: s.f, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = HLClock.now() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 座標から出発：入れた座標の点から、方位・仰角の赤道の点へ向かう大円を まっすぐ。その大円を金の線に（見る角度は変えない）
@@ -839,7 +863,7 @@ final class HyperLabState: ObservableObject {
         let P = SIMD4<Double>(p[0], p[1], p[2], p[3]), F = SIMD4<Double>(f[0], f[1], f[2], f[3])
         gcPlane = (P, F); gcStartDeg = 0
         r.takeOff(p: P, f: F, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = HLClock.now() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 真ん中から出発：絵の真ん中（手前）に見えている点から、画面の上の向きへ。その大円を金の線にして（見る角度は変えない）、出発点は 0°
@@ -849,7 +873,7 @@ final class HyperLabState: ObservableObject {
         let g = Self.gcParams((c.p, c.f), keepDir: gcOffDir)
         gcAz = g.az; gcEl = g.el; gcOff = g.off; gcOffDir = g.offDir; gcStartDeg = 0
         r.takeOff(p: c.p, f: c.f, size: circSize, turn: circTurn); gcSmallFrom(r)
-        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = CACurrentMediaTime() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
+        gcShow = true; gcCoverReset(); gcCand = nil; gcShowT0 = HLClock.now() - 2   // 走り出すので、1 秒見せたら ふわっと消して いつもの予定の道に
         bump()
     }
     /// 毎コマ：さんぽが大円の上を進んだら、通った所に時刻を付ける（大円からはずれている間は 付けない。金の線は消さない）
@@ -861,7 +885,7 @@ final class HyperLabState: ObservableObject {
         let loc = ring.locate(v)
         guard loc.off < 0.012 else { gcCoverLast = nil; return }
         var t: Double = loc.t; if t < 0 { t += 2 * .pi }
-        let now = CACurrentMediaTime(), n = gcCover.count
+        let now = HLClock.now(), n = gcCover.count
         func mark(_ a: Double) {
             let fr: Double = a / (2 * Double.pi) * Double(n)
             let i: Int = ((Int(fr.rounded(.down)) % n) + n) % n
@@ -881,7 +905,7 @@ final class HyperLabState: ObservableObject {
     /// 毎コマ：大円に見せる角度へ 1.6 秒でなめらかに（どの角度も近い回り方で）
     func gcStep() {
         guard let tw = gcTw else { return }
-        let u: Double = min(1, max(0, (CACurrentMediaTime() - tw.t0) / 1.6)), e: Double = u * u * (3 - 2 * u)
+        let u: Double = min(1, max(0, (HLClock.now() - tw.t0) / 1.6)), e: Double = u * u * (3 - 2 * u)
         var v: [Double] = []
         for k in 0..<6 { let d: Double = remainder(tw.to[k] - tw.from[k], 2 * .pi); v.append(tw.from[k] + d * e) }
         if u >= 1 { gcTw = nil; v = v.map { remainder($0, 2 * .pi) } }   // 着いたら −180°〜180° に戻す（向きは同じ。数字だけが 490° などに積み上がらないように）
@@ -1177,6 +1201,10 @@ final class HyperLabState: ObservableObject {
     /// ダイブは必ず宇宙：ダイブ画面（寄った右の画面・左下のダイブ画面）と、ダイブ中の地図（自分地図・下の地図）は、上の宇宙の設定が切でも 宇宙モードで描く
     @Published var diveSpace = false
     @Published var diveSpaceMap = true                               // ダイブは必ず宇宙の小さな選択：ダイブ中の地図（自分地図・下の地図）も宇宙モードで
+    @Published var sanpoStars = false                                 // ダイブに、さんぽの画面と同じ星（自分の目から見た空。遠回りの像も）を描く（実験）
+    @Published var sanpoTrue = false                                  // さんぽと同じ星を正確な位置に（実験）：手前の星は殻より手前に（通った殻の数だけガラスで暗く）
+    @Published var sanpoMilky = true                                  // さんぽと同じ星に、天の川の淡い光も（星雲は重いので入れない）
+    @Published var sanpoStarLum = 0.45                                // さんぽと同じ星の明るさ（さんぽの画面の何倍か。そのままだとまぶしいので控えめ）
     @Published var starsPct = 100.0                                   // 星の数（重い時は間引く）
     var spaceNow = false                                              // 今、宇宙モードか（描く側が毎コマ決める）
     // 球層の数をさんぽと連動（入れると、さんぽで増減したらこっちへ、こっちで増減したらさんぽへ。さんぽは 3〜21 なので、その間で）
@@ -1311,6 +1339,7 @@ final class HyperLabState: ObservableObject {
         let k = 1 - exp(-dt * 1.2); naviDragYaw -= naviDragYaw * k; naviDragPitch -= naviDragPitch * k
         if abs(naviDragYaw) < 1e-4 && abs(naviDragPitch) < 1e-4 { naviDragYaw = 0; naviDragPitch = 0 }
     }
+    var wBallD = 9.0, wBallOut = false                                // アナ・カタの極までの角度（ラジアン、遠い時は 9）と、遠ざかっている（通過した）か。走る間の自動が見る
     var splitK = 0.0, splitP = 0.0                                    // 交差で仕切りを下げる量（0〜1）とその進み
     /// 左の列の上の窓の高さ（割合）。navi：自分地図のいる所
     ///   0 左上：仕切りは上からの割合。交差で下がる
@@ -1348,6 +1377,9 @@ final class HyperLabState: ObservableObject {
     /// 停止（■）：全部はじめに戻す。アナ極へ戻って跡を消し（置いた目印は残す）、さんぽの景色を隠す。一時停止も解く
     func stopAll(_ r: Renderer) {
         setPaused(false)
+        if fireOn && fireStop {                                           // 花火の間：その場に止まって、ここから打ち上げ直す
+            r.fullStop(); fireStart(); return
+        }
         r.stopWalking(); r.resetNorth()
         r.railCache = ("", []); r.railGen &+= 1                          // 予定の道（先に描く道の控え）も消す。▶ で歩き出すと作り直す
         HyperSound.shared.stop()                                         // 音も止める（歩き出すと鳴る）
@@ -1356,7 +1388,16 @@ final class HyperLabState: ObservableObject {
     /// 一時停止：絵をそのまま止める（歩く計算・自動の動きを進めず、変わった時だけ描く。ダイブはできる）。音も止める。もう一度押すか ▶ で続き
     @Published var paused = false
     static var pauseNow = false
-    func setPaused(_ on: Bool) { paused = on; Self.pauseNow = on; if on { HyperSound.shared.stop() } }
+    func setPaused(_ on: Bool) {
+        paused = on; Self.pauseNow = on; if on { HyperSound.shared.stop() }
+        if on { if fireOn && fireHalt == nil { fireHalt = HLClock.now() } }               // 飛んでいる花火も、その角度で止める
+        else if let h = fireHalt { fireT0 += HLClock.now() - h; fireHalt = nil }          // 続き：止めていた分だけ時計をずらす（角度がとばない）
+    }
+    /// 一時停止を押した時の花火の時計（止まっている間だけ。止めている間に打ち上げ直すと nil になり、その花火は飛ぶ）
+    var fireHalt: Double? = nil
+    /// 自分と同じ速さ：最後に自分が動いた時刻（少し止まったら、ふつうの速さに切りかえる）
+    var fireMoveT = -9.0
+    var fireClock: Double { fireHalt ?? HLClock.now() }
     /// 右の画面のうち、透かした右のパネルにかくれる横の割合（0〜1。ダイブしていない間、超球をその分左へ寄せて、入らなければ小さく）
     var rightCover = 0.0
     /// 自分（さんぽ）が止まってからの秒（歩いている間は 0）。自分を追う・ゆらゆらが見る
@@ -1379,6 +1420,7 @@ final class HyperLabState: ObservableObject {
     @Published var axesDive = true                                    // ズーム（ダイブ）の間も座標軸を出す
     @Published var railOn = false                                     // 先に道を描く：決まった道・自分の道の 1 周ぶんを、歩く前から細い線で（ジェットコースターのレール）
     @Published var planOn = true                                      // 予定の道：決まった道・自分の道（巡回）を歩く時、これから先の道を光の点線で
+    @Published var showDT = 0.85                                      // ショーカメラ D（ズーム）の引き：0 自分の真上へ寄る … 1 球が画面にぎりぎり入る
     @Published var showMode = 1                                       // ショーカメラ：0 A（構図を順に回す＋カーブで真後ろの斜め構え）・1 B（ジェットコースター：先の落ち込み・昇り・急カーブへ先回り）
     @Published var spinMode = 0                                       // 矢印の回り方：0 拍（音のうなりに合わせたドミノ）・1 カーブ（曲がる所で自分から回る）・2 両方・3 波・4 らせん
     @Published var spinAmp = 90.0                                     // 波：振れ幅（度）。らせん：1 枚ごとのねじれ（度）
@@ -1399,6 +1441,41 @@ final class HyperLabState: ObservableObject {
     @Published var shutAuto = false                                   // 前の窓だけ描く（自動）：超球の窓が前ならさんぽの窓（景色・地図）を止め、さんぽの窓が前ならさんぽを描いて超球は控えめに。瞬時に切りかえ
     @Published var shutWalk = false                                   // さんぽの窓は描かない：さんぽの窓（景色・地図）を止め、描くのはこの窓だけ（景色の画面・ダイブは描く。歩く計算・跡はそのまま）
     @Published var naviCenter = true                                  // 上の地図を車のナビのように（自分がいつも真ん中で、背景が動く）
+    /// 地図を隠す（負荷を減らす。隠した地図は描かない）：自分地図・下の地図。自分地図を隠したら、交差で動く仕切りも止めて初めの位置へ
+    @Published var hideNavi = false { didSet { if hideNavi != oldValue { splitK = 0; splitP = 0; if splitA.k != 0 { splitA.k = 0 }; if hideNavi { naviLive = false } } } }
+    @Published var hideOv = false
+    @Published var miniTwo = false                                    // ミニ地図を 2 つ（下の地図も。下の地図の窓を隠している時、縦に並べる）
+    @Published var miniTL = false                                     // ミニ地図を左上に（切ると右下）
+    @Published var miniMap = true                                     // 自分地図を隠した時は、大きな窓の右下にミニ地図（透けるガラスの小窓。ゲームのミニマップのように）
+    @Published var mapWireHalf = false
+    @Published var wireLOD = true                                      // 線を半分は遠くだけ：ダイブ画面は近くの線は全部、遠くは 1 本おきの線をうすくして描かない
+    @Published var diveEven = true                                     // 144 Hz・可変の画面のダイブ：大きな窓を画面とそろう速さで（144 Hz は 72・48・36、可変は 60・48・40・36・30 から、届く速さを自動で）
+    @Published var mapYield = true                                     // ダイブ画面が遅い間は、地図を 1 コマおき（自分地図と下の地図で交互）にして GPU をゆずる
+    @Published var poleBalls = true                                     // 極のまわりの玉：±x・±y・±z の極のまわりにも、アナ星・カタ星のような網目の小さな殻（バッチと同じ色。レインボーの時）
+    @Published var poleBallK = 0.8                                      // その大きさ（アナ星・カタ星の殻を 1 として）
+    @Published var wireHalf3 = false                                   // 線を半分は 3 つの窓でダイブしている間だけ（フルサイズ・超球だけ・ダイブしていない時は全部の線）
+    /// 窓の並びの設定で決まる窓の数（3D の球・さんぽの景色・4D の超球。スーパーマップ 3D も 3）。
+    ///   ダイブの出入り・止まっている間に景色を隠す などの一時的な出し入れは数えない（前は画面の並びから取っていて、
+    ///   ダイブから戻った時に古い数が残り、線が半分だったり全部だったりした）
+    ///   画面の並べ方（HyperLab の items）と同じ決まり：ダイブ中に地図を隠す（フルサイズ）と 1 つ。止まっている間に景色を隠す時だけは数えない（止まるたびに線が変わらないように）
+    var paneModeN: Int {
+        Self.paneCount(superMap3D: superMap3D, walkOK: HyperLabState.walkRendererGet?() != nil, walkView: walkView, show3D: show3D, lowView: lowView,
+                       dive: paneDive, map2: map2, hideOv: hideOv, hideNavi: hideNavi, diveOverview: diveOverview)
+    }
+    static func paneCount(superMap3D: Bool, walkOK: Bool, walkView: Bool, show3D: Bool, lowView: Int, dive: Bool, map2: Bool, hideOv: Bool, hideNavi: Bool, diveOverview: Bool) -> Int {
+        if superMap3D { return 3 }
+        let both = lowView == 2 && walkView && !dive, map2Now = map2 && dive
+        let walk = map2Now ? !hideOv : (walkView && walkOK)               // 左下：ダイブ中は Y-W 地図（隠せる）、ふだんはさんぽの景色
+        let ball = (show3D || both) && !(hideNavi && dive && diveOverview) // 左上：3D の球（ダイブ中の全体像は隠せる）
+        return 1 + (walk ? 1 : 0) + (ball ? 1 : 0)
+    }
+    /// 今、線を半分にするか（3 つの窓の時だけ、を入れていれば、3 つの窓でダイブしている間だけ。ダイブしていない時（断面を見る時など）は全部の線）
+    var wireHalfNow: Bool { diveWireHalf && (!wireHalf3 || (paneDive && paneModeN == 3)) }
+    @Published var diveWireHalf = false                                // 右の超球・ダイブ画面の網目の線を半分の細かさに（面の網目と同じ。ふだんは 2 倍の細かさ）
+    @Published var mapM1 = false                                       // 地図だけ M1 モードの描き方（線を面の中で・網目を半分）。ダイブ画面はふだんのまま
+    @Published var dynRes = false                                     // 走る間は画質を自動で（ふつうモード・大きな窓だけ）：重い時・交差の見せ場は 75% で描いて MetalFX で引きのばす。止まっている時と地図はそのまま
+    @Published var diveFirst = false                                   // ヌルヌル作戦：大きな窓（ダイブ画面）が先に描いて、同じ合図で地図を描かせる。間に合わない時は地図を交互に休ませる
+    @Published var hlPrio = true                                      // 見せ場の優先：赤玉・紫玉の交差の間は、下の地図を 1 コマおきに（ダイブ画面と自分地図をなめらかに。ノーマルモード）                                // 地図の線をあらく（ノーマルモードの地図だけ。線の曲がりのつなぎを半分に。軽くなる）
     @Published var map2 = true                                        // ダイブの間、さんぽの景色の場所をY-W 地図にする（地図 2 枚）
     var map2Now: Bool { map2 && (diveOn || diveT > 0) }
     @Published var ovShow = true                                      // 地図の構図：ダイブの間、全体像の向きを自動で（横から球層を見せる・赤と紫の玉を重ねて見せる）
@@ -1450,6 +1527,8 @@ final class HyperLabState: ObservableObject {
     }
     @Published var shakeK = 1.0                                       // 疾走の揺れの強さ（0 なし）
     @Published var holeOn = false                                     // 上の地図のカーソルのまわりを、ポリゴンごと抜く
+    /// ダイブの球殻の明るさ（殻の面と網目の線。なめらかは変えない）
+    @Published var diveShellK = 1.25
     @Published var wireWMap = -1.0                                    // 地図のワイヤーの太さ（0 以下はダイブ画面と同じ）
     // 自分を追う（さんぽの「自分中心」を広げたもの）：歩く人が真ん中（4D の手前、超球の正面）から「遊び」の角度より離れたら、
     //   傾き（Z-W・面内・前後・左右）を少しずつ動かして手前へ連れ戻す。遊び 0° ＝ いつも中心、90° ＝ 手前の半分は自由に横断して奥へ行きかけたら回す。
@@ -1520,7 +1599,7 @@ final class HyperLabState: ObservableObject {
     private func tickPane(_ dt: Double) {
         let zooming = !diveManual && diveT != (diveOn ? 1 : 0)
         Self.paneBusyNow = paneStep != 0
-        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = CACurrentMediaTime(); paneDrawn = false; paneShownAt = Self.paneShownN; Self.paneWipeDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
+        func swapPane() { let want = diveOn || diveT > 0; if paneDive != want { paneDive = want; paneSwapT = HLClock.now(); paneDrawn = false; paneShownAt = Self.paneShownN; Self.paneWipeDrawn = false; paneVis.objectWillChange.send() } else { paneDrawn = true } }
         switch paneStep {
         case 0: if paneDue { paneStep = 1 } else { swapPane() }
         case 1:
@@ -1590,6 +1669,8 @@ final class HyperLabState: ObservableObject {
         tickRun(dt)
         tickDrill(dt)
         tickRace(dt)
+        tickFire()
+        tickRide()
         tickGlide(dt)
         if fillOn && fillA > 0 { fillA = max(0, fillA - min(0.05, dt) / Self.fillLen); version &+= 1 }
         if !diveManual {
@@ -1670,13 +1751,13 @@ final class HyperLabState: ObservableObject {
     func alignViews(right: (Double, Double), left: (Double, Double)) {
         alignFrom = SIMD4(viewYaw, viewPitch, lViewYaw, lViewPitch)
         alignTo = SIMD4(right.0, right.1, left.0, left.1)
-        alignT0 = ProcessInfo.processInfo.systemUptime
+        alignT0 = HLClock.now()
     }
     func alignRightToLeft() { alignViews(right: (lViewYaw, lViewPitch), left: (lViewYaw, lViewPitch)) }
     func resetViews() { alignViews(right: (0, 0), left: (0, 0)) }
     func alignStep() {
         guard alignT0 >= 0 else { return }
-        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - alignT0) / 0.5)), e = u * u * (3 - 2 * u)
+        let u = min(1, max(0, (HLClock.now() - alignT0) / 0.5)), e = u * u * (3 - 2 * u)
         viewYaw = Self.norm(alignFrom[0] + Self.norm(alignTo[0] - alignFrom[0]) * e); viewPitch = alignFrom[1] + (alignTo[1] - alignFrom[1]) * e
         lViewYaw = Self.norm(alignFrom[2] + Self.norm(alignTo[2] - alignFrom[2]) * e); lViewPitch = alignFrom[3] + (alignTo[3] - alignFrom[3]) * e
         if u >= 1 { alignT0 = -9 }
@@ -1687,7 +1768,7 @@ final class HyperLabState: ObservableObject {
     var p3FromYaw = 0.0, p3FromPitch = 0.0, p3T0 = -9.0
     /// 今の角度（おぼえ直した時は 0.35 秒でなめらかに移る）
     func p3Cam() -> (Double, Double) {
-        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
+        let u = min(1, max(0, (HLClock.now() - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
         return (p3FromYaw + Self.norm(p3Yaw - p3FromYaw) * e, p3FromPitch + (p3Pitch - p3FromPitch) * e)
     }
     /// 右の今の見る角度をおぼえ直す。z を捨てる時は、ずれの向きを「回す前の左の座標（x・y・w）」でもおぼえる（そのあとは球といっしょに回る）
@@ -1696,7 +1777,7 @@ final class HyperLabState: ObservableObject {
         let (y, p) = p3Cam(); p3FromYaw = y; p3FromPitch = p
         p3Yaw = viewYaw; p3Pitch = viewPitch
         p3BaseFrom = base; p3BaseTo = p3Disp().transpose * p3HintFor(viewYaw, viewPitch); p3BaseSet = true
-        p3T0 = ProcessInfo.processInfo.systemUptime
+        p3T0 = HLClock.now()
     }
     /// カメラの角度（yaw・pitch）から、行が 右・上・目の向き の行列（右の超球・左の球で同じ決め方）
     static func camAxes(_ yaw: Double, _ pit: Double) -> simd_double3x3 {
@@ -1719,7 +1800,7 @@ final class HyperLabState: ObservableObject {
     var p3BaseFrom = SIMD3<Double>(0, 0, 1), p3BaseTo = SIMD3<Double>(0, 0, 1), p3BaseSet = false
     func p3BaseNow() -> SIMD3<Double> {
         if !p3BaseSet { p3BaseTo = p3Disp().transpose * p3HintFor(p3Yaw, p3Pitch); p3BaseFrom = p3BaseTo; p3BaseSet = true }
-        let u = min(1, max(0, (ProcessInfo.processInfo.systemUptime - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
+        let u = min(1, max(0, (HLClock.now() - p3T0) / 0.35)), e = u * u * (3 - 2 * u)
         let v = p3BaseFrom + (p3BaseTo - p3BaseFrom) * e
         return simd_length(v) > 1e-6 ? simd_normalize(v) : p3BaseTo
     }
@@ -1906,10 +1987,22 @@ final class HyperLabState: ObservableObject {
     static var shellPixelLight = ProcessInfo.processInfo.environment["S3_PIXLIGHT"] != nil   // 確かめ用：殻の光を画素ごとに（前のやり方）
     // 画質：0 自動・1 高・2 中・3 低。描く画素の数（画面の細かさ × renderK）。自動は、コマ数が目標に届かない時に下げ、余裕が戻ったら上げる
     @Published var quality = 0
-    /// M1 のつもり（確かめ用・覚えない）：GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいかを見る
+    /// M1 のつもり（覚える。前は確かめ用で覚えなかった）：GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいかを見る
     @Published var m1Sim = false { didSet { Self.m1On = m1Sim; Self.m1CleanFrom = 0 } }
     /// M1 モード：見た目が少し変わる軽い描き方（地図の網目の曲がりを半分の細かさに・大きな画面の網目の線の曲がりを半分に。線の本数・色・重ね方はそのまま）
     @Published var m1Mode = false
+    /// iPhone では M1 モードを切れないようにする
+    static var phoneM1: Bool {
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        return false
+        #endif
+    }
+    /// 30 でそろえる（M1 モードの時だけ効く）：余裕を残して、いつも 30 fps ぴったりの間で出す（可変の画面は 1 コマ 33.3 ms 以上の決まりで出す）
+    @Published var lock30 = false
+    /// コマの速さ：false フル（画面の速さいっぱい）・true ハーフ（その半分）。届かない時はそのまま出す
+    @Published var rateHalf = false
     static var m1On = false
     /// M1 のつもり：3 秒ごとに少しの間おもりを止めて、素の GPU の時間を測る（この間のコマは fps に数えない）。
     ///   止める長さは、その時の 1 コマの 5 倍（0.12〜2 秒）。積んであったおもりが全部終わってから描いたコマだけを素の時間にする
@@ -2000,15 +2093,15 @@ final class HyperLabState: ObservableObject {
         .d("followDrift", \.followDrift), .b("diveBlend", \.diveBlend), .b("soundPhones", \.soundPhones), .d("soundRush", \.soundRush), .b("seeThrough", \.seeThrough),
         .d("soundRail", \.soundRail), .d("soundSong2", \.soundSong), .d("soundWind2", \.soundWind), .b("soundFar", \.soundFar), .d("soundFarK", \.soundFarK),
         .d("feelK", \.feelK), .b("airOn", \.airOn), .b("coaster", \.coaster), .b("dopplerOn", \.dopplerOn), .d("dopK", \.dopK), .d("meriK", \.meriK), .d("topK", \.topK),
-        .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("m1Mode", \.m1Mode), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
+        .b("meterOn", \.meterOn), .b("meterVideo", \.meterVideo), .i("quality", \.quality), .b("m1Mode", \.m1Mode), .b("m1Sim", \.m1Sim), .b("lock30", \.lock30), .b("rateHalf", \.rateHalf), .b("adaptive", \.adaptive), .d("wireW", \.wireW),
         .d("soundPlace", \.soundPlace), .b("passOn", \.passOn), .b("noteOn", \.noteOn), .b("soundLayer", \.soundLayer), .d("soundBass", \.soundBass),
         .d("soundRough", \.soundRough), .d("wireT", \.wireT), .b("wireAuto", \.wireAuto), .i("panelTab", \.panelTab), .i("diveRot", \.diveRot), .b("setOn", \.setOn), .i("setTab", \.setTab), .b("sideUI", \.sideUI), .i("sideTab", \.sideTab), .b("sideSee", \.sideSee), .d("sideAlpha", \.sideAlpha), .b("barSee", \.barSee), .b("barAlways", \.barAlways), .i("ovView", \.ovView),
         .b("ovShuffle", \.ovShuffle), .b("overlapGlow", \.overlapGlow), .b("ovZoom", \.ovZoom), .b("ovFlip", \.ovFlip), .d("shakeK", \.shakeK), .b("holeOn", \.holeOn),
-        .d("wireWMap", \.wireWMap), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("ovShow", \.ovShow), .b("s2Map", \.s2Map), .d("s2Near", \.s2Near), .b("s2Link", \.s2Link), .b("s2Flat", \.s2Flat), .b("s3Flat", \.s3Flat), .i("s3Cuts", \.s3Cuts), .b("glareAuto2", \.glareAuto),
+        .d("wireWMap", \.wireWMap), .d("diveShellK", \.diveShellK), .b("wireHalf3", \.wireHalf3), .b("poleBalls", \.poleBalls), .d("poleBallK", \.poleBallK), .i("cursor", \.cursor), .b("naviCenter", \.naviCenter), .b("map2", \.map2), .b("hideNavi", \.hideNavi), .b("hideOv", \.hideOv), .b("miniMap", \.miniMap), .b("miniTL", \.miniTL), .b("miniTwo", \.miniTwo), .b("mapWireHalf", \.mapWireHalf), .b("mapM1", \.mapM1), .b("diveWireHalf", \.diveWireHalf), .b("mapYield", \.mapYield), .b("diveEven", \.diveEven), .b("wireLOD", \.wireLOD), .b("hlPrio", \.hlPrio), .b("diveFirst2", \.diveFirst), .b("dynRes", \.dynRes), .b("ovShow", \.ovShow), .b("s2Map", \.s2Map), .d("s2Near", \.s2Near), .b("s2Link", \.s2Link), .b("s2Flat", \.s2Flat), .b("s3Flat", \.s3Flat), .i("s3Cuts", \.s3Cuts), .b("glareAuto2", \.glareAuto),
         .b("shutWalk", \.shutWalk), .b("hideWalkWin", \.hideWalkWin), .b("shutAuto", \.shutAuto), .b("walkMenu", \.walkMenu), .b("walkPanelOn", \.walkPanelOn), .i("walkPanelSel", \.walkPanelSel),
         .b("axesDive", \.axesDive), .b("wipeLow", \.wipeLow), .b("wipeAuto", \.wipeAuto), .b("mapHalf", \.mapHalf), .i("hyperQ", \.hyperQ), .b("heavy", \.heavy), .b("planOn", \.planOn), .b("railOn", \.railOn),
         .i("planMark", \.planMark), .b("planShell", \.planShell), .b("planLong", \.planLong), .b("planDense", \.planDense), .b("opMode", \.opMode),
-        .i("showMode", \.showMode), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),
+        .i("showMode", \.showMode), .b("sanpoStars", \.sanpoStars), .b("sanpoMilky", \.sanpoMilky), .b("sanpoTrue", \.sanpoTrue), .d("sanpoStarLum", \.sanpoStarLum), .d("showDT", \.showDT), .i("spinMode", \.spinMode), .d("spinAmp", \.spinAmp), .d("spinLen", \.spinLen), .i("shellMode", \.shellMode), .d("splitX", \.splitX),
         .d("splitY", \.splitY), .d("splitYDive", \.splitYDive), .b("hideIdleWalk", \.hideIdleWalk), .b("idleSway", \.idleSway), .b("diveThird", \.diveThird), .d("chaseDist", \.chaseDist), .d("chasePitch", \.chasePitch), .d("chaseYaw", \.chaseYaw),
         .b("autoCam", \.autoCam), .b("freeCam", \.freeCam), .b("groundOn", \.groundOn), .d("groundYaw", \.groundYaw), .d("groundPitch", \.groundPitch), .b("camShow", \.camShow), .b("padCam", \.padCam), .i("padCamStick", \.padCamStick), .b("diveOverview", \.diveOverview),
         .i("ovCursor", \.ovCursor), .i("depth4", \.depth4), .d("depth4K", \.depth4K), .b("depth4On", \.depth4On), .b("symGlow", \.symGlow), .d("trailW", \.trailW),
@@ -2016,9 +2109,9 @@ final class HyperLabState: ObservableObject {
         .b("clearAhead", \.clearAhead), .b("show3D", \.show3D), .b("lapClear", \.lapClear), .b("soundOn", \.soundOn), .d("soundVol", \.soundVol),
         .b("soundSpatial", \.soundSpatial), .d("starDepth", \.starDepth), .d("rot2XY", \.rot2XY), .d("rot2ZW", \.rot2ZW), .d("contVX", \.contVX), .d("contVY", \.contVY), .d("contVZ", \.contVZ), .d("contVXY", \.contVXY), .d("contVXZ", \.contVXZ), .d("contVYZ", \.contVYZ), .b("rot2Rings", \.rot2Rings), .i("rot2Pair", \.rot2Pair),
         .b("rot2Swing", \.rot2Swing), .d("rot2Amp", \.rot2Amp), .d("shotEvery", \.shotEvery), .d("shotEase", \.shotEase), .b("shotCam", \.shotCam),
-        .b("shotCurve", \.shotCurve), .d("shotCurveEvery", \.shotCurveEvery), .d("uiScale", \.uiScale)]
+        .b("shotCurve", \.shotCurve), .d("shotCurveEvery", \.shotCurveEvery), .d("uiScale", \.uiScale), .b("pickOn", \.pickOn), .b("donutOn", \.donutOn)]
     var snapshot: [String: Any] {
-        var s: [String: Any] = ["order": order]
+        var s: [String: Any] = ["order": order, "pickSet": pickSet.sorted()]
         for k in Self.savedKeys {
             switch k {
             case .d(let n, let p): s[n] = self[keyPath: p]
@@ -2042,6 +2135,7 @@ final class HyperLabState: ObservableObject {
             case .b(let n, let p): if let x = d[n] as? Bool { self[keyPath: p] = x }
             }
         }
+        if let p = d["pickSet"] as? [Int] { pickSet = Set(p) }
         if let o = d["order"] as? [Int], o.count == 3, Set(o) == [0, 1, 2] { order = o }
         if ![0, 5, 6].contains(spinMode) { spinMode = 0 }
         uiScale = min(2, max(0.75, uiScale))
@@ -2051,8 +2145,11 @@ final class HyperLabState: ObservableObject {
         lastSaved = "\(snapshot)"
     }
     /// 変わっていれば覚える（左の画面が 1 秒ごとに呼ぶ）
+    /// いちばん最近 設定を覚えた入れ物（アプリを止められる時に、最後にもう一度覚えさせる）
+    static weak var lastSaver: HyperLabState?
     func saveIfChanged() {
-        guard !noSave else { return }                                     // さんぽの窓の地図の写しは覚えない（超球の窓の設定を上書きしない）
+        guard !noSave else { return }
+        Self.lastSaver = self                                     // さんぽの窓の地図の写しは覚えない（超球の窓の設定を上書きしない）
         let s = snapshot, k = "\(s)"
         if k != lastSaved { lastSaved = k; UserDefaults.standard.set(s, forKey: Self.saveKey) }
     }
@@ -2067,7 +2164,12 @@ final class HyperLabState: ObservableObject {
         walk = true; shellMode = 3; layersLink = true
     }
     /// 確かめ（--verify・--hyperpng など）の時は、覚えた設定を読まない（いつも同じ初めの状態で）
-    init() { if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) || CommandLine.arguments.contains("--userset") { load() } }
+    init() {
+        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) || CommandLine.arguments.contains("--userset") { load() }
+        if Self.phoneM1 { m1Mode = true }                              // iPhone はいつも M1 モード（GPU が小さく、ファンもない）
+        UIChurn.watch("超球の設定", objectWillChange); UIChurn.watch("動く表示", live.objectWillChange); UIChurn.watch("右上の数字", stats.objectWillChange)
+        UIChurn.watch("分ける", splitA.objectWillChange); UIChurn.watch("窓の見え", paneVis.objectWillChange)
+    }
     func bump() {
         version &+= 1
         let now = CACurrentMediaTime()
@@ -2092,6 +2194,94 @@ final class HyperLabState: ObservableObject {
     // 芯の近道レース（B⁴Lab）：同じ速さの 2 つの光が、出発点 raceP から真裏の −raceP まで競走する。表面（S³）は大円を半周で πR、芯はまっすぐ 2R（HyperLabMotion.swift）
     @Published var raceOn = false { didSet { if raceOn { raceStart() }; version &+= 1 } }
     var raceT = 0.0, raceP = SIMD4<Double>(0, 0, 0, 1), raceQ = SIMD4<Double>(0, 0, 1, 0)
+    /// 超広角（見る・検証）：ダイブの画面を魚眼で写して、横も後ろも 1 枚に。画角は画面の狭い方の端から端まで（度）
+    @Published var wideOn = false { didSet { version &+= 1 } }
+    @Published var wideDeg = 240.0
+    @Published var wideRings = true
+    // 花火：今いる所から 14 個の子供彗星をまっすぐ（大円で）打ち上げる。どの向きでも 180° で真裏に集まり、360° で打ち上げた所に戻る（HyperLabMotion.swift）
+    @Published var fireOn = false { didSet { if fireOn && !oldValue { fireStart() }; version &+= 1 } }
+    /// 花火の間は、■（停止）でアナに戻らず、その場に止まる（止まった所から打ち上げ直す）
+    @Published var fireStop = true
+    /// 風景花火：彗星だけでなく、風景（殻・網目・極星・星）ぜんぶの点を、打ち上げた所からまっすぐ同じ角度だけ飛ばす。180° で全部の点がちょうど真裏に着く
+    @Published var fireFlow = false { didSet { if fireFlow != oldValue { if fireFlow && !fireOn { fireOn = true } else if fireOn { fireStart() } }; version &+= 1 } }
+    /// 180° で止める：アナとカタが入れかわった世界のまま歩ける
+    @Published var fireHold = false { didSet { if oldValue && !fireHold && flowHeld(true) { fireSeek(Double.pi) }; version &+= 1 } }
+    /// 手で動かす：打ち上げからの角度（度）をつまみで
+    @Published var fireMan = false { didSet { if fireMan != oldValue { if fireMan { fireManDeg = fireAngRaw * 180 / Double.pi } else { fireHalt = nil; fireSeek(fireManDeg * Double.pi / 180) } }; version &+= 1 } }
+    @Published var fireManDeg = 0.0
+    /// 風景花火の間は、はがき「視界いっぱい」を出さない（飛んでいく風景がかくれるので）
+    var fireFullHidden: Bool { fireFlow && fireFull && fireCard360 }
+    var fireMute = false                                                 // 検査だけ：彗星・泡を描かない
+    /// 自分と同じ速さ：彗星の進む角度 ＝ 自分が歩いた角度。まっすぐ（大円）走れば、真裏と打ち上げた所で全部が自分に落ちてくる
+    /// 打ち上げ間隔：false 360°（真裏でそのまま交差して、打ち上げた所に戻ったら打ち直す）・true 180°（真裏で合流したら終わって打ち直す）
+    @Published var fireHalf = false
+    /// 波面の泡：打ち上げた所から同じ距離（今の角度）の所ぜんぶ ＝ 光が広がる面。彗星はいつもこの泡の上
+    @Published var fireWave = true
+    /// ドーナツの裏返し：乗っているドーナツを見せる（空間の中の光る網と、左上の小さなドーナツ窓）
+    @Published var donutOn = true
+    var donutForce = false                                               // 検査だけ：道に関係なく描く
+    /// 泡の線（白い光）：0 手毬（経線 48 本 ＋ 赤道 ＋ ななめの大円 4 本）・1 経線だけ（48 本 ＋ 赤道）・2 なし
+    @Published var fireLines = 0
+    /// 光のはがき：打ち上げた瞬間のダイブの画面を 1 枚の写真に撮って、広がる泡（波面）に貼って飛ばす。入れた時は、その場から打ち直して撮る
+    @Published var fireCard = false { didSet { if fireCard && !oldValue && fireOn { fireStart() }; version &+= 1 } }
+    /// はがきに撮る広さ：false 前だけ（ダイブの画面そのまま）・true 360°（打ち上げた所から見た、まわり全部を 6 面で）。変えたら打ち直して撮り直す
+    @Published var fireCard360 = true { didSet { if fireCard360 != oldValue && fireCard && fireOn { fireStart() }; version &+= 1 } }
+    /// 360° のはがきを、すけずに視界いっぱいに見る（今いる所から見える泡を、見る向きごとに）
+    @Published var fireFull = false
+    /// はがきの濃さ
+    @Published var fireCardA = 0.9
+    /// 撮った写真（貼る向きの網目つき）と、「次のコマで撮る」の合図。描く側（ダイブの画面）が撮って入れる
+    var fireShot: FireShot? = nil
+    var fireShotNeed = false
+    @Published var fireSync = true { didSet { if fireSync != oldValue { if fireSync { fireAng = max(0, fireClock - fireT0) / firePer * 2 * Double.pi; fireLast = nil; fireClk = nil } else { fireSeek(fireAng) } } } }   // 切りかえても、今の角度から続く
+    /// 花火の札：打ち上げた所の座標と角度 t を、右の画面の左上に
+    @Published var fireTag = true
+    /// 通ったら自動で発射：1 アナ極・2 カタ極・3 両方（0 なし）。極にいちばん近づいた瞬間に、その場から打つ（まっすぐ走れば、同じ速さの花火と真裏で合流する）
+    @Published var fireAuto = 0 { didSet { if fireAuto != oldValue { fireAutoUp = nil } } }
+    var fireAutoW = 0.0, fireAutoUp: Bool? = nil
+    /// 打ち上げる所：0 今いる所・1 アナ極・−1 カタ極（離れていても、そこから。打ち直しも同じ所から）
+    var firePole = 0
+    /// 泡の明るさ：同じ量の光を泡の広さ（4π sin²t）で分けるので、明るさは 1/sin²t。90° でいちばん暗く、180° と 360° でまた集まる
+    @Published var fireLum = true
+    /// 🐢 ゆっくり：4 倍の時間をかけて飛ばす（今の角度はそのまま）
+    @Published var fireSlow = false { didSet { if fireSlow != oldValue { let n = fireClock; fireT0 = n - (n - fireT0) * (fireSlow ? 4 : 0.25) }; version &+= 1 } }
+    var fireAng = 0.0, fireLast: SIMD4<Double>? = nil, fireClk: Double? = nil
+    /// 1 周（打ち上げ → 真裏 → 戻る）の秒数。変えても、今の角度はそのまま
+    @Published var firePeriod = 24.0 { didSet { if firePeriod != oldValue, oldValue > 0 { let n = fireClock; fireT0 = n - (n - fireT0) * firePeriod / oldValue } } }
+    var fireT0 = 0.0, fireSnd = (k: -1, s: 0)
+    // 花火に乗る：ダイブの目だけを、選んだ花火の場所と向きへ移す（彗星・地図・音はそのまま）
+    /// 乗っている花火（0〜5：前・後ろ・右・左・上・下。−1 は彗星＝自分）
+    @Published var fireRide = -1 { didSet { if fireRide != oldValue && !rideQuiet { rideChange() } } }
+    /// 彗星と会ったら（花火が終わった時も）自分の目へ戻る。切ると（はじめはこちら）、一周しても、次の花火の同じ向きに乗り続ける
+    @Published var fireRideBack = false
+    struct RideSeat {
+        var P: SIMD4<Double>, d: SIMD4<Double>, u: SIMD4<Double>, r: SIMD4<Double>, a: Double
+        var fix: simd_double4x4? = nil
+        /// 首の向き：席の 前・上・右 を 3 次元の座標にして、そこから回した分（席といっしょにまっすぐ運ばれる）
+        var look = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+        var pos: SIMD4<Double> { fix?.columns.0 ?? P * cos(a) + d * sin(a) }
+        /// 席の座標の向き → S³ の向き（今の角度から da 進んだ所の）
+        func out(_ v: SIMD3<Double>) -> SIMD4<Double> { let f: SIMD4<Double> = d * cos(a) - P * sin(a); return f * v.x + u * v.y + r * v.z }
+        /// 列 ＝ 場所・前・上・右
+        var frame: simd_double4x4 { fix ?? simd_double4x4(columns: (pos, out(look.act(SIMD3(1, 0, 0))), out(look.act(SIMD3(0, 1, 0))), out(look.act(SIMD3(0, 0, 1))))) }
+        /// 点 q の見える向き（近道の向き。席の座標）と、そこまでの角度。重なっている時・ちょうど反対側では向きが決まらないので nil
+        func toward(_ q: SIMD4<Double>) -> (v: SIMD3<Double>?, sep: Double) {
+            let p = pos, f: SIMD4<Double> = d * cos(a) - P * sin(a), v = SIMD3(simd_dot(q, f), simd_dot(q, u), simd_dot(q, r)), l = simd_length(v)
+            return (l > 0.02 ? v / l : nil, atan2(l, simd_dot(q, p)))
+        }
+    }
+    var rideFrom: RideSeat? = nil, rideTo: RideSeat? = nil, rideT0 = -99.0, rideQuiet = false
+    var rideAng = 0.0, rideGen = -1, fireGen = 0, fireWrapped = false, rideRate = 0.0, rideClk = 0.0, rideAway = false, rideSep = 9.0
+    /// 乗っている間、いつも彗星の方を見る（切ると花火の進む向き）
+    @Published var fireWatch = true
+    /// ダイブで見る花火の玉の大きさ：正確（球殻と同じ遠近のまま。打ち出しは画面いっぱい。地図でも縮めない）。切ると「見やすく」：大きすぎる時は 5 倍（90° 先を 1 とした倍率）で止め、地図では集まる所で小さく
+    @Published var fireReal = true
+    var rideWatchK = 0.0, rideAim: SIMD3<Double>? = nil, rideTurn = 0.0, rideMe: SIMD4<Double>? = nil, rideMeV = SIMD4<Double>(0, 0, 0, 0), rideRateS = 0.0
+    var rideNote = "", rideNoteT = -99.0
+    var ridePQ: (p: simd_quatd, q: simd_quatd)? = nil
+    /// 書き出し：記録した目（場所・前・上・右の 16 個と、彗星を見る割合）。空は「乗っていない」
+    var rideReplay: [Double]? = nil
+    var fireP = SIMD4<Double>(0, 0, 0, 1), fireF = SIMD4<Double>(0, 0, 1, 0), fireR = SIMD4<Double>(1, 0, 0, 0), fireU = SIMD4<Double>(0, 1, 0, 0)   // 打ち上げた所と、その時の前・右・上
     // 超球面拡張（試作）：超球の中の小さい S³（ステージ）と、下のステージへの入口のブラックホール。第 1 段階は外から見る絵だけ（HyperLabExpand.swift）
     @Published var expandOn = false { didSet { if expandOn { fillOn = false }; version &+= 1 } }
     @Published var stageView = 0                                      // 光らせるステージ（0 外の R ＝ 1・1 R ＝ 0.8 …）

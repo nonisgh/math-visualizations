@@ -403,8 +403,42 @@ struct HLSplitBar: View {
 }
 /// コマ数の表示（1 秒ごとに変わる。ここだけ描き直す）
 final class HLStats: ObservableObject { @Published var text = "" }
+/// たぬおエンジン：画面の部品の「変わった」の知らせを数える（S3_PROF_APP の時だけ。1 秒ごとに S3_GPU_LOG へ）。多いものが SwiftUI の描き直し・並べ直しのもと
+import Combine
+enum UIChurn {
+    static let on = ProcessInfo.processInfo.environment["S3_PROF_APP"] != nil
+    static let lock = NSLock()
+    static var n: [String: Int] = [:]
+    static var subs: [AnyCancellable] = []
+    static func watch(_ name: String, _ p: ObservableObjectPublisher) {
+        guard on else { return }
+        lock.lock(); subs.append(p.sink { _ in
+            // 超球の設定：誰が知らせたか（書きかえた所の関数名）も数える。パネルまるごとの描き直しの元をさがすため
+            var who = ""
+            if name == "超球の設定" {
+                let fr = Thread.callStackSymbols.dropFirst(1).prefix(14).map { l -> String in let p = l.split(separator: " ", omittingEmptySubsequences: true); return p.count > 3 ? String(p[3]) : l }
+                who = fr.first { $0.contains("S3Walk") && !$0.contains("UIChurn") && !$0.contains("objectWillChange") && !$0.contains("Published") } ?? "?"
+            }
+            lock.lock(); n[name, default: 0] += 1; if !who.isEmpty { w[who, default: 0] += 1 }; lock.unlock() }); lock.unlock()
+    }
+    static var w: [String: Int] = [:]
+    static func take() -> String {
+        guard on else { return "" }
+        lock.lock(); let d = n, ww = w; n = [:]; w = [:]; lock.unlock()
+        let a: [String] = d.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }
+        let b: [String] = ww.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }
+        var out = ""
+        if !a.isEmpty { out += "  画面の部品の知らせ（1 秒）：" + a.joined(separator: "、") + "\n" }
+        if !b.isEmpty { out += "  超球の設定を知らせた所：" + b.joined(separator: " ／ ") + "\n" }
+        return out
+    }
+}
 /// 動いている間に変わる表示（角度の読み・景色の重ねぐあい）。パネル全体を描き直すと 40 ms ほど止まってカクつくので、ここだけ描き直す
-final class HLLive: ObservableObject { @Published var angles = ""; @Published var fade = 0.0; @Published var lap = ""; @Published var coords = ""; @Published var pass = ""; @Published var passA = 0.0; @Published var passCol = SIMD3<Float>(1, 1, 1); @Published var noteA = 0.0; @Published var meter = 1.0; @Published var meterA = 0.0; @Published var meterShow = false; @Published var meterTop = 1.6
+final class HLLive: ObservableObject {
+    @Published var donut = false                                          // ドーナツ窓を出すか
+    @Published var fire: [String] = []                                     // 花火の札：打ち上げた所・角度・今どんな所か
+    @Published var gcNote = ""                                             // 大円の判定（パネルの 1 行だけ描き直す）
+    @Published var angles = ""; @Published var fade = 0.0; @Published var lap = ""; @Published var coords = ""; @Published var pass = ""; @Published var passA = 0.0; @Published var passCol = SIMD3<Float>(1, 1, 1); @Published var noteA = 0.0; @Published var meter = 1.0; @Published var meterA = 0.0; @Published var meterShow = false; @Published var meterTop = 1.6
     /// 色の配合の札（なめらか）：自分のいる所の x・y・z・w（符号つき、0.005 きざみ）。札が 2 乗して割合にする
     /// 左下の向きの札：W-X・W-Y・W-Z・X-Y・Y-Z・X-Z の角度（度）。Y-Z・X-Z は 3D のカメラの縦・横。angOpen：つまみの帯が出ている間（描く係が毎コマ新しくする）
     @Published var ang: [Double] = [0, 0, 0, 0, 0, 0]
@@ -452,6 +486,47 @@ struct HLMeterLabel: View {
 final class HLSplitAnim: ObservableObject { @Published var k = 0.0 }
 /// ダイブの出入りで窓の並びだけが変わった：窓の並び（HLSplitK の中）だけを描き直す知らせ（パネル全体は描き直さない）
 final class HLPaneVis: ObservableObject {}
+/// 隠した地図を戻すボタン（ダイブ中だけ、画面の上の真ん中に小さく）。ダイブの出入りの知らせ（paneVis）と st の両方を見張る
+struct HLMapRestore: View {
+    @ObservedObject var st: HyperLabState
+    @ObservedObject var v: HLPaneVis
+    var body: some View {
+        let navi = st.hideNavi && st.diveOverview && (st.show3D || st.paneBoth), ov = st.hideOv && st.map2
+        let full = st.hideNavi && (st.hideOv || !st.map2)
+        if st.paneDive && !st.walkMode {
+            HStack(spacing: 6) {
+                if !full {
+                    Button { withAnimation(nil) { st.hideNavi = true; st.hideOv = true } } label: {
+                        Label("フルサイズ", systemImage: "arrow.up.left.and.arrow.down.right").font(.system(size: 10.5)).padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.8), in: Capsule())
+                            .overlay(Capsule().stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
+                    }.buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.75)).fixedSize().help("地図を 2 枚とも隠して、ダイブを画面いっぱいに（上のボタンで戻せる）")
+                }
+                if full { chip("地図を両方") { st.hideNavi = false; st.hideOv = false } }
+                if navi { chip("自分地図") { st.hideNavi = false } }
+                if ov { chip("下の地図") { st.hideOv = false } }
+                if st.hideNavi {
+                    Button { st.miniMap.toggle() } label: {
+                        Label("ミニ地図", systemImage: st.miniMap ? "map.fill" : "map").font(.system(size: 10.5)).padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.8), in: Capsule())
+                            .overlay(Capsule().stroke(st.miniMap ? Color(red: 0.45, green: 0.65, blue: 0.95) : Color(red: 0.2, green: 0.25, blue: 0.33)))
+                    }.buttonStyle(.plain).foregroundStyle(Color.white.opacity(st.miniMap ? 0.9 : 0.6)).fixedSize().help("小さな自分地図（透けるガラスの小窓）を出す・消す。右クリックで 右下／左上")
+                    .contextMenu {
+                        Button { st.miniTL = false; st.miniMap = true } label: { Label("右下", systemImage: st.miniTL ? "" : "checkmark") }
+                        Button { st.miniTL = true; st.miniMap = true } label: { Label("左上", systemImage: st.miniTL ? "checkmark" : "") }
+                    }
+                }
+            }.hlUI().padding(.top, 6).transition(.opacity)
+        }
+    }
+    func chip(_ name: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Label(name, systemImage: "eye").font(.system(size: 10.5)).padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.8), in: Capsule())
+                .overlay(Capsule().stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
+        }.buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.75)).fixedSize().help("隠した\(name)を、また出す")
+    }
+}
 /// 左の窓をおおう黒とシースルー：ダイブの出入りの知らせ（paneVis）と st の両方を見張って、合図が来たら必ず描き直す
 struct HLPaneShade: View {
     @ObservedObject var st: HyperLabState
@@ -460,15 +535,28 @@ struct HLPaneShade: View {
         ZStack {
             Color.black.opacity(st.paneBlack ? 1 : 0).animation(.easeOut(duration: st.paneBlack ? HyperLabState.paneOut : HyperLabState.paneIn), value: st.paneBlack)
             SeePane().opacity(st.paneSee ? 1 : 0).animation(st.paneSee ? nil : .easeOut(duration: HyperLabState.seeOut), value: st.paneSee)   // 地図へは、そのまま重ねて入れかえる
-        }.allowsHitTesting(false)
+        }.allowsHitTesting(false).hlUI(st.paneBlack || st.paneSee)   // 黒い覆い・シースルーの間は、左の列を録画のまま
     }
 }
 struct HLSplitK<C: View>: View {
-    @ObservedObject var a: HLSplitAnim
+    let a: HLSplitAnim                                                 // 分ける動きは HLSplitCol だけが見る（並び全体を毎コマ作り直さない）
     @ObservedObject var v: HLPaneVis
     let c: (Double) -> C
     init(a: HLSplitAnim, v: HLPaneVis, @ViewBuilder c: @escaping (Double) -> C) { self.a = a; self.v = v; self.c = c }
     var body: some View { c(a.k) }
+}
+/// 左の列（上下 2 つの窓）：赤玉・紫玉の交差で上の地図を大きくする動き（splitA）は、この列だけ描き直す
+struct HLSplitCol<C: View>: View {
+    @ObservedObject var a: HLSplitAnim
+    let st: HyperLabState
+    let H: CGFloat
+    let navi: Int
+    let c: (CGFloat) -> C
+    init(a: HLSplitAnim, st: HyperLabState, H: CGFloat, navi: Int, @ViewBuilder c: @escaping (CGFloat) -> C) { self.a = a; self.st = st; self.H = H; self.navi = navi; self.c = c }
+    var body: some View {
+        let bar: CGFloat = 5
+        c(min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(a.k, navi: navi)))))
+    }
 }
 /// 周回（右の画面の隅に小さく）
 struct HLLapLabel: View {
@@ -481,6 +569,7 @@ struct HLLapLabel: View {
                 Text(live.lap).font(.system(size: 14 * scale, weight: .semibold, design: .serif)).foregroundStyle(Color(red: 0.85, green: 1.0, blue: 0.75))
                     .padding(.horizontal, 11).padding(.vertical, 5).background(Color.black.opacity(0.5), in: Capsule())
                     .overlay(Capsule().stroke(Color(red: 0.64, green: 1.0, blue: 0.24).opacity(0.8), lineWidth: 1.5))   // 周回は蛍光の縁で目立たせる
+                    .hlUI()
                     .padding(.top, narrow ? 40 + 92 * scale : 40).padding(.trailing, 12)
                     .frame(width: g.size.width, height: g.size.height, alignment: .topTrailing)
             }
@@ -503,6 +592,166 @@ struct HLCoordLabel: View {
                 .padding(.top, 40).padding(.leading, 12).allowsHitTesting(false)
         }
     }
+}
+/// ドーナツ窓（ドーナツの裏返しを飛んでいる間、左上に）：S³ の中の同じ 1 枚の面を、立体射影で 2 つの向きから見る。
+///   左：天極から写すと、W-X の大円（アナ・東・カタ・西）が丸い輪になり、面はそのまわりのドーナツ（太さ a）。
+///   右：東極から写すと、Y-Z の大円（北・天・南・地）が丸い輪になり、同じ面がそのまわりのドーナツ（太さ 90° − a）。左が太るほど、右がほそる。
+///   どちらも本当の形（立体射影では、この面はちょうど回転体のドーナツになる）。大きさだけ、外の直径が同じになるようにそろえている
+struct HLDonutView: View {
+    let st: HyperLabState
+    @ObservedObject var live: HLLive
+    var scale: CGFloat = 1
+    var fixed: (SIMD4<Double>, [SIMD4<Double>], Bool)? = nil              // 確かめの絵用：場所・道・太っていく途中か
+    static let gold = SIMD3<Double>(1, 0.7, 0.25), blue = SIMD3<Double>(0.3, 0.78, 1)
+    static func rgb(_ c: SIMD3<Double>, _ a: Double = 1) -> Color { Color(red: min(1, c.x), green: min(1, c.y), blue: min(1, c.z)).opacity(a) }
+    var body: some View {
+        if live.donut || fixed != nil {
+            TimelineView(.animation(minimumInterval: 1.0 / 20)) { _ in
+                let s = now()
+                VStack(alignment: .leading, spacing: 4 * scale) {
+                    Text("🍩 乗っているドーナツ（同じ 1 枚の面を、両側から）").font(.system(size: 10.5 * scale, weight: .bold)).foregroundStyle(Color.white.opacity(0.9))
+                    Canvas(rendersAsynchronously: fixed == nil) { g, sz in draw(g, sz, s) }.frame(width: 272 * scale, height: 104 * scale)
+                    HStack(spacing: 0) {
+                        Text("アナ・東・カタ・西 の輪").foregroundStyle(Self.rgb(Self.gold)).frame(width: 136 * scale)
+                        Text("北・天・南・地 の輪").foregroundStyle(Self.rgb(Self.blue)).frame(width: 136 * scale)
+                    }.font(.system(size: 9.5 * scale, weight: .medium))
+                    Text(Self.words(s.0, s.2)).font(.system(size: 11.5 * scale, weight: .semibold).monospacedDigit()).foregroundStyle(Color(red: 1, green: 0.93, blue: 0.75))
+                }
+                .padding(.horizontal, 9).padding(.vertical, 7)
+                .background(Color(red: 0.02, green: 0.04, blue: 0.09).opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.18), lineWidth: 1))
+            }
+            .padding(.top, live.coords.isEmpty && live.fire.isEmpty ? 40 : 6).padding(.leading, 12).allowsHitTesting(false)
+        }
+    }
+    /// 今の様子のことば。p：いる所、grow：金のドーナツが太っていく途中か
+    static func words(_ p: SIMD4<Double>, _ grow: Bool) -> String {
+        let d = HyperLabState.donutFat(p) * 180 / .pi, num = String(format: "金の太さ %.0f°　", d)
+        switch d {
+        case ..<8: return num + "ほそ〜い金の輪"
+        case ..<42: return num + (grow ? "金がだんだん太る" : "金がほそくなっていく")
+        case ..<48: return num + "金と青が同じ太さ"
+        case ..<82: return num + (grow ? "穴がつぶれて、青がほそる" : "青がだんだん太る")
+        default: return num + "裏返った！ ほそ〜い青の輪"
+        }
+    }
+    /// いる所・通ってきた道・太っていく途中か
+    func now() -> (SIMD4<Double>, [SIMD4<Double>], Bool) {
+        if let f = fixed { return f }
+        guard let r = HyperLabState.walkRendererGet?() else { return (SIMD4(0, 0, 0, 1), [], true) }
+        var tr: [SIMD4<Double>] = [], grow = true
+        if let tb = r.cr.flow, tb.len > 1 {
+            grow = r.cr.flowS / tb.len < 0.53
+            for i in 0...130 {
+                let q = TurnGeo.at(tb, ((r.cr.flowS - 7.5 * Double(130 - i) / 130 + tb.len) / tb.len).truncatingRemainder(dividingBy: 1))
+                tr.append(SIMD4<Double>(q[0], q[1], q[2], q[3]))
+            }
+        }
+        return (r.cam.w.p, tr, grow)
+    }
+    /// 立体射影：k ＝ 0 左（輪の面は w・x、まっすぐ上は y、天極から）、1 右（輪の面は y・z、上は w、東極から）。外の半径が 1 になる大きさで。
+    ///   p・q は、面の上の回り（W-X と Y-Z）、a は面の太さ
+    static func place(_ k: Int, _ p: Double, _ q: Double, _ a: Double) -> SIMD3<Double> {
+        let c = cos(a), s = sin(a), x = c * sin(p), w = c * cos(p), y = s * cos(q), z = s * sin(q)
+        if k == 0 { let m: Double = c / (1 + s) / max(1e-6, 1 - z); return SIMD3(w * m, x * m, y * m) }
+        let m: Double = s / (1 + c) / max(1e-6, 1 - x); return SIMD3(y * m, z * m, w * m)
+    }
+    func draw(_ g: GraphicsContext, _ sz: CGSize, _ s: (SIMD4<Double>, [SIMD4<Double>], Bool)) {
+        let a = max(0.02, min(.pi / 2 - 0.02, HyperLabState.donutFat(s.0))), W = Double(sz.width) / 2, S: Double = min(W * 0.47, Double(sz.height) * 0.56)
+        let el = 0.72, V = SIMD3<Double>(0, -cos(el), sin(el)), U = SIMD3<Double>(0, sin(el), cos(el)), Li = simd_normalize(SIMD3<Double>(-0.5, -0.45, 0.85))
+        for k in 0..<2 {
+            let cx: Double = W * (Double(k) + 0.5), cy = Double(sz.height) / 2
+            func scr(_ p: SIMD3<Double>) -> CGPoint { CGPoint(x: cx + p.x * S, y: cy - simd_dot(p, U) * S) }
+            let sn: Double = k == 0 ? sin(a) : cos(a), R: Double = 1 / (1 + sn), r: Double = sn / (1 + sn), base = k == 0 ? Self.gold : Self.blue
+            // 面：表を向いた四角だけ、奥から手前へ
+            let NF = 40, NT = 16
+            var cell: [(Double, Path, SIMD3<Double>)] = []; cell.reserveCapacity(NF * NT / 2)
+            func pt(_ f: Double, _ t: Double) -> SIMD3<Double> { let rr: Double = R + r * cos(t); return SIMD3(rr * cos(f), rr * sin(f), r * sin(t)) }
+            for i in 0..<NF { for j in 0..<NT {
+                let f0 = 2 * Double.pi * Double(i) / Double(NF), f1 = 2 * Double.pi * Double(i + 1) / Double(NF), t0 = 2 * Double.pi * Double(j) / Double(NT), t1 = 2 * Double.pi * Double(j + 1) / Double(NT)
+                let fm = (f0 + f1) / 2, tm = (t0 + t1) / 2, n = SIMD3<Double>(cos(tm) * cos(fm), cos(tm) * sin(fm), sin(tm))
+                let face = simd_dot(n, V); guard face > -0.12 else { continue }
+                var ph = Path(); ph.move(to: scr(pt(f0, t0))); ph.addLine(to: scr(pt(f1, t0))); ph.addLine(to: scr(pt(f1, t1))); ph.addLine(to: scr(pt(f0, t1))); ph.closeSubpath()
+                let dif = max(0, simd_dot(n, Li)), h = simd_normalize(Li + V), sp = pow(max(0, simd_dot(n, h)), 40)
+                let band = (i / 2 + j) % 2 == 0 ? 1.0 : 0.82
+                let c: SIMD3<Double> = base * ((0.16 + 0.62 * dif) * band) + SIMD3<Double>(repeating: 0.75 * sp)
+                cell.append((simd_dot(pt(fm, tm), V), ph, c))
+            } }
+            cell.sort { $0.0 < $1.0 }
+            for (_, ph, c) in cell { g.fill(ph, with: .color(Self.rgb(c))); g.stroke(ph, with: .color(Self.rgb(c)), lineWidth: 0.6) }
+            // 通ってきた道と彗星：今の面の上に。裏側はうすく
+            func onto(_ v: SIMD4<Double>) -> (CGPoint, Bool) {
+                let P = Self.place(k, atan2(v.x, v.w), atan2(v.z, v.y), a), l = max(1e-9, (P.x * P.x + P.y * P.y).squareRoot())
+                let n = P - SIMD3<Double>(P.x / l * R, P.y / l * R, 0)
+                return (scr(P), simd_dot(n, V) > 0)
+            }
+            let q = s.1.map(onto), m = q.count
+            if m > 1 {
+                for i in 1..<m {
+                    let d = hypot(q[i].0.x - q[i - 1].0.x, q[i].0.y - q[i - 1].0.y); guard d < S * 0.45 else { continue }
+                    var ph = Path(); ph.move(to: q[i - 1].0); ph.addLine(to: q[i].0)
+                    let al = pow(Double(i) / Double(m), 1.4) * (q[i].1 ? 1 : 0.22)
+                    g.stroke(ph, with: .color(Color.white.opacity(al)), style: StrokeStyle(lineWidth: 1.7 * scale, lineCap: .butt))
+                }
+            }
+            let (c, front) = onto(s.0), rd = 9 * scale
+            g.fill(Path(ellipseIn: CGRect(x: c.x - rd, y: c.y - rd, width: rd * 2, height: rd * 2)), with: .radialGradient(Gradient(colors: [Color(red: 0.6, green: 1, blue: 0.95).opacity(front ? 0.95 : 0.4), .clear]), center: c, startRadius: 0, endRadius: rd))
+            let r2 = 2.6 * scale
+            g.fill(Path(ellipseIn: CGRect(x: c.x - r2, y: c.y - r2, width: r2 * 2, height: r2 * 2)), with: .color(Color.white.opacity(front ? 1 : 0.5)))
+        }
+    }
+    #if os(macOS)
+    /// 確かめの絵（--donutpng <dir>）：1 周のいろいろな所
+    @MainActor static func png(_ dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let st = HyperLabState(); st.noSave = true
+        func at(_ t: Double) -> SIMD4<Double> { let v = RouteStore.wildCurve(5, t) ?? [0, 0, 0, 1]; return SIMD4(v[0], v[1], v[2], v[3]) }
+        for (i, t) in [0.1, 0.2, 0.28, 0.36, 0.45, 0.53, 0.7, 0.85].enumerated() {
+            let tr = (0...130).map { at(t - 0.125 * Double(130 - $0) / 130) }
+            print(String(format: "t %.2f", t), words(at(t), t < 0.53))
+            let r = ImageRenderer(content: HLDonutView(st: st, live: HLLive(), scale: 1.4, fixed: (at(t), tr, t < 0.53)).background(Color(red: 0.03, green: 0.1, blue: 0.12)))
+            r.scale = 1
+            if let img = r.nsImage, let tf = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tf), let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: dir + "/donut_\(i).png")) }
+        }
+    }
+    #endif
+}
+/// 花火の札（座標の札のすぐ下）：打ち上げた所と、打ち上げからの角度 t（度と π）
+struct HLFireLabel: View {
+    @ObservedObject var live: HLLive
+    var scale: CGFloat = 1
+    var body: some View {
+        if live.fire.count == 3 {
+            VStack(alignment: .leading, spacing: 3 * scale) {
+                Text(live.fire[0]).font(.system(size: 10.5 * scale, weight: .medium, design: .monospaced)).lineSpacing(2).foregroundStyle(Color(red: 1, green: 0.86, blue: 0.66))
+                Text(live.fire[1]).font(.system(size: 17 * scale, weight: .bold, design: .monospaced)).foregroundStyle(Color(red: 1, green: 0.93, blue: 0.7))
+                Text(live.fire[2]).font(.system(size: 10.5 * scale, weight: .medium)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.55))
+            }
+            .shadow(color: Color(red: 1, green: 0.6, blue: 0.2).opacity(0.6), radius: 3)
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 1, green: 0.7, blue: 0.35).opacity(0.4), lineWidth: 1))
+            .padding(.top, live.coords.isEmpty ? 40 : 6).padding(.leading, 12).allowsHitTesting(false)
+        }
+    }
+    #if os(macOS)
+    /// 確かめの絵（--firetagpng <dir>）
+    @MainActor static func png(_ dir: String) {
+        let st = HyperLabState(); st.noSave = true; st.noSink = true; st.fireOn = true; st.fireMan = true
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var ok = 0
+        for (i, c) in [(0.0, false, false), (37.2, false, false), (90.0, false, false), (120.0, true, false), (180.0, false, false), (200.0, true, false), (270.0, false, false), (345.0, false, true)].enumerated() {
+            st.fireP = c.1 ? simd_normalize(SIMD4<Double>(0.55, 0, 0.3, 0.75)) : SIMD4(0, 0, 0, 1); st.fireManDeg = c.0; st.poleEN = c.2
+            guard let q = st.fireTagText() else { print("✗ 札なし"); continue }
+            let live = HLLive(); live.fire = [q.place, q.angle, q.phase]; live.coords = i % 2 == 0 ? "S³  x +0.000  y +0.000  z +0.000  w +1.000\nアナ極から    0.0°   近い極 アナ極   0.0°   速さ 0.00 rad/s" : ""
+            print(q.angle, "｜", q.phase, "｜", q.place.replacingOccurrences(of: "\n", with: " "))
+            let r = ImageRenderer(content: VStack(alignment: .leading, spacing: 0) { HLCoordLabel(live: live); HLFireLabel(live: live) }.frame(width: 460, height: 190, alignment: .topLeading).background(Color(red: 0.05, green: 0.12, blue: 0.2)))
+            r.scale = 2
+            if let img = r.nsImage, let tf = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tf), let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: dir + "/tag\(i).png")); ok += 1 }
+        }
+        print("描いた \(ok)")
+    }
+    #endif
 }
 /// 色の配合の札（なめらか。右の画面の右下）：超球面の上では x² ＋ y² ＋ z² ＋ w² ＝ 1 なので、自分のいる所を「4 色の絵の具の割合（合計 100%）」として帯で出す。
 ///   ＋ はあざやか、− はくすんだ色（殻の色まぜと同じ式）。左の玉は、その場所の色（＝まわりのもやの色）
@@ -542,8 +791,8 @@ struct HLPassLabel: View {
                     .padding(.horizontal, 16 * u).padding(.vertical, 8 * u)
                     .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 9 * u))
                     .background(c.opacity(0.14), in: RoundedRectangle(cornerRadius: 9 * u))   // 枠の中に、薄い同系色
-                    .overlay(RoundedRectangle(cornerRadius: 9 * u).stroke(c.opacity(0.9), lineWidth: max(1, 2 * u)))
-                    .padding(.top, (live.coords.isEmpty ? 40 : 100) * scale).padding(.leading, 12 * scale)
+                    .overlay(RoundedRectangle(cornerRadius: 9 * u).stroke(c.opacity(0.9), lineWidth: max(1, 2 * u))).hlUI()
+                    .padding(.top, (live.coords.isEmpty ? 40 : 100) * scale + (live.fire.isEmpty ? 0 : CGFloat(92 + 14 * live.fire[2].filter { $0 == "\n" }.count) * scale)).padding(.leading, 12 * scale)
                     .opacity(live.passA).animation(.linear(duration: 0.1), value: live.passA)
             }
         }.allowsHitTesting(false)
@@ -560,7 +809,7 @@ struct HLNoteLabel: View {
                 Text(Self.text).font(PassCaption.fontName.map { .custom($0, size: sz) } ?? .system(size: sz, weight: .semibold))
                     .foregroundStyle(Color(red: 0.93, green: 0.9, blue: 1)).lineSpacing(3 * u)
                     .padding(.horizontal, 12 * u).padding(.vertical, 7 * u)
-                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8 * u))
+                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8 * u)).hlUI()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8 * u)
                     .opacity(live.noteA).animation(.linear(duration: 0.1), value: live.noteA)
             }
@@ -824,6 +1073,7 @@ struct HLS2Dive: View {
         for south in [false, true] {
             for i in 0..<n {
                 if south && i == n - 1 { continue }
+                if !st.shellShown(i, south, n) { continue }          // 「えらんだ球層だけ」
                 let th = minT + Double(i) / Double(n - 1) * (Double.pi / 2 - minT)
                 rings.append(((south ? -1 : 1) * cos(th), sin(th), HyperLabRenderer.layerColor(i, n, south)))
             }
@@ -1479,3 +1729,12 @@ extension HLS3Map {
     }
 }
 #endif
+
+/// 大円の判定の 1 行（0.3 秒ごとに変わるので、ここだけ描き直す）
+struct HLGcNote: View {
+    @ObservedObject var live: HLLive
+    var body: some View {
+        Text(live.gcNote).font(.caption).foregroundStyle(live.gcNote.hasPrefix("大円 ✓") ? Color.green : Color.secondary)
+            .hlNoteWidth()
+    }
+}

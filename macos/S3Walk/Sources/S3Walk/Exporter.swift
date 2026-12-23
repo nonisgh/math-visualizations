@@ -30,6 +30,7 @@ final class VideoExport: ObservableObject {
         var ball = false                                                // 左上の窓に 3D の球を出していた
         var run: [Double] = []                                          // ダイブ画面の超球ラン：金色の線の点（x・y・z・w × 数）。空なら線なし
         var tun: [Double] = []                                          // トンネル：彗星の場所（断面の 3 つ）・断面の向き（12）・穴（半径・向き 3・開き × 数）。空ならトンネルでない
+        var ride: [Double] = []                                         // 花火に乗っている時のダイブの目（場所・前・上・右の 16 個と、彗星を見る割合）。空なら彗星
         var cut: [Double] = []                                          // 切り口の見え方（HyperLabState.cutLook）。空なら書き出しを始めた時の設定のまま（決まった道から作る時）
         init(t: Double, dom: Double, walk: HyperLabState.Walk, rawTrail: [SIMD4<Double>], f: [Double], cometDir: SIMD3<Double>, showFrame: SIMD2<Double>,
              layers: Int, lzw: Int, version: Int, diveOn: Bool, dragging: Bool, padHolding: Bool, walkCam: Camera?, both: Bool = false, swap: Bool = false, first: Bool = false, pane: Bool = false, ball: Bool = false) {
@@ -66,6 +67,14 @@ final class VideoExport: ObservableObject {
         if i < introN { let u = Double(i - st0); return u * u / (2 * T) }
         return Double(i - introN) + T / 2
     }
+    /// recFrame の間（重ねるコマ用）：コマ x（小数）が記録の何コマ目か
+    private func recFrameD(_ x: Double) -> Double {
+        let i = Int(x.rounded(.down)), f = x - Double(i), a = recFrame(i)
+        return f < 1e-9 ? a : a + (recFrame(i + 1) - a) * f
+    }
+    /// 1 コマを何枚描いて重ねるか（1 は重ねない）。細い線のチラチラが消え、カメラで撮ったような自然なブレに。書き出しの時間はその枚数ぶん
+    @Published var subN = UserDefaults.standard.object(forKey: "s3walk.export.subN") as? Int ?? 4 { didSet { UserDefaults.standard.set(subN, forKey: "s3walk.export.subN") } }
+    private var accTex: MTLTexture?, tmpTex: MTLTexture?, accN = 0, curSub = 0.0
     /// 音を後ろへずらす秒数（ダイブインの分）
     private var audioD: Double { introN == 0 ? 0 : gen != nil ? Double(introN - Self.introEase - Self.genFI) / 60 : Double(introN - Self.introEase / 2) / 60 }
     /// ダイブインの風の音の長さ（秒）
@@ -194,6 +203,9 @@ final class VideoExport: ObservableObject {
         audioFormat = HyperSound.shared.tapFormat()
         ensureTap()
         started = Date(); recording = true
+        #if os(macOS)
+        if layout == 2 && !proxy { FullCapture.shared.start(HyperLabWindow.window) } else { FullCapture.shared.discard() }   // 画面まるごと：超球の窓を裏で録画しておく
+        #endif
         watch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             if Date().timeIntervalSince(self.started) > Self.stopLimit(self.stopMin) { self.stopRecording(note: self.stopMin > 0 ? "タイマー（\(self.stopMin) 分）で止めて、書き出しました。\n" : "記録は 20 分までなので、ここで止めました。\n") }
@@ -218,6 +230,9 @@ final class VideoExport: ObservableObject {
             }
         }
         guard recording else { return }
+        #if os(macOS)
+        FullCapture.shared.snap(f0.t)                                      // 画面まるごと：窓と札の場所（変わった時だけ）
+        #endif
         if let l = frames.last {                                           // 走っている間の、まだ進んでいないコマは覚えない（同じ場所が続くと、書き出しで進みが飛ぶ）
             if l.walk.pos != f0.walk.pos { recMoveT = f0.t } else if f0.t - recMoveT < 0.3 { return }
         }
@@ -240,6 +255,9 @@ final class VideoExport: ObservableObject {
         recording = false; watch?.invalidate(); watch = nil
         if !keepLast { HyperSound.shared.untap() }
         proxy = false
+        #if os(macOS)
+        FullCapture.shared.discard()
+        #endif
         if liveRun { cancelRender(); return }
         frames = []; lastRaw = []
     }
@@ -249,7 +267,15 @@ final class VideoExport: ObservableObject {
         if !keepLast { HyperSound.shared.untap() }
         if liveRun { endLive(note); return }
         proxy = false
-        guard frames.count >= 2 else { message = note + "記録が短すぎました（超球の窓を出して、少し走ってから止めてください）"; return }
+        guard frames.count >= 2 else {
+            #if os(macOS)
+            FullCapture.shared.discard()
+            #endif
+            message = note + "記録が短すぎました（超球の窓を出して、少し走ってから止めてください）"; return
+        }
+        #if os(macOS)
+        if FullCapture.shared.active { FullCapture.shared.stop { [weak self] in self?.startRender(note) }; return }   // 画面まるごと：作業用の録画を閉じてから
+        #endif
         startRender(note)
     }
 
@@ -353,7 +379,8 @@ final class VideoExport: ObservableObject {
         let s2 = HyperLabState()
         s2.noSink = true                                                   // 書き出しの再生で、さんぽの窓の R の世界を変えない
         s2.diveSpin = live.st.diveSpin; s2.expandOn = live.st.expandOn; s2.stageView = live.st.stageView; s2.stageOnly = live.st.stageOnly
-        s2.rOnly = live.st.rOnly; s2.rOnlyR = live.st.rOnlyR                // ダイブの回り方・拡張のステージ・この R だけ（書き出し始めの設定）
+        s2.rOnly = live.st.rOnly; s2.rOnlyR = live.st.rOnlyR
+        s2.wideOn = live.st.wideOn; s2.wideDeg = live.st.wideDeg; s2.wideRings = live.st.wideRings; s2.fireCard = live.st.fireCard; s2.fireCard360 = live.st.fireCard360; s2.fireFull = live.st.fireFull; s2.fireSlow = live.st.fireSlow; s2.fireTag = live.st.fireTag; s2.fireLum = live.st.fireLum; s2.firePole = live.st.firePole; s2.fireAuto = live.st.fireAuto; s2.fireMan = live.st.fireMan; s2.fireManDeg = live.st.fireManDeg; s2.fireHold = live.st.fireHold; s2.fireFlow = live.st.fireFlow; s2.fireCardA = live.st.fireCardA; s2.fireOn = live.st.fireOn; s2.fireShot = live.st.fireShot; s2.fireShotNeed = false; s2.firePeriod = live.st.firePeriod; s2.fireSync = live.st.fireSync; s2.fireReal = live.st.fireReal; s2.fireHalf = live.st.fireHalf; s2.fireWave = live.st.fireWave; s2.fireLines = live.st.fireLines; s2.fireAng = live.st.fireAng; s2.fireLast = live.st.fireLast; s2.fireClk = nil; s2.fireT0 = live.st.fireT0; s2.fireP = live.st.fireP; s2.fireF = live.st.fireF; s2.fireR = live.st.fireR; s2.fireU = live.st.fireU   // アナ花火：同じ時計・同じ向きで描き直す                // ダイブの回り方・拡張のステージ・この R だけ（書き出し始めの設定）
         genBall = live.st.show3D
         s2.heavy = heavy || live.st.heavy || CommandLine.arguments.contains("--heavy")
         if CommandLine.arguments.contains("--both") { s2.lowView = 2; s2.lowSwap = CommandLine.arguments.contains("--swap") }
@@ -367,8 +394,18 @@ final class VideoExport: ObservableObject {
         u = FileManager.default.temporaryDirectory.appendingPathComponent(fileName(dualNow))
         #endif
         guard let wr = try? AVAssetWriter(outputURL: u, fileType: .mov) else { message = note + "動画を作り始められませんでした"; return }
-        outW = uhd ? 3840 : 1920; outH = uhd ? 2160 : 1080
-        let br = Int(mbps * 1_000_000)
+        var full = false                                                    // 画面まるごと：録画した窓の画素の大きさのまま
+        var fullNote = "", fw = 1920, fh = 1080
+        #if os(macOS)
+        if !dualNow && layout == 2 {
+            full = gen == nil && !liveRun && FullCapture.shared.ready && FullCapture.shared.openReader(r.device)
+            fw = FullCapture.shared.pxWOr(1920); fh = FullCapture.shared.pxHOr(1080)
+            if !full { fullNote = (FullCapture.shared.failNote.map { $0 + "\n" } ?? "") + "画面まるごとの録画がなかったので、超球の窓のレイアウトで書き出しました。\n" }
+        }
+        #endif
+        note += fullNote
+        outW = full ? fw : uhd ? 3840 : 1920; outH = full ? fh : uhd ? 2160 : 1080
+        let br = Int((full ? (quality == 2 ? 1800 : quality == 1 ? 250 : 60) : mbps) * 1_000_000)   // 画面まるごとは 4K と同じくらいの画素なので、4K の量で
         let nSec = gen != nil ? Double(genOut) / 60 : liveRun ? 60 : (frames[frames.count - 1].t - frames[0].t)   // プロキシは長さがまだ分からないので 1 分で見る
         // 空きが足りなければ始めない（書き出したあとも 5 GB 残す）
         if let free = (try? u.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
@@ -378,6 +415,8 @@ final class VideoExport: ObservableObject {
                                  AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: br, AVVideoExpectedSourceFrameRateKey: 60, AVVideoMaxKeyFrameIntervalKey: 120,
                                                                    AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String]]
         if quality == 2 { vs = [AVVideoCodecKey: AVVideoCodecType.proRes422HQ, AVVideoWidthKey: outW, AVVideoHeightKey: outH] }
+        // 色の印：画面と同じ色に見えるように Display P3＋sRGB の明るさの曲線（前は印なしで、プレーヤーが狭い色・テレビの明るさで見せて、くすんでいた）
+        vs[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65, AVVideoTransferFunctionKey: kCVImageBufferTransferFunction_sRGB as String, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]
         let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs); vi.expectsMediaDataInRealTime = false
         let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: outW, kCVPixelBufferHeightKey as String: outH,
@@ -395,15 +434,16 @@ final class VideoExport: ObservableObject {
         writer = wr; vIn = vi; aIn = ai; adaptor = ad; url = u; audioT0 = frames.first?.t
         pass = second ? 2 : dualNow ? 1 : 0
         st2 = s2; r2 = r; cache = nil; glass = InsetGlass(r.device)
-        lay = dualNow ? 0 : layout; mapOn = withMap && !second               // 2 本の時はどちらも全面。超球の本に小さな地図はいらない
+        lay = dualNow ? 0 : full ? 2 : min(1, layout); mapOn = withMap && !second               // 2 本の時はどちらも全面。超球の本に小さな地図はいらない
         let fd = forceDive && !liveRun                                      // プロキシは走った時のカメラのまま
         force = second ? false : dualNow ? gen != nil || fd || frames.contains { $0.f[0] < 0.999 } : fd   // ダイブの本は全部ダイブで（走った時の記録が全部ダイブなら、そのカメラのまま）
+        if lay == 2 { force = false }                                       // 画面まるごと：走った時の窓のまま
         if force { s2.diveOn = true; s2.diveThird = true; s2.diveT = 1; s2.thirdK = 1; s2.diveFade = 0 }
         var c: CVMetalTextureCache?; CVMetalTextureCacheCreate(nil, nil, r.device, nil, &c); cache = c
         let t0 = frames[0].t
         iOut = 0; fadeNow = gen == nil && recFade; introN = diveIn ? Self.introFrames : 0
         if liveRun { nOut = Int.max / 2 } else { countOut() }               // プロキシは走り終わるまでコマ数が決まらない
-        jRec = 0; trail = []; appliedTo = -1; aIdx = 0; inFlight = 0; failed = false; if pass != 2 { dropN = 0 }
+        jRec = 0; trail = []; appliedTo = -1; aIdx = 0; aEnd = 0; inFlight = 0; failed = false; if pass != 2 { dropN = 0 }
         if pass != 2 { wq.sync { stemFx = nil; stemCh = nil; stemCur = 0; stemHit = 0; stemMiss = 0; stemNone = 0; stemNote = nil }; stemURLs = [] }
         #if os(macOS)
         if stemsOn, pass != 2, gen == nil, ai != nil, let fmt = audioFormat {     // 音を別々に（効果音・チャイム）：動画と同じ名前で横に
@@ -486,6 +526,9 @@ final class VideoExport: ObservableObject {
     private func endLive(_ note0: String) {
         pullAudio(); wq.sync { aLive = false }
         liveRun = false; proxy = false
+        #if os(macOS)
+        FullCapture.shared.discard()
+        #endif
         countOut()
         let done = Double(iOut) / Double(max(1, nOut)) * 100
         note = note0 + String(format: "走り終わった時に %.0f%% 描けていました。\n", done)
@@ -537,7 +580,15 @@ final class VideoExport: ObservableObject {
         guard let pool = ad.pixelBufferPool else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.step() }; return }
         if gen != nil && pass != 2 { while Double(frames.count) < recFrame(iOut) + 40 && frames.count < genOut { genFrame() } }   // 0.6 秒先まで歩いておく（音を絵より先に渡すため）
         stepT = CACurrentMediaTime()
-        let t0 = frames[0].t, tq = smoothedTime(t0 + recFrame(iOut) / 60)
+        let N = max(1, min(16, subN)), t0 = frames[0].t
+        defer { HLClock.override = nil; HLClock.jitterPx = .zero }        // 絵の動きの時計は、このコマを描く間だけ書き出しの時計に
+        // 書き出しの時計で、コマ iOut ＋ sub（0〜1）の時の様子にそろえる（重ねるコマは sub をずらして何回も）
+        func prep(_ sub: Double) -> RecFrame {
+        curSub = sub
+        let vt = t0 + (Double(iOut) + sub) / 60
+        HLClock.override = vt
+        let tq = smoothedTime(t0 + recFrameD(Double(iOut) + sub) / 60)
+        fullT = tq
         while jRec + 1 < frames.count - 1 && frames[jRec + 1].t <= tq { jRec += 1 }
         // 跡：記録をたどって、ふえた分を足す
         while appliedTo < jRec + 1 && appliedTo + 1 < frames.count {
@@ -551,7 +602,7 @@ final class VideoExport: ObservableObject {
         let dive0 = diveRec
         apply(s2, a, b, k, camera: !force && !genWipe && pass != 2)
         diveRec = s2.diveT
-        if !force && !genWipe && pass != 2 && iOut > 0 && abs(diveRec - dive0) > 0.2, let p = fullPrev, fullFade == 0 { fullOld = p; fullPrev = nil; fullFade = Self.colFadeN }   // ぱっと切りかえた：全部の絵をリゾルブ
+        if sub == 0 && !force && !genWipe && pass != 2 && iOut > 0 && abs(diveRec - dive0) > 0.2, let p = fullPrev, fullFade == 0 { fullOld = p; fullPrev = nil; fullFade = Self.colFadeN }   // ぱっと切りかえた：全部の絵をリゾルブ
         s2.exWipeNow = genWipe
         if genWipe {
             s2.diveOn = false; s2.diveT = 0; s2.diveFade = 0; s2.thirdK = s2.diveThird ? 1 : 0
@@ -571,8 +622,15 @@ final class VideoExport: ObservableObject {
         w.dist = a.walk.dist + (b.walk.dist - a.walk.dist) * k; w.fov = a.walk.fov + (b.walk.fov - a.walk.fov) * k
         w.trail = Array(trail.prefix(max(0, trail.count - a.trailTrim)))
         curWalk = w
-        r.clockOverride = t0 + Double(iOut) / 60; r.domOverride = a.dom + (b.dom - a.dom) * k
+        r.clockOverride = vt; r.domOverride = a.dom + (b.dom - a.dom) * k
         if force || genWipe { r.autoCamForTest(1.0 / 60) }
+        return a
+        }
+        // 重ねるコマ：同じ瞬間を、画面の上で 1 画素より小さくずらして N 枚描き、平均する（時間はずらさない：ずらすと速い所が N 重に写ってブレた）。
+        //   先に N − 1 枚を描いて平均しておき（accTex）、最後の 1 枚を描く時に重ねる
+        accN = 0
+        let a = prep(0)
+        if N > 1 { for j in 0..<(N - 1) { HLClock.jitterPx = HLClock.jitter(j, N); subDraw(r, a) }; HLClock.jitterPx = HLClock.jitter(N - 1, N) }
         // 描く
         var pb: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
         var cvt: CVMetalTexture?
@@ -595,13 +653,13 @@ final class VideoExport: ObservableObject {
                 // 受け取れるまで待つ（その間に音も先に渡す。音と絵は交互に書く決まり）。受け取れないままなら、そのコマは飛ばす
                 let tf = Double(i) / 60
                 var tries = 0
-                while !vi.isReadyForMoreMediaData && tries < 15000 { self.pumpAudio(upTo: tf + 0.5); usleep(1000); tries += 1 }
+                while !vi.isReadyForMoreMediaData && tries < 15000 { self.pumpAudio(upTo: tf + 1.5 + Double(tries) / 250); usleep(1000); tries += 1 }   // 待つほど音を先まで渡す（この糸をふさいでいる間、ほかから音が来ないので）
                 if vi.isReadyForMoreMediaData { if !ad.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 60)) { self.failed = self.writer?.status != .writing } }
                 else { self.dropN += 1; NSLog("S3Walk 書き出し：コマ %d を飛ばした", i) }
             }
         }
         cb.commit()
-        feedAudio(upTo: Double(iOut) / 60 + 0.25)
+        feedAudio(upTo: Double(iOut) / 60 + 1.0)                            // 音はいつも絵より 1 秒先まで（書く側が音を待って絵を止めないように）
         iOut += 1
         if iOut % 6 == 0 { progress = (Double(iOut) / Double(nOut) + (pass == 2 ? 1 : 0)) / (pass == 0 ? 1 : 2) }
         next()
@@ -609,15 +667,9 @@ final class VideoExport: ObservableObject {
     /// 書き出しの 1 コマを、レイアウトに合わせて描く
     private func drawLayout(_ r: HyperLabRenderer, _ cb: MTLCommandBuffer, _ dst: MTLTexture, _ rec: RecFrame) -> Bool {
         // 決まった道から作る時：当たったチェックポイントの光は、裏のさんぽの記録で（描く間だけ差しかえる。時刻は今の時計に合わせる）
-        var keep: [(p: V4, t: Double, pole: Int)]? = nil
-        if gen != nil {
-            let up = ProcessInfo.processInfo.systemUptime, tq = recFrame(iOut) / 60
-            keep = Journey.hitPulse; if pass == 0 { genHits.removeAll { tq - $0.t > 3 } }   // 2 本の時は 2 本目でも使うので残す
-            Journey.hitPulse = genHits.filter { $0.t <= tq && tq - $0.t <= 3 }.map { ($0.p, up - (tq - $0.t), $0.pole) }
-        }
-        defer { if let k = keep { Journey.hitPulse = k } }
-        guard drawLayout0(r, cb, dst, rec) else { return false }
-        if !force && pass != 2, let g = glass {                             // 切りかえの前のコマを重ねながら薄くしていく（文字は重ねない）
+        guard drawBody(r, cb, dst, rec) else { return false }
+        if accN > 0, let g = glass, let acc = accTex { g.blend(cb, acc, into: dst, x: 0, y: 0, w: outW, h: outH, a: Float(accN) / Float(accN + 1)) }   // 先に描いて平均した N − 1 枚と重ねる
+        if !force && pass != 2 && lay != 2, let g = glass {                 // 切りかえの前のコマを重ねながら薄くしていく（文字は重ねない）
             if fullFade > 0, let o = fullOld {
                 let u = 1 - Double(fullFade) / Double(Self.colFadeN)
                 g.blend(cb, o, into: dst, x: 0, y: 0, w: outW, h: outH, a: Float(1 - u * u * (3 - 2 * u)), fromX: lay == 1 && gen == nil ? colW : 0)   // 左の窓は黒を通って入れかわるので、重ねない
@@ -633,9 +685,32 @@ final class VideoExport: ObservableObject {
                 b.endEncoding()
             }
         }
-        if withText { drawHUD(r, cb, dst, rec) }
+        if withText && lay != 2 { drawHUD(r, cb, dst, rec) }               // 画面まるごと：文字は録画の札のまま
         if gen != nil || fadeNow || introN > 0, let g = glass { let b = videoBright(iOut); if b < 0.999 { g.fade(cb, dst, 1 - b) } }   // 決まった道から作る時：フェードイン・アウト
         return true
+    }
+    /// 重ねるコマの 1 枚：描いて、それまでの平均へ重ねる（このコマの GPU を待ってから次へ）
+    private func subDraw(_ r: HyperLabRenderer, _ rec: RecFrame) {
+        if accTex?.width != outW || accTex?.height != outH {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: outW, height: outH, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead, .shaderWrite]; d.storageMode = .private
+            accTex = r.device.makeTexture(descriptor: d); tmpTex = r.device.makeTexture(descriptor: d)
+        }
+        guard let acc = accTex, let tmp = tmpTex, let g = glass, let cb = r.queue.makeCommandBuffer() else { return }
+        guard drawBody(r, cb, accN == 0 ? acc : tmp, rec) else { return }
+        if accN > 0 { g.blend(cb, tmp, into: acc, x: 0, y: 0, w: outW, h: outH, a: 1 / Float(accN + 1)) }
+        cb.commit(); cb.waitUntilCompleted(); accN += 1
+    }
+    /// 書き出しの 1 枚の本体（窓の並び）
+    private func drawBody(_ r: HyperLabRenderer, _ cb: MTLCommandBuffer, _ dst: MTLTexture, _ rec: RecFrame) -> Bool {
+        var keep: [(p: V4, t: Double, pole: Int)]? = nil
+        if gen != nil {
+            let up = HLClock.now(), tq = recFrameD(Double(iOut) + curSub) / 60
+            keep = Journey.hitPulse; if pass == 0 { genHits.removeAll { tq - $0.t > 3 } }   // 2 本の時は 2 本目でも使うので残す
+            Journey.hitPulse = genHits.filter { $0.t <= tq && tq - $0.t <= 3 }.map { ($0.p, up - (tq - $0.t), $0.pole) }
+        }
+        defer { if let k = keep { Journey.hitPulse = k } }
+        return drawLayout0(r, cb, dst, rec)
     }
     /// 窓の仕切りの太さ（窓の幅 2048 の 5）を、書き出しの幅に合わせて
     private var splitGap: Int { max(2, outW / 400) }
@@ -654,6 +729,9 @@ final class VideoExport: ObservableObject {
     /// そのコマで、上にさんぽの景色・下にダイブ画面にするか
     private func swapHere(_ s2: HyperLabState, _ rec: RecFrame) -> Bool { wipeHere(s2, rec) && (gen != nil ? s2.lowSwap : rec.swap) }
     private func drawLayout0(_ r: HyperLabRenderer, _ cb: MTLCommandBuffer, _ dst: MTLTexture, _ rec: RecFrame) -> Bool {
+        #if os(macOS)
+        if lay == 2 { return drawFull(r, cb, dst, rec) }
+        #endif
         if lay == 0 { return r.renderExport(cb, into: dst, w: outW, h: outH, withMap: mapOn) }
         // 超球の窓のレイアウト：左の列（幅は仕切りの比率）の上に地図、下にさんぽの景色、右の残りに大きくダイブ画面。すき間は窓の仕切りと同じ色
         guard let s2 = st2, let g = glass else { return false }
@@ -699,6 +777,35 @@ final class VideoExport: ObservableObject {
         }
         return true
     }
+    private var fullT = 0.0                                              // 画面まるごと：このコマの記録の時刻
+    #if os(macOS)
+    /// 画面まるごと：録画したコマを下にしき、窓の所だけ描き直してはり、札の所を録画から写し戻す
+    private func drawFull(_ r: HyperLabRenderer, _ cb: MTLCommandBuffer, _ dst: MTLTexture, _ rec: RecFrame) -> Bool {
+        guard let g = glass else { return false }
+        let fc = FullCapture.shared
+        guard let bg = fc.texture(at: fullT) else { return false }
+        if !fc.copyBack(cb, bg, dst) { g.copy(cb, bg, into: dst, x: 0, y: 0, w: outW, h: outH) }   // 窓の写っている所だけ（黒いふちを入れない）
+        guard let sn = fc.snapAt(fullT) else { return true }
+        for p in sn.panes {
+            var tex: MTLTexture? = nil
+            switch p.kind {
+            case 0: if let t = r.paneTexture(p.w, p.h), r.renderExport(cb, into: t, w: p.w, h: p.h, withMap: false) { tex = t }
+            case 1: tex = r.overviewTexture(cb, p.w, p.h)
+            case 2: tex = r.overviewTexture(cb, p.w, p.h, motion: true)
+            case 3: tex = r.ballTexture(cb, p.w, p.h)
+            case 4: tex = r.wipeTexture(cb, p.w, p.h)
+            case 5: tex = r.wipeTexture(cb, p.w, p.h, first: true)
+            case 6: tex = r.walkSceneTexture(cb, p.w, p.h, cam: rec.walkCam)
+            default: break
+            }
+            guard let tex else { continue }
+            if p.a >= 0.999 { g.copy(cb, tex, into: dst, x: p.x, y: p.y, w: p.w, h: p.h) }
+            else { g.blend(cb, tex, into: dst, x: p.x, y: p.y, w: p.w, h: p.h, a: p.a) }
+        }
+        fc.copyBoxes(cb, bg, dst, sn.ui)
+        return true
+    }
+    #endif
     private static let colFadeN = 42                                     // 0.7 秒（画面の切りかえと同じ）
     private var colKey: [Bool]? = nil, colPrev: MTLTexture? = nil, colOld: MTLTexture? = nil, colFade = 0
     private var diveRec = 0.0, fullPrev: MTLTexture? = nil, fullOld: MTLTexture? = nil, fullFade = 0, colW = 0
@@ -777,6 +884,12 @@ final class VideoExport: ObservableObject {
                     glow: ExportHUD.rgb(0.3, 0.8, 1.0, 0.7), glowR: 3 * ks)
             passY = cy + sz.height + 8 * ks
         }
+        if let q = s2.fireTagText() {                                       // 花火の札（座標のすぐ下）
+            let sz = hud.box(q.place + "\n" + q.angle + "\n" + q.phase, font: ExportHUD.font(12 * ks, .semibold, mono: true), color: ExportHUD.rgb(1, 0.9, 0.7), x: dive.minX + 12 * ks, y: passY,
+                    padH: 9 * ks, padV: 6 * ks, lineGap: 3 * ks, bg: ExportHUD.rgb(0, 0, 0, 0.42), stroke: ExportHUD.rgb(1, 0.7, 0.35, 0.4), strokeW: ks, radius: 6 * ks,
+                    glow: ExportHUD.rgb(1, 0.6, 0.2, 0.6), glowR: 3 * ks)
+            passY += sz.height + 8 * ks
+        }
         if s2.meterOn && s2.meterVideo && s2.walk && (s2.coaster || s2.meriK > 0) {
             hud.meter(s2.meterM, s2.coastG, top: s2.topK, cx: dive.midX, y: dive.maxY - 40 * ks, k: ks)
         }
@@ -822,6 +935,9 @@ final class VideoExport: ObservableObject {
             s.fillCount = Int(v[34].rounded()); s.fillLayers = b.f[35] < 0 || a.f[35] < 0 ? max(2, s.layers) : Int(v[35].rounded())
             s.chaosOn = v[36] > 0.5; s.worldR = v[37]; s.drillOn = false; s.drillK = v[38]; s.drillS = v[39]; s.drillR0 = v[40]
         }
+        // 花火に乗っている目（記録した向きのまま。次のコマとの間をなめらかに）
+        s.rideReplay = a.ride.count >= 16 && b.ride.count == a.ride.count ? zip(a.ride, b.ride).map { $0 + ($1 - $0) * k } : a.ride
+        s.rideWatchK = a.ride.count > 16 ? s.rideReplay![16] : 0
         if a.tun.count >= 15 {                                             // トンネル：記録した彗星の場所・断面・穴（場所だけ次のコマとの間をなめらかに）
             let t = a.tun, u = b.tun.count >= 15 ? b.tun : a.tun
             let base = TunnelBase(a: SIMD4(t[3], t[4], t[5], t[6]), b: SIMD4(t[7], t[8], t[9], t[10]), c: SIMD4(t[11], t[12], t[13], t[14]))
@@ -918,8 +1034,20 @@ final class VideoExport: ObservableObject {
             let (b, t) = aList[aIdx]
             let tv = t - t0 + audioD                                        // 動画の中の時刻
             if tv > tRel { break }
+            let skip = tv < 0 || (aIdx >= introCount && tv < introSec)     // ダイブインの音と重なる所は、はじめの走りの音を飛ばす
+            // 音にすき間がある時（録画の始めに音が遅れて来た時など）は、無音で埋めてから渡す。
+            // 音が 0 秒から続いていないと、動画を書く側が音を待って絵を受け取らなくなり、書き出しが止まる
+            if !skip && tv > aEnd + 0.03 {
+                let sr = b.format.sampleRate, n = min(Int(((tv - aEnd) * sr).rounded()), 9600)
+                if n > 0, let z = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: AVAudioFrameCount(n)) {
+                    z.frameLength = AVAudioFrameCount(n)
+                    for ab in UnsafeMutableAudioBufferListPointer(z.mutableAudioBufferList) { if let m = ab.mData { memset(m, 0, Int(ab.mDataByteSize)) } }
+                    if let sb = Self.sampleBuffer(z, CMTime(seconds: aEnd, preferredTimescale: CMTimeScale(sr))) { ai.append(sb) }
+                    aEnd += Double(n) / sr; continue
+                }
+            }
             aIdx += 1
-            if tv < 0 || (aIdx > introCount && tv < introSec) { continue }  // ダイブインの音と重なる所は、はじめの走りの音を飛ばす
+            if skip { continue }
             var gS: Float = 1
             if fadeNow, pass != 2, let d = b.floatChannelData {            // 2 本目は 1 本目で弱めた音をそのまま使う                       // 自動の記録：音も絵と一緒にフェード
                 let g = introN > 0 ? genTail(max(0, Int((t - t0) * 60))) : genBright(max(0, Int((t - t0) * 60))), inter = b.format.isInterleaved, ch = Int(b.format.channelCount), n = Int(b.frameLength) * (inter ? ch : 1)
@@ -928,12 +1056,17 @@ final class VideoExport: ObservableObject {
             }
             if stemFx != nil { writeStems(b, tv, gS) }
             if let sb = Self.sampleBuffer(b, CMTime(seconds: tv, preferredTimescale: CMTimeScale(b.format.sampleRate))) { ai.append(sb) }
+            aEnd = max(aEnd, tv + Double(b.frameLength) / b.format.sampleRate)
         }
         // 記録した音を全部渡したら、音はおしまいと知らせる（そうしないと、音の先の絵を待たせてしまう）
         if aIdx >= aList.count && !audioDone && !aLive { print("音の終わり：\(aIdx) 個・絵 \(iOut)"); audioDone = true; ai.markAsFinished() }
     }
+    private var aEnd = 0.0                                                   // 渡した音の終わり（動画の中の時刻）。すき間を無音で埋めるため
     private var audioT0: Double? = nil, audioDone = false, aLive = false   // aLive：音をまだ作っている（決まった道から作る時。全部渡しても終わりにしない）
     private func finishRender() {
+        #if os(macOS)
+        if lay == 2 && wq.sync(execute: { inFlight }) == 0 && !FullCapture.shared.active { FullCapture.shared.discard() }   // 作業用の録画を消す
+        #endif
         // 描いている途中のコマ（GPU で走っているもの）が全部書き終わるまで待ってから閉じる
         if wq.sync(execute: { inFlight }) > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.finishRender() }; return }
         let ok0 = writer != nil && !wq.sync(execute: { failed })
@@ -979,6 +1112,9 @@ final class VideoExport: ObservableObject {
     private var canceling = false
     func cancelRender() { if rendering { canceling = true } }
     private func abortRender() {
+        #if os(macOS)
+        if lay == 2 && wq.sync(execute: { inFlight }) == 0 && !FullCapture.shared.active { FullCapture.shared.discard() }
+        #endif
         if wq.sync(execute: { inFlight }) > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.abortRender() }; return }
         wq.async {
             self.aLive = false; self.audioDone = true
@@ -1501,9 +1637,29 @@ final class InsetGlass {
             return t.sample(s, in.uv);                                     // 文字の絵（色は α を掛けてある）
         }
         fragment float4 fadeF(VO in [[stage_in]], constant float4& k [[buffer(0)]]) { return float4(0.0, 0.0, 0.0, k.x); }
+        fragment float4 lblF(VO in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4& k [[buffer(0)]]) {
+            constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
+            return t.sample(s, in.uv) * k.x;                                // 札の絵（色に α を掛けてある）を濃さ k.x で
+        }
         fragment float4 blendF(VO in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4& k [[buffer(0)]]) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
             return float4(t.sample(s, in.uv).rgb, k.x);
+        }
+        // 枠なしのシースルー（ミニ地図）：c.xy 球の中心（uv）・c.z 半径（uv）・c.w まわりのうっすらの幅（半径の割合）。
+        //   球の中は暗い所ほど透ける（ガラス）、まわりはうっすら映して外へ消える
+        fragment float4 insetCircF(VO in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4& k [[buffer(0)]], constant float4& c [[buffer(1)]]) {
+            constexpr sampler s(filter::linear, address::clamp_to_edge);
+            float3 col = t.sample(s, in.uv).rgb;
+            float2 px = 1.0 / k.xy;
+            float d = length((in.uv - c.xy) * k.xy) / max(1.0, c.z * k.x);       // 球の半径を 1 にしたきょり（画素で正方に）
+            float aa = 1.5 / max(1.0, c.z * k.x);
+            float inside = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+            float halo = (1.0 - smoothstep(1.0, 1.0 + c.w, d)) * (1.0 - inside);
+            float edgeB = smoothstep(0.0, 6.0 * px.x, min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y)));   // 絵のはしで切れた所もやわらかく
+            float lum = dot(col, float3(0.3, 0.59, 0.11));
+            float glass = k.w + (1.0 - k.w) * smoothstep(0.03, 0.28, lum);
+            float a = (inside * glass + halo * halo * 0.35 * (0.4 + 0.6 * smoothstep(0.02, 0.2, lum))) * edgeB * k.z;
+            return float4(col, a);
         }
         fragment float4 insetF(VO in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4& k [[buffer(0)]]) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -1515,7 +1671,7 @@ final class InsetGlass {
             float edge = smoothstep(0.0, 1.5, inside);
             float rim = (1.0 - smoothstep(0.0, 2.2, abs(inside - 1.8))) * edge;
             float lum = dot(c, float3(0.3, 0.59, 0.11));
-            float a = (0.32 + 0.68 * smoothstep(0.03, 0.28, lum)) * edge * k.z;       // 暗い所は透ける（ガラス）
+            float a = (k.w + (1.0 - k.w) * smoothstep(0.03, 0.28, lum)) * edge * k.z;       // 暗い所は透ける（ガラス。k.w：いちばん暗い所の濃さ）
             float3 col = c + float3(0.55, 0.78, 1.0) * rim * 0.55;
             return float4(col, max(a, rim * 0.75));
         }
@@ -1528,15 +1684,17 @@ final class InsetGlass {
         d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha; d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         d.colorAttachments[0].sourceAlphaBlendFactor = .one; d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
         pipe = try? device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = lib.makeFunction(name: "insetCircF"); circP = try? device.makeRenderPipelineState(descriptor: d)
         d.fragmentFunction = lib.makeFunction(name: "fadeF"); fadeP = try? device.makeRenderPipelineState(descriptor: d)
         d.colorAttachments[0].sourceRGBBlendFactor = .one                   // 文字の絵：α を掛けた色をそのまま重ねる
         d.fragmentFunction = lib.makeFunction(name: "overF"); overP = try? device.makeRenderPipelineState(descriptor: d)
+        d.fragmentFunction = lib.makeFunction(name: "lblF"); lblP = try? device.makeRenderPipelineState(descriptor: d)
         d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
         d.fragmentFunction = lib.makeFunction(name: "blendF"); blendP = try? device.makeRenderPipelineState(descriptor: d)
         d.fragmentFunction = lib.makeFunction(name: "plainF"); d.colorAttachments[0].isBlendingEnabled = false
         plain = try? device.makeRenderPipelineState(descriptor: d)
     }
-    private var plain: MTLRenderPipelineState?, fadeP: MTLRenderPipelineState?, overP: MTLRenderPipelineState?, blendP: MTLRenderPipelineState?
+    private var plain: MTLRenderPipelineState?, fadeP: MTLRenderPipelineState?, overP: MTLRenderPipelineState?, blendP: MTLRenderPipelineState?, circP: MTLRenderPipelineState?, lblP: MTLRenderPipelineState?
     /// src を dst の (x, y) から w×h の所へ、濃さ a で重ねる（fromX：左からその幅は重ねない）
     func blend(_ cb: MTLCommandBuffer, _ src: MTLTexture, into dst: MTLTexture, x: Int, y: Int, w: Int, h: Int, a: Float, fromX: Int = 0) {
         guard let blendP else { return }
@@ -1548,6 +1706,21 @@ final class InsetGlass {
         e.setScissorRect(MTLScissorRect(x: x + fromX, y: y, width: w - fromX, height: h))
         e.setFragmentTexture(src, index: 0); e.setFragmentBytes(&k, length: 16, index: 0)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+    }
+    /// 札の絵を、dst のそれぞれの (x, y, w, h) へ濃さ a で重ねる（ミニ地図の極の名前・軸の札）
+    func labels(_ cb: MTLCommandBuffer, _ dst: MTLTexture, _ items: [(MTLTexture, Int, Int, Int, Int)], a: Float) {
+        guard let lblP, !items.isEmpty, a > 0.002 else { return }
+        let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = .load; rp.colorAttachments[0].storeAction = .store
+        guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+        var k = SIMD4<Float>(a, 0, 0, 0)
+        e.setRenderPipelineState(lblP); e.setFragmentBytes(&k, length: 16, index: 0)
+        for (t, x, y, w, h) in items {
+            guard w > 0, h > 0, x >= 0, y >= 0, x + w <= dst.width, y + h <= dst.height else { continue }
+            e.setViewport(MTLViewport(originX: Double(x), originY: Double(y), width: Double(w), height: Double(h), znear: 0, zfar: 1))
+            e.setScissorRect(MTLScissorRect(x: x, y: y, width: w, height: h))
+            e.setFragmentTexture(t, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        e.endEncoding()
     }
     /// 文字の絵（同じ大きさ）を dst 全体に重ねる
     func over(_ cb: MTLCommandBuffer, _ src: MTLTexture, _ dst: MTLTexture) {
@@ -1584,15 +1757,17 @@ final class InsetGlass {
         cb.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
     }
     /// src（小さな地図の絵）を、dst の (x, y) から w×h の所へガラスのように重ねる
-    func draw(_ cb: MTLCommandBuffer, _ src: MTLTexture, into dst: MTLTexture, x: Int, y: Int, w: Int, h: Int) {
-        guard let pipe else { return }
+    ///   circle があれば、枠なしのシースルー（球の中だけ。まわりはうっすら）
+    func draw(_ cb: MTLCommandBuffer, _ src: MTLTexture, into dst: MTLTexture, x: Int, y: Int, w: Int, h: Int, base: Float = 0.32, alpha: Float = 0.92, circle: SIMD4<Float>? = nil) {
+        guard let pipe = circle != nil ? circP : pipe else { return }
         let rp = MTLRenderPassDescriptor(); rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = .load; rp.colorAttachments[0].storeAction = .store
         guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
         e.setRenderPipelineState(pipe)
         e.setViewport(MTLViewport(originX: Double(x), originY: Double(y), width: Double(w), height: Double(h), znear: 0, zfar: 1))
         e.setScissorRect(MTLScissorRect(x: x, y: y, width: w, height: h))
-        var k = SIMD4<Float>(Float(w), Float(h), 0.92, 0)
+        var k = SIMD4<Float>(Float(w), Float(h), alpha, base)
         e.setFragmentTexture(src, index: 0); e.setFragmentBytes(&k, length: 16, index: 0)
+        if var c = circle { e.setFragmentBytes(&c, length: 16, index: 1) }
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
     }
 }
@@ -1912,9 +2087,14 @@ struct RecordPanelButton: View {
                 }
                 Text(String(format: "覚えている走り %.0f 秒・メモリ 約 %.0f MB", ex.ringSeconds, ex.ringSeconds / 60 * 40)).font(.caption2).foregroundStyle(.secondary)
                 GenRouteRow()
-                Picker("レイアウト", selection: $ex.layout) { Text("ダイブ画面だけ").tag(0); Text("超球の窓のレイアウト").tag(1) }
+                Picker("レイアウト", selection: $ex.layout) {
+                    Text("ダイブ画面だけ").tag(0); Text("超球の窓のレイアウト").tag(1)
+                    #if os(macOS)
+                    Text("画面まるごと").tag(2)
+                    #endif
+                }
                     .pickerStyle(.segmented).disabled(ex.recording || ex.rendering)
-                    .help("ダイブ画面だけ：16:9 いっぱいにダイブ画面（左上に小さくガラスの窓の地図も選べる）。超球の窓のレイアウト：超球の窓と同じ仕切りの比率で、左上に地図（黒地のまま）、左下にさんぽの景色、残りに大きくダイブ画面")
+                    .help("画面まるごと（Mac）：記録の間、超球の窓を裏で録画しておき、パネル・札・ボタンは画面のまま、窓の中（超球・地図・さんぽの景色）だけ 60 コマぎっしりに描き直して重ねる。大きさは窓の画素のまま。初めての時は 画面とシステムオーディオ収録 の許可がいる。ダイブ画面だけ：16:9 いっぱいにダイブ画面（左上に小さくガラスの窓の地図も選べる）。超球の窓のレイアウト：超球の窓と同じ仕切りの比率で、左上に地図（黒地のまま）、左下にさんぽの景色、残りに大きくダイブ画面")
                 Picker("画質", selection: $ex.quality) {
                     Text("標準").tag(0); Text("高画質").tag(1)
                     #if os(macOS)
@@ -1927,6 +2107,9 @@ struct RecordPanelButton: View {
                 Toggle("ダイブしていなくても、ダイブで描く", isOn: $ex.forceDive).disabled(ex.recording || ex.rendering)
                     .help("書き出しはいつも三人称のダイブで描く（記録の間ダイブしていなくてもよい）。カメラ（オートカメラ・ショーカメラ）は書き出しの中で動かす")
                 Toggle("ヘビーモードで描く（殻を細かく。書き出しに時間がかかる）", isOn: $ex.heavy).disabled(ex.recording || ex.rendering)
+                Picker("1 コマを重ねる", selection: $ex.subN) { Text("重ねない").tag(1); Text("4 枚").tag(4); Text("8 枚").tag(8) }
+                    .pickerStyle(.segmented).disabled(ex.recording || ex.rendering)
+                    .help("同じ瞬間を 1 画素より小さくずらして 4 枚・8 枚描き、平均する。細い網目の線のギザギザ・チラチラが消える（ブレはしない）。書き出しの時間はその枚数ぶんかかる")
                 Toggle("画面の文字も入れる（座標・周回・極の名前・見出し）", isOn: $ex.withText).disabled(ex.recording || ex.rendering)
                     .help("超球の窓の上に出ている文字（走行中の座標・周回・角度の読み・窓の見出し）と、さんぽの景色の極の点と名前を、画面と同じ見た目で動画にも描き込む")
                 Toggle("左上に小さく地図（ダイブ画面だけの時）", isOn: $ex.withMap).disabled(ex.recording || ex.rendering || (ex.layout != 0 && !ex.dual))
@@ -1941,6 +2124,7 @@ struct RecordPanelButton: View {
                 HStack { RecordButton(); Spacer() }
                 #if os(macOS)
                 Toggle("最高画質（ProRes 4444・ファイルが大きい）", isOn: $rec.prores).disabled(rec.recording)
+                Toggle("HDR で録る（白よりまぶしい光もそのまま）", isOn: $rec.hdr).disabled(rec.recording)
                 #endif
             }
             .padding(14).frame(width: 380)

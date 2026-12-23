@@ -91,11 +91,11 @@ extension HyperLabRenderer {
         let cutArm = armIn || armOut
         let wantRead = st.resolveArmed || (side == .right && st.cutOn)
         if view.framebufferOnly == wantRead { view.framebufferOnly = !wantRead }   // 絵を読むのは、この時だけ
-        if (cutSnapDir == 1 && dvT > 0) || (cutSnapDir == -1 && dvT == 0) { cutSnapDir = 0; st.resolveT = CACurrentMediaTime(); st.resolveDur = 0.45 }
+        if (cutSnapDir == 1 && dvT > 0) || (cutSnapDir == -1 && dvT == 0) { cutSnapDir = 0; st.resolveT = HLClock.now(); st.resolveDur = 0.45 }
         if (cutSnapDir == 1 && !st.diveOn) || (cutSnapDir == -1 && st.diveOn) { cutSnapDir = 0 }   // 動き出す前・戻りきる前に向きを変えた
         let dur = st.resolveDur
-        guard st.resolveArmed || cutArm || CACurrentMediaTime() - st.resolveT < dur else { snapTex = nil; return }
-        let u = (CACurrentMediaTime() - st.resolveT) / dur
+        guard st.resolveArmed || cutArm || HLClock.now() - st.resolveT < dur else { snapTex = nil; return }
+        let u = (HLClock.now() - st.resolveT) / dur
         if u >= 0 && u < 1 {
             if exGlass == nil { exGlass = InsetGlass(device) }
             if let s = snapTex { exGlass?.blend(cb, s, into: dst, x: 0, y: 0, w: dst.width, h: dst.height, a: Float(1 - u * u * (3 - 2 * u))) }

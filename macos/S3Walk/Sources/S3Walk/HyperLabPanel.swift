@@ -110,8 +110,7 @@ extension HyperLabView {
                     Button("座標から出発") { st.gcCoordTakeOff() }.disabled(HyperLabState.walkRendererGet?() == nil)
                         .help("x² ＋ y² ＋ z² ＋ w² ＝ R²（今の R）の座標から、方位・仰角の赤道の点の方へ 自動で走る（小円の大きさ ＜ 1 なら 小円で）。簡易入力：4 → 0.4、45 → 0.45")
                 HLBreak()
-                Text(st.gcNote).font(.caption).foregroundStyle(st.gcNote.hasPrefix("大円 ✓") ? Color.green : Color.secondary)
-                    .hlNoteWidth()
+                HLGcNote(live: st.live)
                 if let g = st.gcLast { Text(String(format: "W-Z %+.0f°　X-Y %+.0f°　W-Y %+.0f°　W-X 0°　カメラ %+.0f°・%+.0f°", -g[0] * 180 / .pi, remainder(g[1] * 180 / .pi, 360), -g[2] * 180 / .pi, g[4] * 180 / .pi, g[5] * 180 / .pi)).font(.caption).foregroundStyle(.secondary).hlNoteWidth() }
             }
             HLRow(title: "ダイブ") {
@@ -134,9 +133,9 @@ extension HyperLabView {
                         .help("ズーム（三人称）の時、よく見える角度へ自動で：ゆっくり周りを漂い、曲がる時は外側へ回り込む。きついカーブや垂直に近い動きの時は、水平の目線から真上近くへ大きく展開して、曲がる道すじ全体を見せる（ダイナミック）。ドラッグで回すとその間は止まる")
                     Toggle("ショーカメラ", isOn: $st.camShow).hlToggle().disabled(!st.diveThird || !st.autoCam)
                         .help("オートカメラの仲間：カーブが近づくと彗星の真後ろの低い所へ回り込んで、ターンを後ろから見せる。まっすぐな所では 7 秒ごとにランダムに、大きく引いた全体も交えて、斜め右上（傾ける）・右の真横・真上の近く・斜め左上（傾ける）・左の真横・高く引いた全体・低い斜め後ろ、と角度を切りかえる。下から見上げて、彗星を画面の左上・右上に置く構図も（極めぐりのショーと相性がいい）")
-                    Picker("", selection: $st.showMode) { Text("A").tag(0); Text("B").tag(1) }
-                        .pickerStyle(.segmented).frame(width: 70).labelsHidden().disabled(!st.diveThird || !st.autoCam || !st.camShow)
-                        .help("ショーカメラの演出。A：いろいろな構図を順に回して、カーブでは真後ろの斜めに構える。B：ジェットコースターのように、先の落ち込み・昇り・急カーブを読んで先回りする（落ち込みでは前の高い所へ舞い上がり、向かってくる彗星を見下ろす）。どちらもゆっくり落ち着いて動く")
+                    Picker("", selection: $st.showMode) { Text("A").tag(0); Text("B").tag(1); Text("C").tag(2); Text("D").tag(3) }
+                        .pickerStyle(.segmented).frame(width: 132).labelsHidden().disabled(!st.diveThird || !st.autoCam || !st.camShow)
+                        .help("ショーカメラの演出。C：広角ダイナミック（大きく引いた全体を見せながら回り込む。見下ろしの大旋回・急降下してまた引く・地平線を傾ける・見上げる・前から・横から・後ろから前へ回り込みながら引く・らせん・前から後ろへ。動きも速さも毎回少しずつちがう。カーブは外側の高い所から。アナ・カタの交差では逆にぐっと引いて、上から・横から・斜め上から全体のまわりをぐるぐる回る）。A：いろいろな構図を順に回して、カーブでは真後ろの斜めに構える。B：ジェットコースターのように、先の落ち込み・昇り・急カーブを読んで先回りする（落ち込みでは前の高い所へ舞い上がり、向かってくる彗星を見下ろす）。どちらもゆっくり落ち着いて動く。D：外から（S³ の外から見るズーム。撮影カメラのまま、自分地図と同じ向き・進む向きが上で引いていく。彗星と矢印は 3D の大きさのまま。ドラッグで回せて、離すと戻る）")
                     Toggle("景色に溶かす", isOn: $st.diveBlend).hlToggle()
                         .disabled(st.diveThird).help("ダイブの最後に、さんぽの景色へ溶け込ませる（一人称の時）。切ると、寄ったまま超球の網目（4D の外から見た姿）で見続けられる（左下の景色と見比べに）")
                     Toggle("シースルー", isOn: $st.seeThrough).hlToggle()
@@ -568,6 +567,45 @@ extension HyperLabView {
             }
         }
     }
+    /// 球層を選んで見せる：番号のボタン（色はその球層の色）を押して、出す・消す。何枚でも選べる
+    @ViewBuilder var pickRow: some View {
+        let n: Int = max(2, st.layers), c: Int = st.pickCount
+        HLRow(title: "見せる球層") {
+            Toggle("えらんだ球層だけ", isOn: Binding(get: { st.pickOn }, set: { on in
+                st.pickOn = on
+                if on && st.pickSet.isEmpty { st.pickSet = [1, n, c] }     // はじめて使う時：アナのまわり・赤道・カタのまわり
+                st.bump()
+            })).hlToggle().disabled(!st.pickWorks)
+                .help("球層を番号で選んで、選んだものだけを見せる（ダイブ・地図・左の球・切り口も）。形が 緯度・両方・全部 の時")
+            if st.pickOn && st.pickWorks {
+                Button("◀") { st.pickShift(-1) }.help("選んだ球層を、まとめて 1 つアナ側へ")
+                Button("▶") { st.pickShift(1) }.help("選んだ球層を、まとめて 1 つカタ側へ")
+                Button("全部") { st.pickAll(Set(1...c)) }
+                Button("消す") { st.pickAll([]) }.help("1 枚も出さない（彗星・極・道だけになる）")
+                Button("1 つおき") { st.pickAll(Set(stride(from: 1, through: c, by: 2))) }
+                Button("はし・赤道") { st.pickAll([1, n, c]) }.help("アナ極のすぐまわり・赤道・カタ極のすぐまわりの 3 枚")
+                Button("入れかえ") { st.pickAll(Set(1...c).subtracting(st.pickSet)) }.help("出ている球層と、消えている球層を入れかえる")
+            }
+        }
+        if st.pickOn && st.pickWorks {
+            HLFlow(spacing: 3, lineSpacing: 3) {
+                ForEach(1...c, id: \.self) { m in pickChip(m, n, c) }
+            }
+            Text("1 ＝ アナ極のすぐまわり　\(n) ＝ 赤道　\(c) ＝ カタ極のすぐまわり").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+    func pickChip(_ m: Int, _ n: Int, _ c: Int) -> some View {
+        let south: Bool = m > n, i: Int = south ? c - m : m - 1, on: Bool = st.pickSet.contains(m)
+        let v: SIMD3<Float> = HyperLabRenderer.layerColor(i, n, south)
+        let col = Color(red: Double(v.x), green: Double(v.y), blue: Double(v.z))
+        return Button { st.pickToggle(m) } label: {
+            Text("\(m)").font(.system(size: 11, weight: on ? .bold : .regular).monospacedDigit())
+                .foregroundStyle(on ? Color.black : col.opacity(0.75))
+                .frame(width: c > 99 ? 26 : 22, height: 19)
+                .background(RoundedRectangle(cornerRadius: 5).fill(on ? col : col.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(col.opacity(on ? 1 : 0.4), lineWidth: m == n ? 2 : 1))
+        }.buttonStyle(.plain).help(m == n ? "\(m) 番目：赤道" : south ? "\(m) 番目：カタ極から \(c - m + 1) 枚目" : "\(m) 番目：アナ極から \(m) 枚目")
+    }
     /// 球層：形（緯度・経度…）・色・層数・座標軸（光・線・宇宙は設定へ）
     var panelTab4: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -592,7 +630,11 @@ extension HyperLabView {
                     .hlSeg(330).font(.caption)
                     .help("球層の色と向き。レインボー：w の向きに積んだ殻（ふだん）。4 方向：x・y・z・w のそれぞれの向きに殻を重ねる（レインボー）。軸の色：同じく 4 方向に、囲む軸の色で（x 赤・y 緑・z 青・w 紫）。左の球は z を落とすので x・y・z(w) の 3 方向。さんぽと同じ：球面さんぽの球層の色に合わせる。4 方向・軸の色は重い。キーの 4 で 4 方向 ⇄ レインボー")
                 slider("層数", Binding(get: { Double(st.layers) }, set: { st.setLayers(Int($0.rounded())) }), 3, 61, fmt: "%.0f").hlw(170)
+                Toggle("極のまわりの玉", isOn: Binding(get: { st.poleBalls }, set: { st.poleBalls = $0; st.bump() })).hlToggle()
+                    .help("東西（±x）・北南（±y）・天地（±z）の極のまわりにも、アナ星・カタ星のような網目の小さな玉（極から少しの角度の本物の殻。色はバッチと同じ）。レインボーの時")
+                if st.poleBalls { slider("玉の大きさ", Binding(get: { st.poleBallK }, set: { st.poleBallK = $0; st.bump() }), 0.3, 1.2, fmt: "%.2f").hlw(170) }
             }
+            pickRow
             HLRow(title: "座標軸") {
                 Toggle("座標軸", isOn: Binding(get: { st.axes }, set: { st.axes = $0; st.bump() })).hlToggle()
                     .help("座標の矢印。左は x・y・z（z は右の w に当たるので紫）、右は x・y・z・w を超球と一緒に 4D で回す")
@@ -671,6 +713,8 @@ extension HyperLabView {
                     .help("入れると、球層の数を球面さんぽと同じにする。さんぽで増やす・減らすとこちらも、こちらで変えるとさんぽも変わる（3〜21）")
             }
             HLRow(title: "光") {
+                slider("ダイブの球殻の明るさ", Binding(get: { st.diveShellK }, set: { st.diveShellK = $0; st.bump() }), 1, 1.7, fmt: "%.2f").hlw(170)
+                    .help("ダイブ画面の球殻（ガラスの面と網目の線）を明るくする。1.00 は明るくする前と同じ。外から見た超球・地図・「なめらか」は変わらない")
                 slider("光沢", Binding(get: { st.gloss }, set: { st.gloss = $0 }), 0, 1.5, fmt: "%.2f").hlw(170)
                 Toggle("グレア", isOn: $st.glare).hlToggle()
                 Toggle("強い反射をよける", isOn: $st.glareAuto).hlToggle()
@@ -708,7 +752,14 @@ extension HyperLabView {
                     .help("入：ダイブ画面（寄った右の画面・左下のダイブ画面）は、左の「宇宙」が切でも いつも宇宙モードで描く。地図も宇宙にするかは 右の「地図も宇宙」で。ふだんの超球の見た目は 左の設定のまま")
                 Toggle("地図も宇宙", isOn: $st.diveSpaceMap).hlToggle().disabled(!st.diveSpace)
                     .help("「ダイブは必ず宇宙」の中の選択。入：ダイブ中の地図（自分地図・下の地図）も宇宙モードで描く。切：地図は 左の「宇宙」の設定のまま（ダイブ画面だけ宇宙）")
-                slider("星の数", Binding(get: { st.starsPct }, set: { st.starsPct = $0 }), 5, 100, fmt: "%.0f%%").frame(width: 90).disabled(!st.spaceNow && st.spaceMode != 1)
+                slider("星の数", Binding(get: { st.starsPct * 120 }, set: { st.starsPct = $0 / 120 }), 300, 12000, fmt: "%.0f 個").frame(width: 90).disabled(!st.spaceNow && st.spaceMode != 1)
+                Toggle("さんぽと同じ星（実験）", isOn: Binding(get: { st.sanpoStars }, set: { st.sanpoStars = $0; if $0 { st.starsPct = 100 } })).hlToggle()
+                    .help("ダイブ中、さんぽの画面と同じ星をそのまま描く（自分の目から見た空・遠回りの像も。12000 個ぜんぶ）。入れると星の数もいっぱいに")
+                Toggle("星を正確な位置に（実験）", isOn: $st.sanpoTrue).hlToggle().disabled(!st.sanpoStars)
+                    .help("切：星は全部、殻より奥の空。入：星は S³ の本当の位置。自分と殻の間の星は殻より手前に、奥の星は通った殻の数だけガラスで暗く")
+                Toggle("天の川の光も", isOn: $st.sanpoMilky).hlToggle().disabled(!st.sanpoStars)
+                    .help("さんぽと同じ星に、天の川の淡い光（ぼんやりした光の帯）も足す。星雲は重いので入れない")
+                slider("その明るさ", Binding(get: { st.sanpoStarLum }, set: { st.sanpoStarLum = $0 }), 0.1, 1.5, fmt: "%.2f").frame(width: 90).disabled(!st.sanpoStars)
                 slider("星の遠近", Binding(get: { st.starDepth }, set: { st.starDepth = $0 }), 0, 1, fmt: "%.2f").frame(width: 90).disabled(!st.spaceNow && st.spaceMode != 1)
                     .help("引きの絵で、超球の向こう側の遠い星ほど透明に・ぼかす（0 で今まで通り）。半透明の時などに。ズームで寄った時は、いつも遠い星を透明に")
                 Toggle("4D の遠近", isOn: $st.depth4On).hlToggle()
@@ -757,6 +808,28 @@ extension HyperLabView {
                         .help("ダイブの間、さんぽの景色の場所を下の地図にする（上は自分地図：自分を追う。下は軸を消失させた地図）。切ると、さんぽの景色に戻す")
             }
             HLRow(title: "地図") {
+                    Toggle("自分地図を隠す", isOn: $st.hideNavi).hlToggle()
+                    Toggle("隠した時はダイブにミニ地図", isOn: $st.miniMap).hlToggle().disabled(!st.hideNavi)
+                    Toggle("ミニ地図を 2 つ（下の地図も）", isOn: $st.miniTwo).hlToggle().disabled(!st.hideNavi || !st.miniMap)
+                        .help("下の地図の窓も隠している時、下の地図もミニ地図にして縦に並べる（左上なら自分地図の下、右下なら上）")
+                    Picker("ミニ地図の場所", selection: $st.miniTL) { Text("右下").tag(false); Text("左上").tag(true) }.pickerStyle(.segmented).disabled(!st.hideNavi || !st.miniMap)
+                        .help("ダイブの間の自分地図を出さない（描かないので軽くなる）。交差で動く仕切りも止めて、初めの位置に戻す")
+                    Toggle("下の地図を隠す", isOn: $st.hideOv).hlToggle().disabled(!st.map2)
+                        .help("ダイブの間の下の地図（地図 2 枚の時）を出さない（描かないので軽くなる）。2 枚とも隠すと、ダイブ画面が横いっぱいに")
+                    Toggle("ダイブは画面とそろう速さで", isOn: $st.diveEven).hlToggle().disabled(st.m1Mode)
+                        .help("144 Hz や可変（VRR）の画面のダイブで、ダイブ画面を間かくのそろう速さで出す（画面 n 回に 1 コマ：144 Hz・可変 144 は 48・36、フルサイズの時だけ 72 も。95 Hz は 47・31。上限は 60）。届く中でいちばん速い段を自動で選ぶ。数は少し減っても、間かくがそろってなめらかに見える（60 Hz の画面で 30 がなめらかなのと同じ）")
+                    Toggle("ダイブが遅い時は地図がゆずる", isOn: $st.mapYield).hlToggle()
+                        .help("ダイブ画面がねらいの速さに届かない間は、自分地図と下の地図をかわりばんこに 1 コマおきに描く（地図は 1 秒 30 コマ・等間隔。ダイブ画面に GPU をゆずる）。余裕が戻ったら元へ（すぐまた遅くなったら、戻すまでを倍に）")
+                    Toggle("線を半分（ダイブと地図・軽く）", isOn: $st.diveWireHalf).hlToggle().disabled(st.m1Mode || st.heavy)
+                        .help("右の超球・ダイブ画面の網目の線の本数を 1 本おきに（目が縦横 2 倍。ダイブ画面・右の超球・地図）、ダイブの 1 本の線のなめらかさも面の網目と同じに（ふだんは 2 倍）。ダイブ中は殻の光沢を少し強くして立体的に。ダイブ画面のワイヤーは重さの約半分なので、通過のあたりで大きく軽くなる。線の自動整理も、新しい目の大きさに合わせて効く")
+                    Toggle("線を半分は 3 つの窓のダイブだけ", isOn: $st.wireHalf3).hlToggle().disabled(!st.diveWireHalf || st.m1Mode || st.heavy)
+                        .help("窓が 3 つ並んでダイブしている間だけ線を半分にする。フルサイズ・超球だけ・ダイブしていない時（断面を見る時など）は、全部の線で細かく。切りかえはダイブの出入りで窓の並びが変わる時にまぎれる")
+                    Toggle("線を半分は遠くだけ（近くは全部）", isOn: $st.wireLOD).hlToggle().disabled(!st.diveWireHalf && !st.m1Mode)
+                        .help("線を半分の時、ダイブ画面は自分のまわりの線を全部の本数で描き、遠くは 1 本おきの線をきょりにそってうすくして描かない（遠くの線は細かい線の間引きなので、近くの線とずれない）。M1 モードにも効く。地図はいつも半分")
+                    Toggle("地図だけ M1 の描き方（とても軽く）", isOn: $st.mapM1).hlToggle().disabled(st.m1Mode)
+                        .help("自分地図・下の地図だけ、M1 モードと同じ描き方に（線を面の中で描く・網目を半分）。ダイブ画面はふだんのきれいさのまま。地図 1 枚 約 7 ms → 1〜3 ms。線の見え方が少し変わる")
+                    Toggle("地図の線をあらく（軽く）", isOn: $st.mapWireHalf).hlToggle().disabled(st.m1Mode || st.mapM1)
+                        .help("地図 2 枚の光の線の曲がりを、短い直線 96 本 → 48 本のつなぎで描く（線の本数・色・ガラスの面はそのまま）。地図の重さのほとんどは線なので軽くなる。大きく映った円に、かすかな角が出ることがある。M1 モードでは、はじめから あらい")
                     Toggle("自分が真ん中", isOn: $st.naviCenter).hlToggle()
                         .help("ダイブの間、上の地図を車のナビのように：自分がいつも真ん中で背景が動き、進む向きが上。赤い玉へ向かうと赤い玉が近づき、裏から紫の玉が寄ってくる。赤い玉・紫の玉のそばを通る間は、間の球層が透けて重なる所が見える（ほかの極星は軽く）")
                     Toggle("重なりの光", isOn: $st.overlapGlow).hlToggle()
@@ -772,6 +845,132 @@ extension HyperLabView {
                         .help("全体像の今いる所の印。同じ：ふつうと同じ。さんぽ：青緑と白の三重の輪（遠くからでも見つけやすい）。彗星・線：光の彗星・線の彗星")
             }
         }
+    }
+    /// 風景花火：風景ぜんぶを飛ばす
+    @ViewBuilder var hlFlowRow: some View {
+        let on = st.fireOn && st.fireFlow
+        HLLine {
+            Button(on ? "■ 風景花火を止める" : "🌌 風景花火") { if on { st.fireFlow = false; st.fireOn = false } else { st.fireFlow = true }; st.bump() }
+                .tint(on ? Color(red: 0.6, green: 0.75, blue: 1) : nil)
+                .help("風景そのものが花火になる。殻・網目・極星・星の点を全部、今いる所からまっすぐ同じ速さで飛ばす。自分のまわりに穴が広がり、90° で宇宙の半分がからっぽに、180° で全部の点が真裏に着いて、風景がぴったり組み直る（アナとカタが入れかわる）。360° で元どおり。時刻 t に全部の点がどこにいるかの絵で、目に届いた光の絵ではない")
+            if on {
+                Toggle("180° で止める", isOn: Binding(get: { st.fireHold }, set: { st.fireHold = $0; st.bump() })).hlToggle()
+                    .help("アナとカタが入れかわった世界のまま止める。そのまま走って、アナに着くとカタの風景があるのを確かめられる。切ると、続きから 360° へ進む")
+            }
+        }
+        if on && st.fireCard && st.fireFullHidden { Text("風景花火の間は、はがき「視界いっぱい」はお休み（風景がかくれるので）").font(.caption).foregroundStyle(.secondary) }
+        if on && st.coordModel == 6 { Text("「なめらか」の殻は飛ばせない。ほかの色分けにすると見える").font(.caption).foregroundStyle(.secondary) }
+        if st.fireOn {
+            HLLine {
+                if !st.fireSync {
+                    Toggle("🐢 ゆっくり", isOn: Binding(get: { st.fireSlow }, set: { st.fireSlow = $0; st.bump() })).hlToggle()
+                        .help("4 倍の時間をかけて飛ばす。途中で切りかえても、今の角度から続く")
+                }
+                Button(st.fireMan ? "▶ 続き" : "⏸ 一時停止") { st.fireMan.toggle(); st.bump() }
+                    .help("花火の時間を止める。止めている間は、つまみと −15°・＋15° で好きな角度へ動かせる。花火・はがき・風景花火のどれにも効く。「続き」でその角度から動きだす")
+                if st.fireMan {
+                    Button("−15°") { st.fireManDeg = max(0, ((st.fireManDeg - 0.5) / 15).rounded(.down) * 15); st.bump() }
+                    Button("＋15°") { st.fireManDeg = min(360, ((st.fireManDeg + 0.5) / 15).rounded(.up) * 15); st.bump() }
+                }
+            }
+            if st.fireMan { slider("打ち上げからの角度", Binding(get: { st.fireManDeg }, set: { st.fireManDeg = $0; st.bump() }), 0, 360, fmt: "%.0f°") }
+        }
+    }
+    /// 超広角（見る・検証）：ダイブの画面を魚眼で
+    @ViewBuilder var hlWideRow: some View {
+        HLLine {
+            Toggle("🐟 超広角（見る・検証）", isOn: Binding(get: { st.wideOn }, set: { st.wideOn = $0; st.bump() })).hlToggle()
+                .help("ダイブの画面を魚眼で写して、前だけでなく横も後ろも 1 枚に入れる。画面の真ん中からの長さが、そのまま見る向きからの角度（等距離射影）なので、花火の泡や光のはがきがどの向きに何度広がったかを目で測れる。まっすぐな線は曲がって見える。ダイブしている間だけ効く")
+            if st.wideOn {
+                Toggle("角度の輪", isOn: Binding(get: { st.wideRings }, set: { st.wideRings = $0; st.bump() })).hlToggle()
+                    .help("見ている向きから 45°・90°（真横）・135° の所に、うすい輪と数字を出す")
+            }
+        }
+        if st.wideOn {
+            Picker("画角", selection: Binding(get: { st.wideDeg }, set: { st.wideDeg = $0; st.bump() })) { Text("120°").tag(120.0); Text("180°").tag(180.0); Text("240°").tag(240.0); Text("360°").tag(360.0) }
+                .hlSeg(240).font(.caption)
+                .help("画面の狭い方の端から端までの角度。180°：前の半分ぜんぶ。360°：まわり全部（丸い絵のふちが真うしろ）")
+            slider("画角", Binding(get: { st.wideDeg }, set: { st.wideDeg = $0; st.bump() }), 100, 360, fmt: "%.0f°")
+            if !(st.diveOn || st.diveT > 0) { Text("ダイブすると効く").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+    /// アナ花火のボタンと、進んだ角度（デモのカード・B⁴Lab）
+    @ViewBuilder var hlFireRow: some View {
+        HLLine {
+            Button(st.fireOn ? "■ 花火を止める" : "🎆 花火（子供彗星）") { st.fireToggle() }
+                .tint(st.fireOn ? Color(red: 1, green: 0.6, blue: 0.3) : nil)
+                .help("今いる所から、前後・右左・上下と斜め 8 つの 14 の向きへ、子供彗星を同じ速さでまっすぐ（大円で）打ち上げる。位置 ＝ cos t・打ち上げた所 ＋ sin t・向き なので、どの彗星も 180° で真裏に集まり、360° で打ち上げた所に戻る。止まっていれば全部が自分に帰ってくる。走っていると、うしろに打った彗星が 1 周して前から来る。演出なしの本当の位置。周が終わるとその時いる所から打ち直す")
+            if st.fireOn {
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    Text(String(format: "打ち上げから %.0f°（真裏は 180°）", st.fireNow.t * 180 / Double.pi)).font(.caption.monospacedDigit())
+                }
+            }
+        }
+        if st.fireOn {                                                       // 色の見かた（− には頭に輪）
+            HLLine {
+                ForEach(0..<6, id: \.self) { k in
+                    let q = HyperLabState.fireCols[k], c = Color(red: Double(q.c.x), green: Double(q.c.y), blue: Double(q.c.z))
+                    HStack(spacing: 4) {
+                        Circle().fill(c).frame(width: 8, height: 8).padding(3).overlay { if k % 2 == 1 { Circle().stroke(c, lineWidth: 1.5) } }
+                        Text(q.name).font(.caption)
+                    }
+                }
+            }.help("打ち上げた時の向きの色。金と赤だいだいは前後、水色と青は右左、ピンクとむらさきは上下。後ろ・左・下は頭に輪がつく。180° を過ぎると、前へ飛ばした金が後ろから帰ってくる")
+        }
+        HLLine {
+            Toggle("座標と角度の札", isOn: Binding(get: { st.fireTag }, set: { st.fireTag = $0; st.bump() })).hlToggle()
+                .help("右の画面の左上に、打ち上げた所の座標（打ち直すまで変わらない）と、打ち上げからの角度 t を度と π で出す。半径 1 の S³ では、t は彗星が進んだ長さでもある。書き出す動画にも入る")
+            Toggle("■ でその場に止まる", isOn: Binding(get: { st.fireStop }, set: { st.fireStop = $0; st.bump() })).hlToggle()
+                .help("花火の間は、下の ■（停止）でアナ極に戻らず、その場に止まって、そこから打ち上げ直す。いろいろな所で止まって打ち上げられる")
+            Toggle("自分と同じ速さ", isOn: Binding(get: { st.fireSync }, set: { st.fireSync = $0; st.bump() })).hlToggle()
+                .help("走っている間は、彗星が進む角度を、自分が歩いた角度と同じにする。止まっている間も、下の帯の「歩く速さ」で歩いた時と同じ速さで進み続ける。まっすぐ（大円で）走ると、前に打った彗星とずっと並び、180° 進んだ真裏で全部の彗星が自分に落ちてきて、360° で打ち上げた所でもう一度落ちてくる。曲がると、その分だけずれる")
+        }
+        HLLine {
+            Button("📍 ここから打ち上げ") { st.fireFrom(0) }.help("今いる所と向きから、すぐに打ち上げる")
+            Button("🔴 アナから") { st.fireFrom(1) }.help("今いる所と関係なく、アナ極ちょうどから打ち上げる。打ち直しもアナ極から。180° でカタ極に集まる")
+            Button("🟣 カタから") { st.fireFrom(-1) }.help("今いる所と関係なく、カタ極ちょうどから打ち上げる。打ち直しもカタ極から。180° でアナ極に集まる")
+        }
+        HLLine {
+            Text("通ったら自動で発射").font(.caption).foregroundStyle(.secondary)
+            Toggle("アナ", isOn: Binding(get: { st.fireAuto & 1 != 0 }, set: { st.fireAuto = $0 ? st.fireAuto | 1 : st.fireAuto & ~1; st.bump() })).hlToggle()
+            Toggle("カタ", isOn: Binding(get: { st.fireAuto & 2 != 0 }, set: { st.fireAuto = $0 ? st.fireAuto | 2 : st.fireAuto & ~2; st.bump() })).hlToggle()
+        }.help("走っていて、アナ極・カタ極にいちばん近づいた瞬間（20° より近い時）に、その場から打ち上げる。花火を切っていても打つ。「自分と同じ速さ」でまっすぐ走れば、反対の極で合流する")
+        Picker("乗る花火", selection: Binding(get: { st.fireRide }, set: { st.fireRide = $0; st.bump() })) {
+            Text("彗星").tag(-1); Text("後ろ").tag(1); Text("前").tag(0); Text("右").tag(2); Text("左").tag(3); Text("上").tag(4); Text("下").tag(5)
+        }.hlSeg(330).font(.caption)
+            .help("ダイブの目を、選んだ花火に移す（花火が切れていれば打ち上げて乗る。ダイブしていなければダイブする）。彗星と地図は今まで通り。後ろ：「自分と同じ速さ」でまっすぐ走れば 180° で、止まっていれば 360° で、前から来た彗星と会う。もう一度「彗星」を押すと、いつでも戻れる")
+        Picker("乗った時のカメラ", selection: Binding(get: { st.fireWatch ? 1 : 0 }, set: { st.fireWatch = $0 == 1; st.bump() })) { Text("👀 彗星を見る").tag(1); Text("進む向き").tag(0) }
+            .hlSeg(220).font(.caption)
+            .help("彗星を見る：乗った花火から、いつも彗星の方を向く（近道の向き。彗星が反対側のいちばん遠い所を通りこすと、くるっとふり返る）。オートカメラの回り込みは休む。進む向き：花火の飛んでいく先を見る")
+        Picker("玉の大きさ", selection: Binding(get: { st.fireReal ? 1 : 0 }, set: { st.fireReal = $0 == 1; st.bump() })) { Text("正確").tag(1); Text("見やすく").tag(0) }
+            .hlSeg(200).font(.caption)
+            .help("正確：ダイブでは花火の玉を、球殻と同じ 4D の遠近の計算のままの大きさで描く。打ち出しとすれちがいは、画面いっぱいのアップになる。地図では、どの角度でもほぼ同じ大きさ。見やすく：ダイブでは大きすぎる時に、90° 先の 5 倍で止める。地図では、14 個が集まる所（打ち上げ・真裏）で玉を小さくする")
+        Toggle("会ったら彗星に戻る", isOn: Binding(get: { st.fireRideBack }, set: { st.fireRideBack = $0; st.bump() })).hlToggle()
+            .help("乗った花火が彗星とすれちがった時と、花火が終わった時に、自分の目へなめらかに戻る。切ると、打ち直した花火の同じ向きに乗り続ける")
+        Toggle("波面の泡", isOn: Binding(get: { st.fireWave }, set: { st.fireWave = $0; st.bump() })).hlToggle()
+            .help("打ち上げた所から、今の角度だけ離れた所ぜんぶを、うすいガラスの泡で描く。光がピカッと出た時に広がる面（波面）そのもの。彗星はいつもこの泡の上にいる。アナから打つと虹の球殻とぴったり重なり、ほかの所から打つと殻をななめに横切る。90° でいちばん大きくなり、真裏へしぼむ。360° の時は、真裏からまた広がって（前後・左右・上下がさかさま）、打ち上げた所へ戻る")
+        if st.fireWave {
+            Toggle("泡の明るさ（光の分けっこ）", isOn: Binding(get: { st.fireLum }, set: { st.fireLum = $0; st.bump() })).hlToggle()
+                .help("打ち上げた光の量はずっと同じ。それを泡の広さで分けるので、泡の明るさは 1/sin²t になる。90°（泡がいちばん広い）でいちばん暗く、180° で真裏の 1 点に集まって、またまぶしくなる。泡の面は、この比のとおりに濃くする（集まる所では濃さの上限で止める。ダイブの中では、景色が見えるように上限を低くする）。糸はその平方根でゆるやかに変える。彗星は「決まった向きへ飛ぶひとかたまりの光」で、広がっても減らないので、明るさは変えない")
+            Picker("泡の線", selection: Binding(get: { st.fireLines }, set: { st.fireLines = $0; st.bump() })) { Text("手毬").tag(0); Text("経線だけ").tag(1); Text("なし").tag(2) }
+                .hlSeg(220).font(.caption)
+                .help("白く細い光の糸。手毬：たて糸（経線）48 本と赤道に、ななめの大円 4 本。彗星はいつもこの糸の上を走る。経線だけ：たて糸 48 本と赤道。前後・右左・上下の軸を通る 3 本は、その先にある極星の色がほんのりつく（180° を過ぎると、色の場所もさかさまになる）")
+        }
+        HLLine {
+            Toggle("光のはがき", isOn: Binding(get: { st.fireCard }, set: { st.fireCard = $0; st.bump() })).hlToggle()
+                .help("打ち上げた瞬間のダイブの画面を写真に撮って、広がる泡に貼って飛ばす（ダイブの画面が出ている時に撮れる）。90° でいちばん大きく、180° で 1 点につぶれ、そのあとは前後・上下・左右がさかさまになって、360° で元に戻る。打ち上げた所に止まって一人称で見ると、180° までは見た目が変わらない（広がる分と遠ざかる分が打ち消し合う）。三人称は少しうしろから見るので、はがきが小さい所から広がって見える。ふちは上がピンク・右が水色。本当に目に入った光は、通り抜けて反対の向きへ進む（形の変わり方は同じで、向きだけ逆）")
+        }
+        if st.fireCard {
+            Picker("はがきの広さ", selection: Binding(get: { st.fireCard360 ? (st.fireFull ? 2 : 1) : 0 }, set: { st.fireFull = $0 == 2; st.fireCard360 = $0 > 0; st.bump() })) { Text("前だけ").tag(0); Text("360°").tag(1); Text("視界いっぱい").tag(2) }
+                .hlSeg(240).font(.caption)
+                .help("視界いっぱい：360° の写真をすけずに見せて、まわりをぜんぶ、打ち上げた瞬間の景色でおおう。その場に止まっていれば 180° まで同じ絵のまま、180° を過ぎると前後・上下・左右がぜんぶ逆になる。走って離れると、絵がゆがんでいく。一人称だと、花火とぴったり合う。前だけ：ダイブの画面をそのまま 1 枚。360°：打ち上げた所から見た、まわり全部の景色（一人称。自分の彗星と花火は写らない）を泡の全面に貼る。ダイブしていなくても撮れる。小さな輪の印は、ピンクが上・水色が右・白が前。180° を過ぎると、前を向いた時に、うしろの景色が上下さかさまに見える。打ち上げた所から少し歩くと、近い側は広がり、遠い側は縮んで、形が変わっていくのが見える")
+        }
+        if st.fireCard && !(st.fireCard360 && st.fireFull) { slider("はがきの濃さ", Binding(get: { st.fireCardA }, set: { st.fireCardA = $0; st.bump() }), 0.2, 1, fmt: "%.2f") }
+        Picker("打ち上げ間隔", selection: Binding(get: { st.fireHalf ? 1 : 0 }, set: { st.fireHalf = $0 == 1; st.bump() })) { Text("360°").tag(0); Text("180°").tag(1) }
+            .hlSeg(160).font(.caption)
+            .help("360°：真裏でそのまま交差して、打ち上げた所に戻ってきたら打ち直す。180°：真裏で全部が合流したら終わって、その時いる所から打ち直す")
+        if !st.fireSync { slider("1 周の秒数", Binding(get: { st.firePeriod }, set: { st.firePeriod = $0; st.bump() }), 8, 40, fmt: "%.0f 秒")
+            .help("打ち上げてから真裏（180°）を通って戻ってくるまでの秒数。長いほどゆっくり") }
     }
     /// 設定・B⁴Lab（前の名前は「実験」）：中身のある超球 B⁴ の試作の置き場（同じ体積ずつの殻・芯の近道レース・超球を詰める・超球面拡張・ドリル・超球ラン・スーパーマップ）
     var setLab: some View {
@@ -793,6 +992,7 @@ extension HyperLabView {
                         .hlSeg(230).font(.caption)
                         .help("同じ体積ずつ：殻と殻のあいだに入る 4 次元の体積が、どこも同じになるように殻を置く（半径 ＝ 割合の 4 乗根）。体積は半径の 4 乗で増えるので、殻は外がわにぎゅっと集まり、芯はすかすかになる。超球の体積の半分は、半径 0.84 より外のうすい皮の中にある")
                 }
+                hlFireRow
                 HLLine {
                     Button(st.raceOn ? "■ 近道レースを止める" : "▶ 芯の近道レース") { st.raceOn.toggle(); st.bump() }
                         .tint(st.raceOn ? Color(red: 1, green: 0.6, blue: 0.3) : nil)
@@ -922,13 +1122,24 @@ extension HyperLabView {
                 Picker("静かさ", selection: $st.hyperQ) { Text("さんぽに合わせる").tag(0); Text("静か").tag(1); Text("高画質").tag(2) }
                     .pickerStyle(.segmented).hlw(280).font(.caption)
                     .help("この窓の描き方。さんぽに合わせる：さんぽの静かモードの時だけ静か。静か：いつも静か（コマ数を少し下げる。144Hz の画面なら 72 → 48。さんぽの景色の画面は 30 コマ。描く画素は減らさないので、色や線の見え方は変わらない）。高画質：さんぽが静かモードでも、この窓はいつもなめらかに")
-                Toggle("M1 モード", isOn: $st.m1Mode).hlToggle()
+                Toggle("M1 モード", isOn: $st.m1Mode).hlToggle().disabled(HyperLabState.phoneM1)
                     .help("軽い描き方（見た目が少し変わる）：自分地図・下の地図の網目の曲がりを半分の細かさに、大きな画面・ダイブの網目の線の曲がりも半分に。線の本数・色・重ね方はそのまま。地図のコマは落とさない")
+                Picker("コマ", selection: $st.rateHalf) { Text("フル").tag(false); Text("ハーフ").tag(true) }
+                    .pickerStyle(.segmented).hlw(130).font(.caption)
+                    .help("コマの速さの上限。フル：画面の速さいっぱい（144Hz なら 144、60Hz なら 60）。ハーフ：その半分（144Hz なら 72、60Hz なら 30。GPU に余裕ができて熱くなりにくい）。届かない時はそのまま出す")
+                Toggle("30 でそろえる", isOn: $st.lock30).hlToggle().disabled(!st.m1Mode)
+                    .help("M1 モードの時だけ：40 fps くらい描ける力で、いつも 30 fps ぴったりの間で出す。少し重いコマが来ても間がゆれない。中の大きさの自動は、30 で 2 割の余裕を残すように")
                 Toggle("M1 のつもり", isOn: $st.m1Sim).hlToggle()
-                    .help("確かめ用（覚えない）：GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいの速さかを見る。右上の数字が「M1 のつもり」の fps・GPU の時間（4 倍した目安）・このアプリのメモリに変わる。本物の M1 より少しきびしめの目安")
+                    .help("覚えるので、次に開いた時もこのまま。GPU の時間を 4 倍にして、M1（GPU 8 コア）の Mac ではどのくらいの速さかを見る。右上の数字が「M1 のつもり」の fps・GPU の時間（4 倍した目安）・このアプリのメモリに変わる。本物の M1 より少しきびしめの目安")
                 Picker("画質", selection: $st.quality) { Text("自動").tag(0); Text("高").tag(1); Text("中").tag(2); Text("低").tag(3) }
                     .pickerStyle(.segmented).hlw(190).font(.caption)
                     .help("描く画素の数。自動：コマ数が目標に届かない時は下げ、余裕が戻ったら上げる（なめらかさ優先）")
+                Toggle("走る間は画質を自動で", isOn: $st.dynRes).hlToggle().disabled(st.m1Mode)
+                    .help("ふつうモードで、走っている間だけ・余裕がない時だけ：赤玉・紫玉に突っ込む瞬間から通過したあと（＋4 秒）と、fps が落ちた時に、大きな窓を 75% の大きさで描いて MetalFX で引きのばす（塗る量が約半分に。少しやわらかい絵に）。交差で要るかは、地図の数・球層ごとに覚えて、ときどき 100% を試す。通過する前（近づいている間）・止まっている時・地図はいつもそのまま。名前の札はくっきりのまま")
+                Toggle("ダイブ画面を先に（ヌルヌル）", isOn: $st.diveFirst).hlToggle()
+                    .help("大きな窓（ダイブ画面）が描き終わった直後に、同じ合図で地図を描く（3 つの窓がばらばらに出てデコボコにならない）。間に合わない時は、地図を自分地図・下の地図で交互に休ませる（ダイブ画面は毎コマ）")
+                Toggle("見せ場はダイブと自分地図を優先", isOn: $st.hlPrio).hlToggle().disabled(st.m1Mode)
+                    .help("ノーマルモード：赤玉・紫玉の交差（アナ・カタが重なる見せ場。自分地図が大きくなる間）だけ、下の地図を 1 コマおきに描いて、ダイブ画面（星の通過）と自分地図を毎コマなめらかに")
                 Toggle("地図は 1 コマおき", isOn: $st.mapHalf).hlToggle()
                     .help("入：コマ数が届かない時、おだやかな間は 自分地図・下の地図を 1 コマおきに描く（そのぶん大きな画面が速くなる）。赤玉・紫玉の交差などの見せ場と、手で回している間は毎コマ。切：いつも毎コマ")
                 Toggle("省電力", isOn: $st.adaptive).hlToggle()

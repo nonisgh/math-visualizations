@@ -19,12 +19,17 @@ struct HLIfActive<C: View>: View {
 /// 窓の見せる・隠す：見せる時に描き手を作り（窓そのもの＝MTKView は作り直さない）、隠す時は止めて描き手を放す。
 ///   描き手を毎回作り直すので、持ち主・音・カメラなどは 今までの作り直しと同じ動き（中身の片付け漏れがない）
 class HLPaneCtl {
+    /// 今ある窓（画面まるごと書き出しで、窓の場所と種類を覚えるため）
+    static let all = NSHashTable<HLPaneCtl>.weakObjects()
+    init() { HLPaneCtl.all.add(self) }
     var r: MTKViewDelegate?
     weak var v: MTKView?
     var on = false, gen = 0
     var make: (() -> MTKViewDelegate?)?
     var keepR = false                                                  // 描き手を放さない（止めるだけ。見せ直す時は作り直さずに動かすだけ）
     var wake: ((MTKViewDelegate) -> Void)?                             // 取っておいた描き手を見せ直す時に呼ぶ
+    /// 描き手を作り直す（地図：M1 モードの切りかえでマルチサンプルの数が変わった時）
+    func rebuild() { r = nil; guard on, let v else { return }; r = make?(); v.delegate = r }
     func set(_ want: Bool, linger: Double) {
         guard let v else { return }
         if want == on { if want { v.isHidden = false } else if r == nil { v.isHidden = true }; return }
@@ -43,6 +48,31 @@ class HLPaneCtl {
             }
             if linger <= 0 { park() } else { DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: park) }   // 0.7 秒のスーッと切りかえる間は描き続ける
         }
+    }
+}
+// ---- 画面まるごと書き出しの目印：窓の上の札・ボタン・パネル（書き出しで、ここは画面の録画からそのまま写す） ----
+#if os(macOS)
+final class HLUIMarkView: NSView {
+    static let all = NSHashTable<HLUIMarkView>.weakObjects()
+    var on = true, offT = 0.0                                           // offT：出さなくなった時刻（薄くなって消える間も写す）
+    override init(frame: NSRect) { super.init(frame: frame); HLUIMarkView.all.add(self) }
+    required init?(coder: NSCoder) { super.init(coder: coder); HLUIMarkView.all.add(self) }
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }              // 押すのは下の札・ボタンへ
+}
+struct HLUIMark: NSViewRepresentable {
+    var on: Bool
+    func makeNSView(context: Context) -> HLUIMarkView { let v = HLUIMarkView(frame: .zero); v.on = on; return v }
+    func updateNSView(_ v: HLUIMarkView, context: Context) { if v.on && !on { v.offT = CACurrentMediaTime() }; v.on = on }
+}
+#endif
+extension View {
+    /// 画面まるごと書き出しの目印をつける（on が false の間は写さない）
+    @ViewBuilder func hlUI(_ on: Bool = true) -> some View {
+        #if os(macOS)
+        self.background(HLUIMark(on: on))
+        #else
+        self
+        #endif
     }
 }
 // ---- 画面：左右の 2 枚と、下のパネル ----
@@ -178,14 +208,21 @@ struct HyperPane: NSViewRepresentable {
         let t0 = CACurrentMediaTime(); defer { HyperLabState.swapNote("作る窓" + (side == .left ? "（左）" : overview ? "（地図）" : wipe ? "（ダイブ）" : "（右）"), since: t0, over: 0.002) }
         let v = HLPaneView(), st = st, overview = overview, motion = motion, wipe = wipe, wipeFirst = wipeFirst
         v.onScroll = { dy in                                              // フリーカメラ：スクロールで寄る・引く（ほかの時は今まで通り）
+            // ショーカメラ D（ズーム）：ホイール・スワイプで寄る・引く（引きのスライダーと同じ値。離しても戻さない）
+            if st.camShow && st.autoCam && st.showMode == 3 && !st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) {
+                st.showDT = max(0, min(1, st.showDT - dy * 0.5)); st.bump(); return true
+            }
             guard st.freeCam && st.diveThird && !overview && !motion && !wipeFirst && (st.diveT > 0.05 || wipe) else { return false }
             st.setFreeDist(st.freeDist * exp(-dy)); st.bump(); return true
         }
         let side = side, wipeMain = wipeMain
         context.coordinator.v = v
-        context.coordinator.make = { [weak v] in
-            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
-            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
+        let ctl = context.coordinator
+        context.coordinator.make = { [weak v, weak ctl] in
+            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v, ms: overview ? HyperLabRenderer.mapMS(st) : nil) else { return nil }
+            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst
+            if overview { r.wantRemake = { [weak ctl] in DispatchQueue.main.async { ctl?.rebuild() } } }
+            return r
         }
         context.coordinator.keepR = true; context.coordinator.wake = { ($0 as? HyperLabRenderer)?.bornT = CACurrentMediaTime() }   // 隠しても描き手を取っておく（見せ直す時に作り直さない）
         v.isPaused = true; v.isHidden = true
@@ -201,9 +238,12 @@ struct HyperPane: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(), st = st, side = side, overview = overview, motion = motion, wipe = wipe, wipeMain = wipeMain, wipeFirst = wipeFirst
         context.coordinator.v = v
-        context.coordinator.make = { [weak v] in
-            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v) else { return nil }
-            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst; return r
+        let ctl = context.coordinator
+        context.coordinator.make = { [weak v, weak ctl] in
+            guard let v, let r = HyperLabRenderer(side: side, state: st, view: v, ms: overview ? HyperLabRenderer.mapMS(st) : nil) else { return nil }
+            r.overview = overview; r.ovMotion = motion; r.diveWipe = wipe; r.wipeMain = wipeMain; r.wipeFirst = wipeFirst
+            if overview { r.wantRemake = { [weak ctl] in DispatchQueue.main.async { ctl?.rebuild() } } }
+            return r
         }
         context.coordinator.keepR = true; context.coordinator.wake = { ($0 as? HyperLabRenderer)?.bornT = CACurrentMediaTime() }   // 隠しても描き手を取っておく（見せ直す時に作り直さない）
         v.isPaused = true; v.isHidden = true

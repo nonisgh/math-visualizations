@@ -160,13 +160,25 @@ enum Verify {
             check(abs(y0 - 0.4) < 1e-9 && abs(p0 - 0.2) < 1e-9 && capY == 1.4 && capP == 1.2 && held == 0.4 && wait == 0.4 && y2 > 0.02 && y2 < 0.06 && st.naviDragYaw == 0 && st.naviDragPitch == 0,
                   String(format: "自分地図を手で回す：上限 %.1f・%.1f、離して 0.3 秒は %.2f のまま、2 秒で %.3f、12 秒で %.0f（元へ戻る）", capY, capP, wait, y2, st.naviDragYaw))
         }
+        do {   // 極のまわりの玉：レインボーの時、±x・±y・±z の極のまわりに小さな殻 6 枚（中心は極の向き、アナ星の殻と同じ角度×大きさ）。4 方向・切ると無し
+            let st = HyperLabState(); st.layers = 7; st.layersLink = false; st.shellMode = 0; st.hemi = 0; st.coordModel = 0; st.poleBalls = true; st.poleBallK = 1; st.bump()
+            if let r = HyperLabRenderer(side: .right, state: st, view: nil) {
+                r.buildRight(); let n1 = r.ranges.count, ex = r.ranges.suffix(6).map { $0.c }
+                let gF = r.ranges[0].g.count, gB = r.ranges[n1 - 1].g.count, lF = r.ranges[0].l.count, lB = r.ranges[n1 - 1].l.count   // 玉は 1 つおきの点：三角 1/4・線の切れ 1/2
+                let want: [SIMD4<Double>] = [[1, 0, 0, 0], [-1, 0, 0, 0], [0, 1, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0], [0, 0, -1, 0]]
+                let cw = cos(HyperLabRenderer.MIN_THETA), okC = zip(ex, want).allSatisfy { simd_length($0 - $1 * cw) < 1e-9 }
+                st.poleBalls = false; r.buildRight(); let n0 = r.ranges.count
+                st.poleBalls = true; st.shellMode = 1; r.buildRight(); let n4 = r.ranges.count
+                check(n1 == 13 + 6 && n0 == 13 && n4 == 4 * 13 && okC && gB * 4 == gF && lB * 2 == lF, "極のまわりの玉：レインボーは殻 13 枚＋極の玉 6 枚（中心は ±x・±y・±z の極）、切ると 13 枚、4 方向は玉を足さない（\(n1)・\(n0)・\(n4) 枚）。玉は三角 \(gB / 3)／\(gF / 3)・線 \(lB / 2)／\(lF / 2) 本（軽く）")
+            }
+        }
         do {   // なめらか ⇄ 緯度：殻の形を作り直す（なめらかの 3 倍の殻が、緯度に戻しても残っていた）
             let st = HyperLabState(); st.layers = 7; st.layersLink = false; st.shellMode = 0; st.hemi = 0; st.coordModel = 6; st.bump()
             if let r = HyperLabRenderer(side: .right, state: st, view: nil) {
                 _ = r.image(160, 135); let a = r.ranges.count, n6 = st.layersNow
                 st.coordModel = 0; st.bump(); _ = r.image(160, 135); let b = r.ranges.count, n0 = st.layersNow
                 st.coordModel = 6; st.bump(); _ = r.image(160, 135); let c = r.ranges.count
-                check(n6 > n0 && a == 2 * n6 - 1 && b == 2 * n0 - 1 && c == a, "なめらか ⇄ 緯度：殻の数が そのつど作り直される（なめらか \(a) 枚 → 緯度 \(b) 枚 → なめらか \(c) 枚）")
+                check(n6 > n0 && a == 2 * n6 - 1 && b == 2 * n0 - 1 + (st.poleBalls ? 6 : 0) && c == a, "なめらか ⇄ 緯度：殻の数が そのつど作り直される（なめらか \(a) 枚 → 緯度 \(b) 枚 → なめらか \(c) 枚）")
             }
         }
         do {   // 色の配合の札（なめらか）：割合は合計 100、− の軸はくすんで暗い、場所の色は札と殻で同じ式
@@ -398,6 +410,135 @@ enum Verify {
                 }
                 check(ok, "道の保存：今の道を名前で保存（同じ名前は入れかえ、別の名前は足す）。保存の形で戻せて、呼び出して歩ける")
             }
+            do {   // えらんだ球層だけ：番号と w の対応・何枚でも・なし・4 方向・層数を変えた時・保存の往復・送り
+                let st = HyperLabState(); st.noSave = true; st.layers = 11; st.layersLink = false; st.shellMode = 0; st.hemi = 0; st.coordModel = 0; st.poleBalls = false
+                var ok = false, note = ""
+                if let r = HyperLabRenderer(side: .right, state: st, view: nil) {
+                    st.pickSet = [1, 11, 21, 4]; st.pickOn = false; st.bump(); _ = r.image(160, 135); let all = r.ranges.count
+                    st.pickOn = true; st.bump(); _ = r.image(160, 135); let four = r.ranges.count
+                    let ws: [Double] = r.layerList(pick: true).map { $0.w / HyperLabRenderer.R }
+                    let order: Bool = ws.count == 4 && ws[0] > 0.99 && ws[1] > 0.7 && abs(ws[2]) < 1e-9 && ws[3] < -0.99
+                    st.pickSet = []; st.bump(); _ = r.image(160, 135); let none = r.ranges.count
+                    st.pickSet = [2, 11]; st.shellMode = 1; st.bump(); _ = r.image(160, 135); let dir4 = r.ranges.count; st.shellMode = 0
+                    st.coordModel = 6; st.bump(); _ = r.image(160, 135); let smooth = r.ranges.count, sm0 = 2 * st.layersNow - 1; st.coordModel = 0
+                    st.pickSet = [1, 11, 21]; st.layers = 7; let re = st.pickSet; st.layers = 11
+                    st.pickSet = [1, 21]; st.pickShift(1); let sh = st.pickSet; st.pickShift(-1); let bk = st.pickSet
+                    let b = HyperLabState(); b.noSave = true; b.apply(st.snapshot)
+                    let okA: Bool = all == 21 && four == 4 && order && none == 0 && dir4 == 8 && smooth == sm0
+                    let okB: Bool = re == [1, 7, 13] && sh == [1, 2] && bk == [1, 21] && b.pickOn && b.pickSet == [1, 21]
+                    ok = okA && okB
+                    note = "全部 \(all)・4 枚 \(four)・なし \(none)・4 方向 \(dir4)・なめらか \(smooth)・層数 7 で \(re.sorted())・送り \(sh.sorted())"
+                }
+                check(ok, "えらんだ球層だけ：" + note)
+            }
+            do {   // 技の道 6 本：アナ極から出てカタ極も通る・止まらず 1 周して閉じる・急な角がない・式どおりの形・名前の点を全部通る・周回が進む
+                func a4(_ a: [Double]) -> V4 { V4(a[0], a[1], a[2], a[3]) }
+                func ang(_ a: V4, _ b: V4) -> Double { acos(max(-1, min(1, dot4(a, b)))) }
+                for (k, wd) in RouteStore.wild.enumerated() {
+                    let pts = RouteStore.wildPoints(k), named = pts.filter { $0.name != Renderer.detourName }.map { a4($0.p) }
+                    var ok = pts.count <= RouteStore.maxPts && pts.allSatisfy { abs(simd_length(a4($0.p)) - 1) < 1e-9 }
+                    guard let cr = Renderer(device: MTLCreateSystemDefaultDevice()!) else { continue }
+                    let rt = CustomRoute(name: wd.0, pts: pts, flow: true)
+                    cr.set = .plain; cr.resetOnRoute(rt); cr.startCustom(rt)
+                    let len: Double = cr.cr.flow?.len ?? 0, ds = 0.005
+                    var L: [V4] = [], minR = 9.0, off = 0.0, seen = Set<Int>()
+                    for _ in 0..<Int(len / ds) + 200 where cr.pathMode == .custom { cr.crStep(ds); L.append(cr.cam.w.p) }
+                    for i in stride(from: 8, to: L.count - 8, by: 4) {                 // 曲がりの半径（0.04 はなれた 3 点から）
+                        let a: V4 = L[i - 8], b: V4 = L[i], c: V4 = L[i + 8]
+                        let d1: V4 = b - a, d2: V4 = c - b
+                        let turn: Double = acos(max(-1, min(1, simd_dot(simd_normalize(d1), simd_normalize(d2)))))
+                        minR = min(minR, 0.04 / max(1e-6, turn))
+                    }
+                    for (j, q) in named.enumerated() where L.contains(where: { ang($0, q) < 0.02 }) { seen.insert(j) }
+                    do {                                                               // 式の曲線からのずれ
+                        let C = (0..<6000).compactMap { RouteStore.wildCurve(k, Double($0) / 6000) }.map(a4)
+                        for i in stride(from: 0, to: L.count, by: 20) { off = max(off, acos(min(1, C.map { dot4($0, L[i]) }.max() ?? 0))) }
+                    }
+                    let laps = cr.journey.lap
+                    let nearA: Double = L.map { ang($0, V4(0, 0, 0, 1)) }.min() ?? 9, nearK: Double = L.map { ang($0, V4(0, 0, 0, -1)) }.min() ?? 9
+                    ok = ok && pts.first?.name == "アナ極" && nearA < 0.01 && nearK < 0.01
+                    ok = ok && cr.pathMode == .custom && L.allSatisfy { ($0.x + $0.y + $0.z + $0.w).isFinite } && seen.count == named.count && minR > 0.15 && off < 0.05 && laps >= 2
+                    check(ok, String(format: "技の道「%@」：%d 点・1 周 %.1f（大円の %.1f 倍）・いちばん急な曲がりの半径 %.2f・式とのずれ %.1f°・名前の点 %d/%d・%d 周目・アナまで %.2f°・カタまで %.2f°", wd.0, pts.count, len, len / (2 * .pi), minR, off * 180 / .pi, seen.count, named.count, laps, nearA * 180 / .pi, nearK * 180 / .pi))
+                }
+            }
+            do {   // 道のなめらかさ：歩いた跡から曲がりの半径と、曲がり方の急な変化（0.04 進む間の変わり方）を測り、点をつないだ前の作りとくらべる
+                func swing(_ pts: [RoutePoint], _ curve: Bool, from: Int = 0) -> (lo: Double, hi: Double, jump: Double, near: Double) {
+                    guard let cr = Renderer(device: MTLCreateSystemDefaultDevice()!) else { return (0, 9, 9, 9) }
+                    Renderer.flowByCurve = curve; defer { Renderer.flowByCurve = true }
+                    let rt = CustomRoute(name: "確かめ", pts: Array(pts[from...] + pts[..<from]), flow: true)
+                    cr.set = .plain; cr.resetOnRoute(rt); cr.startCustom(rt)
+                    var L: [V4] = [], ks: [Double] = [], near = 0.0
+                    for _ in 0..<Int((cr.cr.flow?.len ?? 0) / 0.005) { cr.crStep(0.005); L.append(cr.cam.w.p) }
+                    for i in stride(from: 8, to: L.count - 8, by: 2) {
+                        let d1: V4 = simd_normalize(L[i] - L[i - 8]), d2: V4 = simd_normalize(L[i + 8] - L[i])
+                        let turn: Double = acos(max(-1, min(1, simd_dot(d1, d2)))); ks.append(turn / 0.04)
+                    }
+                    guard ks.count > 9 else { return (0, 9, 9, 9) }
+                    var jump = 0.0; for i in 4..<ks.count { jump = max(jump, abs(ks[i] - ks[i - 4])) }
+                    for q in pts { let v = V4(q.p[0], q.p[1], q.p[2], q.p[3]); near = max(near, acos(max(-1, min(1, L.map { simd_dot($0, v) }.max() ?? 0)))) }
+                    return (1 / (ks.max() ?? 9), 1 / max(1e-6, ks.min() ?? 9), jump, near)
+                }
+                var list: [(String, [RoutePoint], Bool)] = RouteStore.wild.enumerated().map { ($0.element.0, RouteStore.wildPoints($0.offset), $0.offset == 1 || $0.offset == 4) }
+                list.append(("極めぐり", Renderer.tourPoints(show: false), true)); list.append(("極めぐりショー", Renderer.tourPoints(show: true), false))
+                for (nm, pts, same) in list {
+                    let a = swing(pts, false), b = swing(pts, true), c = swing(pts, true, from: 5)
+                    let ok: Bool = b.lo >= a.lo - 0.01 && b.jump <= a.jump + 0.01 && b.near < 0.01 && (!same || b.hi / b.lo < 1.03) && abs(c.lo - b.lo) < 0.02
+                    check(ok, String(format: "道のなめらかさ「%@」：曲がりの半径 前 %.2f〜%.2f → 今 %.2f〜%.2f・曲がり方の急な変化 %.2f → %.2f・点からのずれ %.2f°・途中から歩いても %.2f〜%.2f", nm, a.lo, a.hi, b.lo, b.hi, a.jump, b.jump, b.near * 180 / .pi, c.lo, c.hi))
+                }
+            }
+            do {   // 広角ショーカメラの揺れ止め：カメラが 1 秒に何度回るか（自分のいる所の進みを引いた、まわりの景色の回り）を、揺れ止めなしとくらべる
+                func sway(_ pts: [RoutePoint], _ off: Bool, _ mode: Int = 2) -> (mean: Double, top: Double, k: Double, kmin: Double, jump: Double)? {
+                    guard let cr = Renderer(device: MTLCreateSystemDefaultDevice()!) else { return nil }
+                    let st = HyperLabState(); st.noSave = true; st.autoCam = true; st.camShow = true; st.showMode = mode; st.diveThird = true; st.diveT = 1; st.diveManual = true
+                    guard let r = HyperLabRenderer(side: .right, state: st, view: nil) else { return nil }
+                    HyperLabRenderer.steadyOff = off; defer { HyperLabRenderer.steadyOff = false }
+                    let rt = CustomRoute(name: "確かめ", pts: pts, flow: true)
+                    cr.set = .plain; cr.resetOnRoute(rt); cr.startCustom(rt)
+                    r.walkOverride = { let F = cr.cam.lookFrame(); let p = cr.cam.w.p; var u: V4 = cr.cam.w.u; u -= F.L * dot4(u, F.L); u = simd_normalize(u); var x: V4 = cr.cam.w.r; x -= F.L * dot4(x, F.L); x -= u * dot4(x, u); x = simd_normalize(x)
+                        return .init(trail: [p], pos: p, head: F.L, space: false, fwd: F.L, vR: x, vU: u, vL: F.L, fov: 70) }
+                    var old: [V4]? = nil, sp: [Double] = [], ks: [Double] = [], jump = 0.0
+                    let v = 0.35, dt = 1.0 / 60
+                    for i in 0..<(90 * 60) {
+                        cr.crStep(v * dt); r.autoCamForTest(dt)
+                        guard let w = r.walkOverride?() else { continue }
+                        let F = r.lagFrame(w, 1, step: dt), q = simd_double3x3(r.camQ), p = w.pos
+                        func ax(_ c: SIMD3<Double>) -> V4 { let a: V4 = F.0 * c.x + F.1 * c.y; return a - F.2 * c.z }
+                        let now: [V4] = [ax(q.columns.0), ax(q.columns.1), ax(q.columns.2)]
+                        if let o = old, i > 15 * 60 {
+                            var tr = 0.0
+                            for j in 0..<3 { let t: V4 = simd_normalize(o[j] - p * dot4(o[j], p)); tr += max(-1, min(1, dot4(t, now[j]))) }
+                            let a: Double = acos(max(-1, min(1, (tr - 1) / 2))) * 180 / .pi / dt
+                            sp.append(a); ks.append(r.steadyK); if let l = sp.dropLast().last { jump = max(jump, abs(a - l)) }
+                        }
+                        old = now
+                    }
+                    let s = sp.sorted(); guard s.count > 100 else { return nil }
+                    return (s.reduce(0, +) / Double(s.count), s[s.count * 95 / 100], ks.max() ?? 0, ks.min() ?? 0, jump)
+                }
+                for (nm, pts, want) in [("バレルロール", RouteStore.wildPoints(1), 1), ("宙返り", RouteStore.wildPoints(0), 1), ("三つ葉結び", RouteStore.wildPoints(2), 0), ("五つ葉結び", RouteStore.wildPoints(4), 0), ("極めぐり", Renderer.tourPoints(show: false), 0)] {
+                    guard let a = sway(pts, true), let b = sway(pts, false) else { check(false, "揺れ止め"); continue }
+                    let ok: Bool = want == 1 ? b.k > 0.9 && b.mean < a.mean * 0.7 : want == 0 ? b.k < 0.01 : true
+                    check(ok && b.jump < 60, String(format: "広角の揺れ止め「%@」：景色の回り 平均 %.0f → %.0f°/秒・速い時 %.0f → %.0f°/秒・効き %.2f〜%.2f・となりのコマとの差 %.1f → %.1f", nm, a.mean, b.mean, a.top, b.top, b.kmin, b.k, a.jump, b.jump))
+                }
+                if let tr = Renderer(device: MTLCreateSystemDefaultDevice()!) {      // 極めぐりショーは外す（急な動きが持ち味）
+                    let keep = HyperLabState.walkRendererGet; tr.set = .plain; tr.startTourFlow(show: true)
+                    HyperLabState.walkRendererGet = { tr }; let b = sway(Renderer.tourPoints(show: true), false); HyperLabState.walkRendererGet = keep
+                    check((b?.k ?? 1) == 0, "広角の揺れ止め：極めぐりショーでは効かない（元の動きのまま）")
+                }
+                if let b = sway(RouteStore.wildPoints(1), false, 1) { check(b.k == 0, "広角の揺れ止め：ほかのショーカメラ（B）では効かない") }
+            }
+            do {   // ドーナツ窓：立体射影した面が、本当に回転体のドーナツの上にあるか（輪からの距離がどこも同じ）・道が今の太さの面に乗るか・太さが 0°→90°→0°
+                var worst = 0.0, lo = 9.0, hi = 0.0
+                for a in [0.15, 0.5, .pi / 4, 1.1, 1.4] { for k in 0..<2 {
+                    let sn: Double = k == 0 ? sin(a) : cos(a), R: Double = 1 / (1 + sn), rr: Double = sn / (1 + sn)
+                    for i in 0..<24 { for j in 0..<24 {
+                        let P = HLDonutView.place(k, Double(i) * .pi / 12 + 0.01, Double(j) * .pi / 12 + 0.01, a), h: Double = (P.x * P.x + P.y * P.y).squareRoot() - R
+                        worst = max(worst, abs((h * h + P.z * P.z).squareRoot() - rr))
+                    } }
+                } }
+                for i in 0..<400 { if let v = RouteStore.wildCurve(5, Double(i) / 400) { let d = HyperLabState.donutFat(SIMD4(v[0], v[1], v[2], v[3])) * 180 / .pi; lo = min(lo, d); hi = max(hi, d) } }
+                check(worst < 1e-9 && lo < 0.5 && hi > 89, String(format: "ドーナツ窓：写した面は回転体のドーナツそのもの（ずれ %.1e）・道の太さ %.1f°〜%.1f°", worst, lo, hi))
+            }
             do {   // さんぽの歩く・停止・最初から
                 var ok = false, gap = 9.0
                 if let cr = Renderer(device: MTLCreateSystemDefaultDevice()!) {
@@ -442,6 +583,24 @@ enum Verify {
             check(at[0] > 0.85 && at[1] > 0.2 && at[1] < 0.75 && at[2] < 0.25 && abs(at[3]) < 0.03 && at.allSatisfy { $0 > -0.02 },
                   String(format: "ズーム中に回した 1.0 は、離すと 0.5 秒で %.2f（静かに動き出す）・2 秒で %.2f・4 秒で %.2f・8 秒で %.3f（行き過ぎない）", at[0], at[1], at[2], at[3]))
         }
+        do {                                                             // 線を半分は 3 つの窓の時だけ：フルサイズ・3 つの窓・戻る・ダイブの組み合わせ
+            func n(_ dive: Bool, hideNavi: Bool = false, hideOv: Bool = false, ov: Bool = true, show3D: Bool = true, walkView: Bool = true, map2: Bool = true, sm: Bool = false) -> Int {
+                HyperLabState.paneCount(superMap3D: sm, walkOK: true, walkView: walkView, show3D: show3D, lowView: 0, dive: dive, map2: map2, hideOv: hideOv, hideNavi: hideNavi, diveOverview: ov)
+            }
+            check(n(false) == 3 && n(true) == 3, "3 つの窓：ダイブしていない時も、ダイブ中（地図 2 枚）も 3 つ（線は半分）")
+            check(n(true, hideNavi: true, hideOv: true) == 1, "フルサイズ（地図を 2 枚とも隠したダイブ）は 1 つ（線は全部）")
+            check(n(false, hideNavi: true, hideOv: true) == 3, "フルサイズのダイブから戻ると 3 つ（線は半分に戻る）")
+            check(n(true, hideNavi: true) == 2 && n(true, hideOv: true) == 2, "地図を 1 枚だけ隠したダイブは 2 つ（線は全部）")
+            check(n(true, hideNavi: true, hideOv: true, ov: false) == 2, "全体像を出さない設定のフルサイズは、3D の球と 2 つ（線は全部）")
+            check(n(false, show3D: false) == 2 && n(false, show3D: false, walkView: false) == 1, "3D の球を切ると 2 つ、景色も切ると超球だけの 1 つ")
+            check(n(true, map2: false) == 3 && n(true, show3D: false, map2: false) == 2, "地図 2 枚を切ったダイブは、景色のまま（3D の球ありで 3 つ）")
+            check(n(false, show3D: false, walkView: false, sm: true) == 3, "スーパーマップ 3D はいつも 3 つ")
+            let st = HyperLabState(); st.diveWireHalf = true; st.wireHalf3 = true; st.superMap3D = true
+            st.paneDive = false; let a0 = st.wireHalfNow
+            st.paneDive = true; let a = st.wireHalfNow; st.superMap3D = false; st.show3D = false; st.walkView = false
+            let b = st.wireHalfNow; st.wireHalf3 = false; let c = st.wireHalfNow; st.paneDive = false
+            check(!a0 && a && !b && c && st.wireHalfNow, "線を半分：3 つの窓のダイブだけ を入れると、3 つの窓のダイブ中だけ半分（ダイブしていない時・超球だけは全部）。切ると いつも半分")
+        }
         do {                                                             // z(w) の札（アナロジーを捨てるモード）：右の超球だけ Z-W −90°（アナ極が z の＋ へ）。左の形はそのまま。戻すと元どおり
             let st = HyperLabState(); st.lzw = 8
             if let r = HyperLabRenderer(side: .left, state: st, view: nil), let rr = HyperLabRenderer(side: .right, state: st, view: nil) {
@@ -483,6 +642,153 @@ enum Verify {
                 check(frozen && home && clean && hid && unp && keepHid && firstHid && shown && idleFirst,
                       "停止・一時停止：一時停止の間は歩く計算が進まない・停止でアナ極へ戻り跡と予定の道を消して景色をすぐ隠す（一人称を出していても）・歩き出すと戻る・止まって待つと一人称でも隠す")
             }
+        }
+        do {                                                             // 花火と一時停止：飛んでいる花火はその角度で止まり、続きからとばずに進む。止めたあとの打ち上げは飛んで、札も出る
+            let keepC = HLClock.override, keepP = HyperLabState.pauseNow, keepW = HyperLabState.walkSource
+            HyperLabState.walkSource = nil; HyperLabState.pauseNow = false
+            let st = HyperLabState(); st.noSave = true; st.noSink = true; st.firePeriod = 24
+            func deg() -> Double { st.fireNow.t * 180 / Double.pi }
+            st.fireSync = false                                          // はじめは「自分と同じ速さ」。ここでは時計で進める
+            HLClock.override = 1000; st.fireOn = true
+            HLClock.override = 1004; let a0 = deg()                      // 4 秒 ＝ 60°
+            st.setPaused(true); HLClock.override = 1009; st.tickFirePaused(); st.pushFireTag(); let a1 = deg(), tag1 = st.live.fire.count == 3 && st.live.fire[1].contains("60.0")
+            st.setPaused(false); let a2 = deg(); HLClock.override = 1011; let a3 = deg()      // あと 2 秒 ＝ 90°
+            st.setPaused(true); st.fireStart(); HLClock.override = 1014; st.tickFirePaused(); st.pushFireTag(); let a4 = deg(), tag4 = st.live.fire.count == 3 && st.live.fire[1].contains("45.0")   // 止めたまま打ち上げて 3 秒 ＝ 45°
+            st.setPaused(false); let a5 = deg()
+            // 自分と同じ速さ：止まっている間（一時停止の間も）は時計で、走っている間は歩いた角度で進む。切りかえても角度はとばない
+            var ph = 0.0, clk = 2000.0
+            HyperLabState.walkSource = { .init(trail: [], pos: SIMD4(sin(ph), 0, 0, cos(ph)), space: true, fwd: SIMD4(cos(ph), 0, 0, -sin(ph)), vU: SIMD4(0, 1, 0, 0)) }
+            func run(_ n: Int, _ w: Double, _ f: () -> Void) { for _ in 0..<n { clk += 0.05; HLClock.override = clk; ph += w; f() } }
+            HLClock.override = clk; let c0 = deg(); st.fireSync = true; let jump = abs(deg() - c0)
+            st.fireStart(); st.tickFire(); run(60, 0) { st.tickFire() }; let b0 = deg()        // 止まって 3 秒 ＝ 45°
+            run(40, 0.01) { st.tickFire() }; let b1 = deg()                                    // 走って 0.4 rad ＝ 22.9°
+            st.setPaused(true); run(20, 0) { st.tickFirePaused() }; let b2 = deg()             // 飛んでいる花火は、一時停止で止まる
+            st.fireStart(); st.tickFirePaused(); run(60, 0) { st.tickFirePaused() }; let b3 = deg()   // 止めたまま打ち上げて 3 秒 ＝ 45°
+            st.setPaused(false); let c1 = deg(); st.fireSync = false; let jump2 = abs(deg() - c1)
+            // アナ・カタから：離れていても極ちょうどから、前・上・右はそろった直角の向き。打ち直しも同じ極から
+            st.setPaused(false); st.fireSync = false; ph = 0.7
+            func frameOK() -> Bool { let q = [st.fireP, st.fireF, st.fireU, st.fireR]; for i in 0..<4 { for j in 0..<4 where abs(simd_dot(q[i], q[j]) - (i == j ? 1 : 0)) > 1e-9 { return false } }; return true }
+            st.fireFrom(1); let pA = simd_distance(st.fireP, SIMD4(0, 0, 0, 1)) < 1e-12 && frameOK()
+            clk += 24.5; HLClock.override = clk; st.tickFire(); let pA2 = simd_distance(st.fireP, SIMD4(0, 0, 0, 1)) < 1e-12 && abs(deg() - 7.5) < 1e-6
+            st.fireFrom(-1); let pK = simd_distance(st.fireP, SIMD4(0, 0, 0, -1)) < 1e-12 && frameOK()
+            st.fireFrom(0); let pH = simd_distance(st.fireP, SIMD4(sin(ph), 0, 0, cos(ph))) < 1e-12
+            // 通ったら自動で発射：アナだけ → アナの所で 1 回。カタでは打たない。両方 → 両方で
+            func passes(_ mask: Int) -> [Double] {
+                var hit: [Double] = []; st.fireOn = false; st.fireAuto = mask; st.fireSync = true; ph = -1; st.fireAutoW = cos(ph); st.fireAutoUp = nil
+                var last = -1.0
+                run(520, 0.01) { st.tickFire(); if st.fireOn { let a = atan2(st.fireP.x, st.fireP.w) * 180 / Double.pi; if hit.isEmpty || abs(a - last) > 1 { hit.append(a); last = a } } }
+                st.fireAuto = 0; st.fireOn = false; st.fireSync = false; return hit
+            }
+            let h1 = passes(1), h2 = passes(2), h3 = passes(3)
+            let auto = h1.count == 1 && abs(h1[0]) < 1.5 && h2.count == 1 && abs(abs(h2[0]) - 180) < 1.5 && h3.count == 2 && abs(h3[0]) < 1.5 && abs(abs(h3[1]) - 180) < 1.5
+            // 止まっていても自分と同じ速さ：下の帯の歩く速さで 2 秒
+            var still = false, stillV = SIMD2<Double>(0, 0)
+            if let wr = Renderer(device: MTLCreateSystemDefaultDevice()!) {
+                let keepG = HyperLabState.walkRendererGet; HyperLabState.walkRendererGet = { wr }
+                wr.set.spd = 1; wr.set.cruise = 0.57                                      // 2 秒で 1 周（360°）を超えない速さ
+                clk += 1; HLClock.override = clk                                          // 直前まで歩いていたので、止まったと見なす 0.2 秒を先にすませる
+                st.fireOn = true; st.fireSync = true; st.fireStart(); st.tickFire(); run(40, 0) { st.tickFire() }
+                stillV = SIMD2(st.fireNow.t / 2, wr.cruiseRate); still = abs(st.fireNow.t - 2 * wr.cruiseRate) < 1e-6 && wr.cruiseRate > 0.01
+                HyperLabState.walkRendererGet = keepG
+            }
+            check(pA && pA2 && pK && pH, "花火：アナ極・カタ極ちょうどから打てて、打ち直しも同じ極から・ここからは今いる所")
+            check(auto, "花火：通ったら自動で発射（アナだけ \(h1.map { Int($0.rounded()) })・カタだけ \(h2.map { Int($0.rounded()) })・両方 \(h3.map { Int($0.rounded()) })°）")
+            check(still, "花火：自分と同じ速さで止まっている間は、歩く速さで歩いた時と同じ速さで進む（1 秒に \(String(format: "%.3f・%.3f", stillV.x, stillV.y)) rad）")
+            do {                                                         // 花火に乗る：後ろの花火。目がとばない・まっすぐ直角・彗星と会ったら戻る
+                var a = 0.0, ck = 5000.0, v = 0.0
+                HLClock.override = ck
+                HyperLabState.walkSource = { .init(trail: [], pos: SIMD4(sin(a), 0, 0, cos(a)), space: true, fwd: SIMD4(cos(a), 0, 0, -sin(a)), vR: SIMD4(0, 0, 1, 0), vU: SIMD4(0, 1, 0, 0), vL: SIMD4(cos(a), 0, 0, -sin(a))) }
+                /// 走る速さ sp（1 コマの角度）で n コマ：目のとび・直角のずれ・彗星との角度の最大・戻った時の花火の角度
+                func ride(_ sp: Double, back: Bool, half: Bool, k: Int, n: Int) -> (jump: Double, orth: Double, far: Double, end: Double, note: String, on: Int) {
+                    let s = HyperLabState(); s.noSave = true; s.noSink = true; s.firePeriod = 24; s.fireHalf = half; s.fireRideBack = back
+                    a = 0.3; v = sp; s.fireOn = true; s.fireSync = sp > 0; s.fireStart(); s.fireRide = k
+                    var last: simd_double4x4? = nil, jump = 0.0, orth = 0.0, far = 0.0, end = -1.0, note = ""
+                    for _ in 0..<n {
+                        let t0 = s.fireNow.t; ck += 0.05; HLClock.override = ck; a += v; s.tickFire(); s.tickRide()
+                        let w = HyperLabState.walkSource!(), me = simd_double4x4(columns: (w.pos, w.vL, w.vU, w.vR)), m = s.rideEye(w) ?? me
+                        if let l = last { for c in 0..<4 { jump = max(jump, simd_distance(l[c], m[c])) } }; last = m
+                        for i in 0..<4 { for j in 0..<4 { orth = max(orth, abs(simd_dot(m[i], m[j]) - (i == j ? 1 : 0))) } }
+                        far = max(far, acos(max(-1, min(1, simd_dot(m[0], w.pos)))))
+                        if end < 0 && s.fireRide < 0 { end = t0 * 180 / Double.pi; note = s.rideNote }
+                    }
+                    return (jump, orth, far * 180 / Double.pi, end, note, s.fireRide)
+                }
+                let r1 = ride(0.015, back: true, half: false, k: 1, n: 300), r2 = ride(0, back: true, half: false, k: 1, n: 560), r3 = ride(0, back: false, half: false, k: 1, n: 700)
+                let r4 = ride(0.015, back: false, half: true, k: 1, n: 500), r5 = ride(0, back: true, half: true, k: 2, n: 300)
+                let all = [r1, r2, r3, r4, r5], smooth = all.allSatisfy { $0.jump < 0.35 && $0.orth < 1e-6 }
+                check(smooth, "花火に乗る：目がとばない・向きはいつも直角（1 コマ 0.05 秒の動き \(all.map { String(format: "%.2f", $0.jump) }.joined(separator: "・"))、直角のずれ \(String(format: "%.0e", all.map { $0.orth }.max()!))）")
+                check(abs(r1.end - 180) < 5 && r1.far > 178 && r1.note.contains("合流") && r1.on == -1, String(format: "花火に乗る：同じ速さで走ると、後ろの花火は 90° で反対側（いちばん遠い時 %.0f°）、%.0f° で彗星と会って戻る", r1.far, r1.end))
+                check(r2.end > 355 && r2.far > 178 && r2.note.contains("合流") && r5.end > 175 && r5.note.contains("終わって"), String(format: "花火に乗る：止まっていれば %.0f° で会って戻る・180° で終わる時は %.0f° で戻る", r2.end, r5.end))
+                // 彗星を見るカメラ：オートカメラが大きく回り込んでいても、彗星がいつも画面の中（まん中からの角度）。k 番の花火、sp ＝ 1 コマに歩く角度
+                func watch(_ k: Int, _ sp: Double, _ n: Int) -> (off: Double, at: Double, jump: Double, lost: Double) {
+                    let s = HyperLabState(); s.noSave = true; s.noSink = true; s.firePeriod = 24; s.fireRideBack = false; s.diveOn = true; s.diveT = 1; s.diveManual = true; s.thirdK = 1
+                    guard let rr = HyperLabRenderer(side: .right, state: s, view: nil) else { return (999, 0, 999, 999) }
+                    var out = 0.0, lost = 0.0                                                       // 画面から外れていた、いちばん長い時間（秒。すれちがいの瞬間も入れる）
+                    s.autoYaw = 2.4; s.autoPitch = 0.6; s.showDist = 2.2; s.showRoll = 0.5; s.showFrame = SIMD2(0.25, 0.2)
+                    a = 0.3; v = sp; s.fireOn = true; s.fireSync = sp > 0; s.fireStart(); s.fireRide = k
+                    var off = 0.0, at = 0.0, jump = 0.0, last: simd_double4x4? = nil
+                    rr.walkOverride = { HyperLabState.walkSource!() }
+                    for i in 0..<n {
+                        ck += 1.0 / 60; HLClock.override = ck; rr.clockOverride = ck; a += v; s.tickFire(); s.tickRide(); rr.diveSetup()
+                        let w = HyperLabState.walkSource!(), (eye, _, _, b) = rr.camBasis(), c = rr.wPlace(w.pos).0 - eye
+                        if let m = s.rideEye(w) { if let l = last { for c in 0..<4 { jump = max(jump, simd_distance(l[c], m[c])) } }; last = m }
+                        let sep = acos(max(-1, min(1, simd_dot(s.rideTo!.pos, w.pos))))
+                        let o = acos(max(-1, min(1, simd_dot(simd_normalize(c), -b)))) * 180 / Double.pi
+                        if i > 100 { out = o > 26 ? out + 1.0 / 60 : 0; lost = max(lost, out) }
+                        guard i > 100, sep > 0.35 else { continue }                       // 乗り移る間と、すれちがう瞬間（目の前）は別
+                        if o > off { off = o; at = s.fireNow.t * 180 / Double.pi }
+                    }
+                    return (off, at, jump, lost)
+                }
+                let ws = [watch(1, 0.005, 700), watch(4, 0.005, 700), watch(2, 0.005, 700), watch(1, 0, 1500), watch(4, 0, 1500), watch(1, 0.02, 400)]
+                check(ws.dropLast().allSatisfy { $0.off < 26 } && ws.allSatisfy { $0.jump < 0.4 && $0.lost < 0.8 }, "花火から彗星を見る：いつも画面の中・正面からすれちがっても 0.8 秒以内に見つけ直す（まん中からのずれ 後ろ・上・右・止まって後ろ・止まって上・速く走って後ろ ＝ \(ws.map { String(format: "%.0f°（t %.0f°、動き %.2f、外れ %.2f 秒）", $0.off, $0.at, $0.jump, $0.lost) }.joined(separator: "・"))）")
+                // 花火の大きさ：彗星は止まって、前へ飛ぶ花火を三人称で見る。球殻と同じ遠近（小さな球を写した時の半径 ÷ カメラからの距離）と比べる
+                do {
+                    let s = HyperLabState(); s.noSave = true; s.noSink = true; s.diveOn = true; s.diveT = 1; s.diveManual = true; s.thirdK = 1; a = 0; v = 0
+                    if let rr = HyperLabRenderer(side: .right, state: s, view: nil) {
+                        rr.walkOverride = { HyperLabState.walkSource!() }; ck += 1; HLClock.override = ck; rr.clockOverride = ck; rr.diveSetup()
+                        let w = HyperLabState.walkSource!(), eye = rr.camBasis().0
+                        func see(_ deg: Double, _ cap: Double) -> (Double, Double) {
+                            let t = deg * Double.pi / 180, p: SIMD4<Double> = w.pos * cos(t) + w.fwd * sin(t), c = rr.wPlace(p).0, h = 1e-4
+                            let q: SIMD4<Double> = p * cos(h) + w.vU * sin(h)
+                            return (rr.seeK(p, c, eye, cap: cap), simd_distance(rr.wPlace(q).0, c) / h / simd_distance(eye, c))
+                        }
+                        let ds: [Double] = [0, 10, 30, 90, 150, 180], raw = ds.map { see($0, 1e9) }, cut = ds.map { see($0, 5).0 }
+                        let k0 = raw[3].0 / raw[3].1, same = raw.allSatisfy { abs($0.0 / $0.1 / k0 - 1) < 0.01 }
+                        let capOn = rr.fireCap; s.fireReal = false; let capOff = rr.fireCap; s.fireReal = true
+                        let lt = [0.0, 0.3, 90, 179.9].map { (d: Double) -> (Float, Float) in let q = HyperLabRenderer.fireLook(d * Double.pi / 180, true, 0); return (q.1, q.2) }
+                        // 見やすく：前の版（658）の数字と同じ
+                        let e0 = HyperLabRenderer.fireLook(0, false, 1), e1 = HyperLabRenderer.fireLook(0, false, 0), e2 = HyperLabRenderer.fireLook(Double.pi / 2, false, 0), e3 = HyperLabRenderer.fireLook(Double.pi, false, 1)
+                        let easy: Bool = e0.0 == 1 && abs(e0.1 - 0.3) < 1e-6 && abs(e0.2 - 0.755) < 1e-6 && abs(e1.0 - 0.45) < 1e-9 && e1.1 == 1 && e1.2 == 1 && e2.0 == 1 && e3.0 == 1 && abs(e3.1 - 0.5) < 1e-6 && e3.2 == 1
+                        check(easy, "花火の玉の「見やすく」：前の版と同じ（打ち上げで、ダイブは頭の光 0.3・尾 0.755、地図は大きさ 0.45 倍）")
+                        check(capOn > 1e8 && capOff == 5 && s.fireSync && raw[0].0 > 30 && raw[0].0 > raw[1].0 && lt[2].0 == 1 && lt[0].0 < 0.5 && lt[0].0 == lt[0].1 && lt[3].1 == 1, "花火の玉：はじめは「正確」（上限なし。0° は 90° の \(String(format: "%.0f", raw[0].0)) 倍）と「自分と同じ速さ」。集まる所は大きさでなく光だけ弱く（0°・90°・180° の頭 \(lt[0].0)・\(lt[2].0)・\(lt[3].0)）")
+                        check(same && cut[0] > cut[1] && cut[1] > cut[5] && cut[5] > cut[4] && cut[4] > cut[3] && cut[0] > 1.8 * cut[5], "花火の大きさ：球殻と同じ遠近。打ち出しがいちばん大きく、90° がいちばん小さい（0・10・30・90・150・180° で、本当 \(raw.map { String(format: "%.1f", $0.0) }.joined(separator: "・"))、画面 \(cut.map { String(format: "%.1f", $0) }.joined(separator: "・"))）")
+                    }
+                }
+                check(r3.on == 1 && r4.on == 1, "花火に乗る：「会ったら彗星に戻る」を切ると乗り続ける")
+                /// はじめの設定のまま、途中で k0 → k1 に乗りかえて 3 周：彗星に戻らず、いつも選んだ花火の所にいる（ずれは乗り移りの 1.4 秒のあと）
+                func stay(_ k0: Int, _ k1: Int, _ sp: Double, _ sync: Bool, _ auto: Int) -> (on: Int, laps: Int, off: Double) {
+                    let s = HyperLabState(); s.noSave = true; s.noSink = true; s.firePeriod = 24; s.fireAuto = auto
+                    a = -0.8; v = sp; s.fireOn = true; s.fireSync = sync; s.fireStart(); s.fireRide = k0
+                    var gen = s.fireGen, laps = 0, calm = 0, off = 0.0
+                    for i in 0..<1500 {
+                        ck += 0.05; HLClock.override = ck; a += v; s.tickFire(); s.tickRide()
+                        if i == 200 { s.fireRide = k1; calm = 0 }
+                        if s.fireGen != gen { gen = s.fireGen; laps += 1; calm = 0 }
+                        calm += 1
+                        let w = HyperLabState.walkSource!(), q = (s.rideEye(w) ?? simd_double4x4(columns: (w.pos, w.vL, w.vU, w.vR))).columns.0
+                        if i > 200 && calm > 32 { off = max(off, simd_distance(q, s.rideSeat(k1).pos)) }
+                    }
+                    return (s.fireRide, laps, off)
+                }
+                let st5 = [stay(1, 4, 0, true, 0), stay(1, 2, 0, false, 0), stay(4, 1, 0.015, true, 0), stay(0, 5, 0.02, false, 1), stay(-1, 1, 0.015, true, 1)], want = [4, 2, 1, 5, 1]
+                check(zip(st5, want).allSatisfy { $0.0.on == $0.1 && $0.0.laps >= 2 && $0.0.off < 0.05 }, "花火に乗る：乗りかえても、一周しても、選んだ花火に乗り続ける（打ち直し \(st5.map { String($0.laps) }.joined(separator: "・")) 回、席のずれ \(st5.map { String(format: "%.3f", $0.off) }.joined(separator: "・"))）")
+            }
+            HLClock.override = keepC; HyperLabState.pauseNow = keepP; HyperLabState.walkSource = keepW
+            let ok2 = abs(b0 - 45) < 0.1 && abs(b1 - b0 - 0.4 * 180 / Double.pi) < 0.1 && abs(b2 - b1) < 1e-9 && abs(b3 - 45) < 0.1 && jump < 1e-6 && jump2 < 1e-6
+            check(ok2, String(format: "花火の t は打ち上げからの経過時間：自分と同じ速さでも、止まっている間は進む・走っている間は歩いた角度・一時停止で止まる・切りかえでとばない（%.1f・%.1f・%.1f・%.1f°）", b0, b1, b2, b3))
+            let ok = zip([a0, a1, a2, a3, a4, a5], [60.0, 60, 60, 90, 45, 45]).allSatisfy { abs($0 - $1) < 1e-6 }
+            check(ok && tag1 && tag4, String(format: "花火と一時停止：止めた角度のまま・続きからとばない・止めたまま打ち上げると飛ぶ・札も出る（%.0f・%.0f・%.0f・%.0f・%.0f・%.0f°）", a0, a1, a2, a3, a4, a5))
         }
         do {                                                             // 1 つの窓の「超球｜さんぽ」：さんぽにすると右のパネルはさんぽのタブ、キーは歩く操作へ。戻すと前のタブ・前の止め方
             let keepView = HyperLabState.walkModeView, keepShut = HyperLabState.walkShut
@@ -574,15 +880,21 @@ enum Verify {
             check(off && resetOff && zShow && zBack && xFromZ && on, "3D球アナロジー：切ると z を消した形・初期位置もその形・z の札で一時的にアナロジーへ、もう一度で戻す・入れると元の形")
         }
         do {                                                             // そろう速さ：画面の速さを割り切れる速さだけへ下げる
-            let ev144 = HyperLabRenderer.evenDown(hz: 144, cur: 72) == 48 && HyperLabRenderer.evenDown(hz: 144, cur: 48) == nil
+            let ev144 = HyperLabRenderer.evenDown(hz: 144, cur: 72) == 48 && HyperLabRenderer.evenDown(hz: 144, cur: 48) == 36 && HyperLabRenderer.evenDown(hz: 144, cur: 36) == nil
             let ev60 = HyperLabRenderer.evenDown(hz: 60, cur: 60) == 30 && HyperLabRenderer.evenDown(hz: 60, cur: 30) == nil
-            let ev120 = HyperLabRenderer.evenDown(hz: 120, cur: 60) == 40 && HyperLabRenderer.evenDown(hz: 120, cur: 40) == nil
-            let ev95 = HyperLabRenderer.evenDown(hz: 95, cur: 95) == 47
+            let ev120 = HyperLabRenderer.evenDown(hz: 120, cur: 60) == 40 && HyperLabRenderer.evenDown(hz: 120, cur: 40) == 30 && HyperLabRenderer.evenDown(hz: 120, cur: 30) == nil
+            let ev95 = HyperLabRenderer.evenDown(hz: 95, cur: 95) == 47 && HyperLabRenderer.evenDown(hz: 95, cur: 47) == 31 && HyperLabRenderer.evenDown(hz: 95, cur: 31) == nil
             let vr60 = HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 60) == 60 && HyperLabRenderer.aimFPS(hz: 144, vrr: false, lo: 144, want: 60) == 72
             let vrQ = HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 45) == 48 && HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 20) == 20
             let fx = HyperLabRenderer.aimFPS(hz: 60, vrr: false, lo: 60, want: 60) == 60 && HyperLabRenderer.aimFPS(hz: 95, vrr: false, lo: 95, want: 45) == 47
+            let lk = HyperLabRenderer.aimFPS(hz: 144, vrr: true, lo: 48, want: 30) == 30 && HyperLabRenderer.aimFPS(hz: 60, vrr: false, lo: 60, want: 30) == 30 && HyperLabRenderer.aimFPS(hz: 95, vrr: false, lo: 95, want: 30) == 31
+            check(lk, "30 でそろえる：可変の画面は 30、固定の 60Hz は 30、95Hz は 31")
+            let msSt = HyperLabState(); msSt.noSave = true
+            let msA = HyperLabRenderer.mapMS(msSt); msSt.m1Mode = true; let msB = HyperLabRenderer.mapMS(msSt)
+            let msR = HyperLabRenderer(side: .right, state: msSt, view: nil, ms: 4)
+            check(msA == 4 && msB == HyperLabRenderer.msN && msR?.msHere == 4 && (msR?.bench(320, 200, frames: 2).gpu ?? -1) >= 0, "地図のマルチサンプル：M1 モードでない時 4（前の見え方）、M1 モードの時 \(HyperLabRenderer.msN)。4 で作った描き手も描ける")
             check(vr60 && vrQ && fx, "可変の画面：ねらいは 60（静かは下限の 48）、固定の画面は割り切れる速さ（144Hz で 72、95Hz で 47）")
-            check(ev144 && ev60 && ev120 && ev95, "そろう速さ：144Hz は 72 → 48、60Hz は 60 → 30、120Hz は 60 → 40 まで（画面の速さを割り切れる速さだけ）")
+            check(ev144 && ev60 && ev120 && ev95, "そろう速さ：144Hz は 72 → 48 → 36、60Hz は 60 → 30、120Hz は 60 → 40 → 30、95Hz は 95 → 47 → 31 まで（30 前後でそろえる）")
         }
         do {                                                             // 音を別々に：チリンの節を写した時刻が全体の音の時刻とそろい、チリンだけが写る（空間オーディオ・消音で鳴らす）
             let sndSt = HyperSound(); sndSt.spatial = true; sndSt.muted = true; sndSt.start()
@@ -729,11 +1041,11 @@ enum Verify {
                 m1Msg += String(format: "%@ 平均 %.2f・24 以上ちがう %d 画素ぶん・形の数 %d → %d（線を面の中で：帯とのちがい 平均 %.2f・24 以上 %d）　", nm, mean, big, na, nb, fm, fb)
                 if fm > 6 { m1OK = false }                                  // 線を面の中で：殻の裏の線が表の面の下になるぶん、少しすっきり（M1 モードだけ）
                 if lit < 1000 { m1OK = false }
-                if ov && !(nb * 10 < na * 7 && mean < 6) { m1OK = false }    // 地図：形の数が 7 割より少なく、絵はほぼ同じ
-                if !ov && !(nb * 10 < na * 9 && mean < 6) { m1OK = false }  // 大きな超球（ダイブ）：線の曲がりだけ半分（面はそのまま）
+                if ov && !(nb * 10 < na * 7 && mean < 10) { m1OK = false }   // 地図：形の数が 7 割より少なく、絵は少しすっきり（M1 モードは線の本数も半分。2026-12-20）
+                if !ov && !(nb * 10 < na * 9 && mean < 9) { m1OK = false }  // 大きな超球（ダイブ）：線の曲がりと本数を半分（面はそのまま）
             }
             print("M1 モード：" + m1Msg)
-            check(m1OK, "M1 モード：地図の網目の曲がりを半分に・ダイブの線の曲がりを半分に（形の数が減り、絵はほぼ同じ）")
+            check(m1OK, "M1 モード：地図の網目の曲がりを半分に・線の本数とダイブの線の曲がりを半分に（形の数が減り、絵は少しすっきり）")
         }
         do {                                                             // M1 のつもり：おもりの GPU の時間が回数に比例して増え、回数の合わせ方が 3 倍に寄っていく
             if let m1d = MTLCreateSystemDefaultDevice(), let m1q = m1d.makeCommandQueue() {
@@ -848,7 +1160,7 @@ enum Verify {
         }
         do {   // 殻の網目の点：設定（@Published）と sin・cos を頂点の輪の外へ出しても、前の式（頂点ごとに sin・cos）と 1 ビットも変わらない（極 y・極 z）。
             //   頂点ごとに設定を読むと 50 万頂点で 0.5 秒かかり、新しい窓の最初の 1 コマ（ダイブの出入り）で固まっていた。作る時間も見る
-            let stPt = HyperLabState()
+            let stPt = HyperLabState(); stPt.poleBalls = false
             if let rPt = HyperLabRenderer(side: .right, state: stPt, view: nil) {
                 var samePt = true, nPt = 0, msPt = 1e9
                 for pz in [false, true] {
@@ -1188,7 +1500,7 @@ enum Verify {
                 let st2 = HyperLabState(); let v2 = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: dev)
                 let r1 = HyperLabRenderer(side: .right, state: st2, view: v2); let s1 = v2.sampleCount, d1 = v2.depthStencilPixelFormat
                 let r2 = HyperLabRenderer(side: .right, state: st2, view: v2)
-                check(r1 != nil && r2 != nil && v2.sampleCount == s1 && s1 == 4 && v2.depthStencilPixelFormat == d1, "窓を消さずに取っておく：同じ窓に描き手を作り直しても、なめらかさ 4 倍・奥行きのまま")
+                check(r1 != nil && r2 != nil && v2.sampleCount == s1 && s1 == HyperLabRenderer.msN && v2.depthStencilPixelFormat == d1, "窓を消さずに取っておく：同じ窓に描き手を作り直しても、なめらかさ（マルチサンプル \(HyperLabRenderer.msN)）・奥行きのまま")
             }
         }
         do {   // ダイブの出入りの知らせ：切りかえの途中はパネル全体（st）には知らせず、窓の並び（paneVis）だけ。終わりに 1 回だけパネルにも
@@ -1334,10 +1646,10 @@ enum Verify {
             }
             do {   // 設定の保存の表：キーは重ならず、覚えた値を読み直すと同じになる（保存と読み込みが同じ表から作られている）
                 let names = HyperLabState.savedKeys.map { k -> String in switch k { case .d(let n, _), .i(let n, _), .b(let n, _): return n } }
-                let a = HyperLabState(); a.layers = 23; a.camW = 4.4; a.poleEN = true; a.rot2XY = -12; a.shotCurve = false; a.uiScale = 1.25; a.spinMode = 5; a.order = [2, 0, 1]
+                let a = HyperLabState(); a.layers = 23; a.camW = 4.4; a.poleEN = true; a.rot2XY = -12; a.shotCurve = false; a.uiScale = 1.25; a.spinMode = 5; a.order = [2, 0, 1]; a.pickOn = true; a.pickSet = [3, 23, 40]
                 let b = HyperLabState(); b.apply(a.snapshot)
                 let sa = a.snapshot, sb = b.snapshot, same = sa.keys.sorted() == sb.keys.sorted() && sa.keys.allSatisfy { "\(sa[$0]!)" == "\(sb[$0]!)" }
-                check(Set(names).count == names.count && sa.count == names.count + 1 && same && b.layers == 23 && b.order == [2, 0, 1], "設定の保存：\(names.count + 1) 個のキーが重ならず、覚えた値を読み直すと同じ")
+                check(Set(names).count == names.count && sa.count == names.count + 2 && same && b.layers == 23 && b.order == [2, 0, 1] && b.pickSet == [3, 23, 40], "設定の保存：\(names.count + 2) 個のキーが重ならず、覚えた値を読み直すと同じ")
             }
             do {   // 超球面拡張：ステージの半径・ブラックホールは自分のステージの S³ の上、出口は 1 つ下の S³ の上・詰めると拡張はどちらか一方
                 let R = HyperLabState.stageR, B = HyperLabState.blackHoles
@@ -3134,6 +3446,13 @@ enum Verify {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         HyperLabRenderer.instantAnim = true
         let scenes: [(String, Double, Bool, Int)] = [   // 型を書いておく（書かないと型の推論だけで約 100 秒かかる）
+           ("技・0", 1.0, true, 0), ("技・0地図", 1.0, true, 0), ("技・0ダイブ", 1.0, true, 0), ("技・1", 1.0, true, 0), ("技・1地図", 1.0, true, 0), ("技・1ダイブ", 1.0, true, 0), ("技・2", 1.0, true, 0), ("技・2地図", 1.0, true, 0), ("技・2ダイブ", 1.0, true, 0), ("技・3", 1.0, true, 0), ("技・4", 1.0, true, 0), ("技・5", 1.0, true, 0), ("技・4地図", 1.0, true, 0), ("技・5地図", 1.0, true, 0), ("技・4ダイブ", 1.0, true, 0), ("技・5ダイブ", 1.0, true, 0), ("網・25", 1.0, true, 0), ("網・45", 1.0, true, 0), ("網・75", 1.0, true, 0), ("網・25ダイブ", 1.0, true, 0), ("網・45ダイブ", 1.0, true, 0), ("網・75ダイブ", 1.0, true, 0), ("網・25地図", 1.0, true, 0), ("網・45地図", 1.0, true, 0),
+           ("選ぶ球層・全部", 1.0, true, 0), ("選ぶ球層・赤道", 1.0, true, 0), ("選ぶ球層・3枚", 1.0, true, 0), ("選ぶ球層・なし", 1.0, true, 0), ("選ぶ球層・3枚ダイブ", 1.0, true, 0), ("選ぶ球層・3枚地図", 1.0, true, 0), ("選ぶ球層・なしダイブ", 1.0, true, 0), ("選ぶ球層・3枚4方向", 1.0, true, 0), ("選ぶ球層・3枚輪切り", 1.0, true, 0), ("技・3地図", 1.0, true, 0), ("技・3ダイブ", 1.0, true, 0),
+           ("花火・大旧地図・004", 1.0, true, 0), ("花火・大旧地図・090", 1.0, true, 0), ("花火・大旧地図・180", 1.0, true, 0), ("花火・大地図・004", 1.0, true, 0), ("花火・大地図・030", 1.0, true, 0), ("花火・大地図・090", 1.0, true, 0), ("花火・大地図・170", 1.0, true, 0), ("花火・大地図・180", 1.0, true, 0),
+           ("花火・大見中・004", 1.0, true, 0), ("花火・大見中・015", 1.0, true, 0), ("花火・大見中・090", 1.0, true, 0), ("花火・大見中・180", 1.0, true, 0), ("花火・大見地図・004", 1.0, true, 0), ("花火・大見地図・180", 1.0, true, 0), ("花火・大中・001", 1.0, true, 0), ("花火・大中・015", 1.0, true, 0), ("花火・大中・060", 1.0, true, 0), ("花火・大中・135", 1.0, true, 0), ("花火・大旧中・004", 1.0, true, 0), ("花火・大旧中・010", 1.0, true, 0), ("花火・大旧中・030", 1.0, true, 0), ("花火・大旧中・090", 1.0, true, 0), ("花火・大旧中・170", 1.0, true, 0), ("花火・大旧中・180", 1.0, true, 0), ("花火・大中・004", 1.0, true, 0), ("花火・大中・010", 1.0, true, 0), ("花火・大中・030", 1.0, true, 0), ("花火・大中・090", 1.0, true, 0), ("花火・大中・170", 1.0, true, 0), ("花火・大中・180", 1.0, true, 0),
+           ("花火・乗る見B・020", 1.0, true, 0), ("花火・乗る見B・060", 1.0, true, 0), ("花火・乗る見B・120", 1.0, true, 0), ("花火・乗る見B・165", 1.0, true, 0), ("花火・乗る見U・030", 1.0, true, 0), ("花火・乗る見U・090", 1.0, true, 0), ("花火・乗る見U・150", 1.0, true, 0), ("花火・乗る見R・120", 1.0, true, 0),
+           ("花火・乗るB・008", 1.0, true, 0), ("花火・乗るB・030", 1.0, true, 0), ("花火・乗るB・090", 1.0, true, 0), ("花火・乗るB・150", 1.0, true, 0), ("花火・乗るB・174", 1.0, true, 0), ("花火・乗るB一・150", 1.0, true, 0), ("花火・乗るB止・330", 1.0, true, 0), ("花火・乗るR・060", 1.0, true, 0), ("花火・乗るU・060", 1.0, true, 0),
+           ("花火・020", 1.0, true, 0), ("花火・色泡・015", 1.0, true, 0), ("花火・色泡・030", 1.0, true, 0), ("花火・色泡・045", 1.0, true, 0), ("花火・色泡・090", 1.0, true, 0), ("花火・色泡・135", 1.0, true, 0), ("花火・色泡・150", 1.0, true, 0), ("花火・色泡・165", 1.0, true, 0), ("花火・色泡・172", 1.0, true, 0), ("花火・色泡消・030", 1.0, true, 0), ("花火・色泡消・090", 1.0, true, 0), ("花火・色泡消・165", 1.0, true, 0), ("花火・色泡中・030", 1.0, true, 0), ("花火・色泡中・090", 1.0, true, 0), ("花火・色泡中・165", 1.0, true, 0), ("花火・色泡中一・020", 1.0, true, 0), ("花火・色泡中一・090", 1.0, true, 0), ("花火・色泡中一・160", 1.0, true, 0), ("花火・色泡中消・165", 1.0, true, 0), ("花火・色・050", 1.0, true, 0), ("花火・色・130", 1.0, true, 0), ("花火・色・230", 1.0, true, 0), ("花火・色中・060", 1.0, true, 0), ("花火・色広240中一・150", 1.0, true, 0), ("花火・色広240中一・210", 1.0, true, 0), ("花火・色中一・150", 1.0, true, 0), ("花火・色中一・210", 1.0, true, 0), ("花火・はがき円玉中・008", 1.0, true, 0), ("花火・はがき円玉中・020", 1.0, true, 0), ("花火・はがき円玉中着・172", 1.0, true, 0), ("花火・はがき円玉中一着・172", 1.0, true, 0), ("花火・はがき円玉中着・160", 1.0, true, 0), ("花火・はがき円玉中一・008", 1.0, true, 0), ("花火・風景・030", 1.0, true, 0), ("花火・風景・060", 1.0, true, 0), ("花火・風景・090", 1.0, true, 0), ("花火・風景・135", 1.0, true, 0), ("花火・風景・180", 1.0, true, 0), ("花火・風景・270", 1.0, true, 0), ("花火・風景中一・030", 1.0, true, 0), ("花火・風景中一・060", 1.0, true, 0), ("花火・風景中一・090", 1.0, true, 0), ("花火・風景中一・135", 1.0, true, 0), ("花火・風景中一・180", 1.0, true, 0), ("花火・風景中一・270", 1.0, true, 0), ("花火・風景広360中一・030", 1.0, true, 0), ("花火・風景広360中一・060", 1.0, true, 0), ("花火・風景広360中一・090", 1.0, true, 0), ("花火・風景広360中一・135", 1.0, true, 0), ("花火・風景広360中一・180", 1.0, true, 0), ("花火・風景広360中一・270", 1.0, true, 0), ("花火・風景アナから・060", 1.0, true, 0), ("花火・風景アナから・120", 1.0, true, 0), ("花火・風景アナから・150", 1.0, true, 0), ("花火・風景アナから中一・150", 1.0, true, 0), ("花火・風景中一くらべ・180", 1.0, true, 0), ("花火・明るさ中一・020", 1.0, true, 0), ("花火・明るさ殻中一・020", 1.0, true, 0), ("花火・風景中一・210", 1.0, true, 0), ("花火・風景中一・330", 1.0, true, 0), ("花火・風景広360中一・210", 1.0, true, 0), ("花火・風景広360中一・330", 1.0, true, 0), ("花火・風景中・070", 1.0, true, 0), ("花火・風景中・250", 1.0, true, 0), ("花火・はがき円広360中一・000", 1.0, true, 0), ("花火・はがき円全広360中一・020", 1.0, true, 0), ("花火・はがき円全広360中一・200", 1.0, true, 0), ("花火・はがき円全広360中一斜・120", 1.0, true, 0), ("花火・はがき円全広360中一斜・200", 1.0, true, 0), ("花火・はがき円全広360中一歩・060", 1.0, true, 0), ("花火・はがき円全中一・020", 1.0, true, 0), ("花火・はがき円全中・020", 1.0, true, 0), ("花火・はがき円広360中一・120", 1.0, true, 0), ("花火・はがき円広360中一・300", 1.0, true, 0), ("花火・はがき円広240中一歩・060", 1.0, true, 0), ("花火・はがき円広240中一歩・150", 1.0, true, 0), ("花火・はがき円広180中一・090", 1.0, true, 0), ("花火・はがき円広360中・090", 1.0, true, 0), ("花火・はがき円広360中・030", 1.0, true, 0), ("花火・はがき円広240前中・000", 1.0, true, 0), ("花火・はがき円中一斜・120", 1.0, true, 0), ("花火・はがき円中一斜・300", 1.0, true, 0), ("花火・はがき円・045", 1.0, true, 0), ("花火・はがき円・090", 1.0, true, 0), ("花火・はがき円・150", 1.0, true, 0), ("花火・はがき円・240", 1.0, true, 0), ("花火・はがき円中一・030", 1.0, true, 0), ("花火・はがき円中一・120", 1.0, true, 0), ("花火・はがき円中一・300", 1.0, true, 0), ("花火・はがき円中一裏・300", 1.0, true, 0), ("花火・はがき円中一歩・060", 1.0, true, 0), ("花火・はがき円中一歩・120", 1.0, true, 0), ("花火・はがき円中一歩・240", 1.0, true, 0), ("花火・はがき円中・090", 1.0, true, 0), ("花火・はがき・060", 1.0, true, 0), ("花火・はがき・090", 1.0, true, 0), ("花火・はがき・150", 1.0, true, 0), ("花火・はがき・240", 1.0, true, 0), ("花火・はがき中・000", 1.0, true, 0), ("花火・はがき中・045", 1.0, true, 0), ("花火・はがき後・300", 1.0, true, 0), ("花火・はがき中一・030", 1.0, true, 0), ("花火・はがき中一・120", 1.0, true, 0), ("花火・060", 1.0, true, 0), ("花火・120", 1.0, true, 0), ("花火・240", 1.0, true, 0), ("花火・アナから・300", 1.0, true, 0), ("花火・経線・060", 1.0, true, 0), ("花火・アナから・070", 1.0, true, 0), ("花火・地図・060", 1.0, true, 0), ("花火・寄り・030", 1.0, true, 0),
            ("くさび本体・見た目0", 1.0, true, 0), ("くさび本体・見た目1", 1.0, true, 0), ("くさび本体・見た目9", 1.0, true, 0), ("くさび本体・見た目10", 1.0, true, 0), ("くさび本体・見た目12", 1.0, true, 0), ("くさび本体・見た目11", 1.0, true, 0), ("くさび本体・見た目11・網目の上", 1.0, true, 0), ("くさび本体・見た目3・網目の上", 1.0, true, 0), ("くさび本体・画面・見た目11", 1.0, true, 0), ("くさび本体・画面・見た目1", 1.0, true, 0), ("くさび本体・画面・見た目9・回した", 1.0, true, 0), ("くさび本体・画面・切り口だけ・見た目11・回した", 1.0, true, 0), ("くさび本体・なし", 1.0, true, 0), ("くさび本体・画面・なし", 1.0, true, 0), ("くさび本体・画面・なし・えぐるふう", 1.0, true, 0), ("くさび本体・画面・なし・光る矢印", 1.0, true, 0), ("三日月・140", 1.0, true, 0), ("三日月・90", 1.0, true, 0), ("三日月・30", 1.0, true, 0), ("三日月・140・影", 1.0, true, 0), ("三日月・140・見える側なし", 1.0, true, 0), ("三日月・140・y", 1.0, true, 0), ("三日月・120・黒", 1.0, true, 0), ("三日月・120・画面手前・黒", 1.0, true, 0), ("三日月・120・3D・画面右・黒", 1.0, true, 0), ("三日月・120・3D・画面右・光", 1.0, true, 0), ("三日月・120・えぐる・画面右", 1.0, true, 0), ("三日月・60・えぐる・画面奥", 1.0, true, 0), ("三日月・60・えぐる・画面奥・断面表", 1.0, true, 0), ("大円・45・45", 1.0, true, 0), ("大円・200・-30", 1.0, true, 0), ("大円・90・0", 1.0, true, 0), ("大円・0・90", 1.0, true, 0), ("大円・どこから・1", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石0.2", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・だ円3,1,1", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・だ円0.4,1,1", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・だ円1,0.3,1.5・隕石4", 1.0, true, 0), ("三日月・90・えぐる・クレーター・スペース・だ円1,0.3,1.5・隕石4", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・だ円1,1,1・隕石4", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石0.45", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石0.65", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石0.82", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石1.2", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石1.7", 1.0, true, 0), ("三日月・90・えぐる・クレーター・線・隕石4", 1.0, true, 0), ("大円・どこから・2", 1.0, true, 0), ("大円・どこから・3", 1.0, true, 0), ("大円・アナを通る・-75・30", 1.0, true, 0), ("大円・線・小円", 1.0, true, 0), ("大円・線・大円", 1.0, true, 0), ("大円・離す・30・20・40・90", 1.0, true, 0), ("大円・離す・-120・0・90・0", 1.0, true, 0), ("三日月・120・えぐる・画面右・線・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・ネオン・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・ビーズ・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・リボン・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・ネオン・XW45・クレーター", 1.0, true, 0), ("三日月・90・えぐる・画面手前・線・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・スペース・クレーター", 1.0, true, 0), ("三日月・90・えぐる・画面手前・クレーター", 1.0, true, 0), ("三日月・90・えぐる・画面手前・内側なし・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・クレーター", 1.0, true, 0), ("三日月・120・えぐる・画面右・内側なし・クレーター", 1.0, true, 0), ("三日月・60・えぐる・画面奥・断面裏", 1.0, true, 0), ("三日月・60・えぐる・画面奥・断面両方", 1.0, true, 0), ("三日月・120・えぐる・画面右・断面表", 1.0, true, 0), ("三日月・120・えぐる・画面右・断面両方・ガラス", 1.0, true, 0), ("三日月・60・えぐる・画面奥・芯", 1.0, true, 0), ("三日月・120・えぐる・画面右・芯", 1.0, true, 0), ("三日月・90・えぐる・画面手前・芯", 1.0, true, 0), ("三日月・120・えぐる4D・w′・画面右・芯", 1.0, true, 0), ("三日月・120・えぐる4D・横・画面右", 1.0, true, 0), ("三日月・120・えぐる4D・画面右", 1.0, true, 0), ("三日月・60・えぐる4D・w′・画面右", 1.0, true, 0), ("三日月・120・えぐる4D・w′・画面右", 1.0, true, 0), ("三日月・120・えぐる4D・画面右・光・月色", 1.0, true, 0), ("三日月・150・えぐる・画面右", 1.0, true, 0), ("三日月・90・えぐる・画面手前", 1.0, true, 0), ("三日月・120・えぐる・画面右・影", 1.0, true, 0), ("三日月・120・えぐる・画面右・光・月色", 1.0, true, 0), ("三日月・270・えぐる・光", 1.0, true, 0), ("三日月・270・えぐる・光・暗トーン・やわらか", 1.0, true, 0), ("三日月・90・えぐる・光", 1.0, true, 0), ("三日月・90・えぐる・まくる", 1.0, true, 0), ("三日月・270・えぐる・まくる", 1.0, true, 0), ("三日月・270・えぐる・まくる・うら", 1.0, true, 0), ("三日月・90・えぐる・まくる・クレーター・ビーズ", 1.0, true, 0), ("三日月・90・えぐる・まくる・クレーター・リボン", 1.0, true, 0), ("三日月・90・えぐる・まくる・クレーター・スペース", 1.0, true, 0), ("三日月・90・えぐる・まくる・反転", 1.0, true, 0), ("三日月・90・えぐる・まくる・反転・うら", 1.0, true, 0), ("三日月・120・えぐる・画面上・ガラス", 1.0, true, 0), ("三日月・120・3D・画面右・光・月色", 1.0, true, 0), ("三日月・120・3D・画面右・光・暗トーン・月色", 1.0, true, 0), ("三日月・120・3D・画面右・光・やわらか・月色", 1.0, true, 0), ("三日月・120・画面右・光・月色", 1.0, true, 0), ("三日月・120・画面右・光・暗トーン・月色", 1.0, true, 0), ("三日月・150・3D・画面右・黒", 1.0, true, 0), ("三日月・120・3D・画面上・ガラス", 1.0, true, 0), ("三日月・120・3D・見える側なし・画面右・黒", 1.0, true, 0), ("三日月・120・画面右・黒", 1.0, true, 0), ("三日月・120・画面奥・黒", 1.0, true, 0), ("三日月・120・画面上・黒", 1.0, true, 0), ("三日月・120・ガラス", 1.0, true, 0), ("三日月・120・リボン", 1.0, true, 0), ("三日月・120・宇宙", 1.0, true, 0), ("三日月・120・影・帯", 1.0, true, 0), ("三日月・120・見える側なし・黒", 1.0, true, 0), ("切り口の彗星・乗る", 1.0, true, 0), ("切り口の彗星・乗る・黒", 1.0, true, 0), ("切り口の彗星・乗る・大彗星", 1.0, true, 0), ("切り口の彗星・刺さる・追いかけ", 1.0, true, 0), ("切り口の彗星・刺さる・追いかけ・大彗星", 1.0, true, 0), ("切り口の彗星・引きはがし・大彗星", 1.0, true, 0), ("切り口の彗星・刺さる", 1.0, true, 0), ("切り口の彗星・引きはがし", 1.0, true, 0), ("切り口の彗星・はなれた", 1.0, true, 0), ("輪切り面・黒", 1.0, true, 0), ("輪切り面・なし", 1.0, true, 0), ("輪切り面・黒・ななめ", 1.0, true, 0), ("輪切り面・黒・ななめ・ポリゴン印", 1.0, true, 0),
            ("4軸・ふだん・極z", 1.0, true, 1), ("4軸・ふだん・極y", 1.0, true, 1), ("ポリゴン・傾き", 1.0, true, 0), ("拡張A", 1.0, true, 0), ("拡張C", 1.0, true, 0), ("拡張C・ほかを消す", 1.0, true, 0), ("ポリゴン・正面", 1.0, true, 0), ("ポリゴン・上から", 1.0, true, 0), ("ポリゴン・4D回転", 1.0, true, 0), ("ナイフ", 1.0, true, 0), ("R0.6の世界・歩いた跡", 1.0, true, 0), ("このRだけ0.4", 1.0, true, 0), ("ダイブ0.50・R0.4", 1.0, true, 0), ("ダイブ1.00・R0.4・三人称", 1.0, true, 0), ("ダイブ0.45・くるくる", 1.0, true, 0), ("ダイブ1.00・くるくる・三人称", 1.0, true, 0), ("ドリル途中・歩いた跡", 1.0, true, 0), ("ダイブ0.45・ドリル途中", 1.0, true, 0), ("内核・R0.3の世界・歩いた跡", 1.0, true, 0), ("内核・ドリル途中・歩いた跡", 1.0, true, 0), ("北極からドリル", 1.0, true, 0), ("北極からドリル・ダイブ0.45", 1.0, true, 0), ("トンネル・すれすれ", 1.0, true, 0), ("トンネル・すき間", 1.0, true, 0), ("トンネル・すき間の奥", 1.0, true, 0), ("トンネル・炉", 1.0, true, 0), ("トンネル・脱出", 1.0, true, 0), ("トンネル・脱出のあと", 1.0, true, 0), ("トンネル・ドリル", 1.0, true, 0), ("ランをダイブで・すき間", 1.0, true, 0), ("ランをダイブで・すき間の奥", 1.0, true, 0), ("ランをダイブで・炉", 1.0, true, 0), ("ランをダイブで・脱出", 1.0, true, 0), ("詰める・内側4層", 1.0, true, 0), ("詰める・内側11層", 1.0, true, 0), ("詰める20枚・自動", 1.0, true, 0), ("視点X", 1.0, true, 0), ("WZ90極・正面・歩いた跡", 1.0, true, 0), ("芯WX・ポリゴン・上から", 1.0, true, 0), ("芯WY・ポリゴン・上から", 1.0, true, 0), ("芯XY・物体・斜め", 1.0, true, 0), ("WX90極・正面・歩いた跡", 1.0, true, 0), ("WY90極・正面・歩いた跡", 1.0, true, 0), ("WZ90極・横・歩いた跡", 1.0, true, 0), ("WZ90極・横・宇宙・歩いた跡", 1.0, true, 0), ("WZ90極・斜め・歩いた跡", 1.0, true, 0), ("視点Z", 1.0, true, 0), ("2重回転A", 1.0, true, 0), ("2重回転B", 1.0, true, 0), ("光沢なし", 0.0, false, 0), ("光沢", 1.0, false, 0), ("光沢とグレア", 1.0, true, 0), ("光沢とグレア・半透明", 1.0, true, 2),
                                            ("ばっさり・たまねぎ・リボン", 1.0, true, 0), ("ばっさり・リボン・通常", 1.0, true, 0), ("ばっさり・リボン・横", 1.0, true, 0), ("ばっさり・リボン・横・通常", 1.0, true, 0), ("ばっさり・リボン・引きはがす途中・通常", 1.0, true, 0), ("ばっさり・たまねぎ・宇宙の線", 1.0, true, 0), ("ばっさり・たまねぎ・帯だけ", 1.0, true, 0), ("ばっさり・たまねぎ・ガラス", 1.0, true, 0), ("ばっさり・たまねぎ・リボン・裏から", 1.0, true, 0), ("たて回し・こえる前", 1.0, true, 0), ("たて回し・こえた後", 1.0, true, 0), ("2重回転・XZとWY", 1.0, true, 0), ("2重回転・XZとWY・投影新", 1.0, true, 0), ("2重回転・XZとWY・投影新・止め", 1.0, true, 0), ("2重回転・YZとWX", 1.0, true, 0), ("くさび切り口・開いた本", 1.0, true, 0), ("くさび切り口・4D回した", 1.0, true, 0), ("くさび切り口・180・4D回した", 1.0, true, 0), ("くさび切り口・なめらか・4D回した", 1.0, true, 0), ("くさび切り口・芯XY", 1.0, true, 0), ("くさび切り口・見た目0・4D回した", 1.0, true, 0), ("くさび切り口・見た目2・4D回した", 1.0, true, 0), ("くさび切り口・見た目3・4D回した", 1.0, true, 0), ("くさび切り口・見た目7・4D回した", 1.0, true, 0), ("くさび切り口・見た目9・4D回した", 1.0, true, 0), ("くさび切り口・見た目10・4D回した", 1.0, true, 0), ("くさび切り口・見た目11・4D回した", 1.0, true, 0), ("くさび切り口・見た目10・横から", 1.0, true, 0), ("くさび切り口・見た目12・4D回した", 1.0, true, 0), ("くさび切り口・見た目12・横から", 1.0, true, 0), ("くさび切り口・見た目12・裏から", 1.0, true, 0), ("くさび切り口・見た目11・裏から", 1.0, true, 0), ("くさび切り口・見た目7・裏から", 1.0, true, 0), ("くさび切り口・見た目11・開いた本", 1.0, true, 0), ("くさび切り口・3D・見た目12・4D回した", 1.0, true, 0), ("くさび切り口・見た目11・横から", 1.0, true, 0), ("くさび切り口・見た目7・開いた本", 1.0, true, 0), ("くさび切り口・見た目3・120・4D回した", 1.0, true, 0), ("くさび切り口・3D", 1.0, true, 0), ("くさび切り口・3D・4D回した", 1.0, true, 0), ("くさび切り口・3D・見た目9・4D回した", 1.0, true, 0), ("くさび切り口・3D・見た目3・120・4D回した", 1.0, true, 0), ("くさび切り口・3D・なめらか・4D回した", 1.0, true, 0), ("経度面・ハイブリッド", 1.0, true, 0), ("経度面・ワイヤー", 1.0, true, 1), ("経度面・半透明", 1.0, true, 2), ("経度面・4D回転", 1.0, true, 0), ("経度面・両方", 1.0, true, 0), ("経度面・120胞体", 1.0, true, 0), ("ダイブ0.50・120胞体", 1.0, true, 0), ("なめらか・自分地図・北極・ななめ見", 1.0, true, 0), ("なめらか・輪郭", 1.0, true, 0), ("なめらか・輪郭・回した", 1.0, true, 0), ("なめらか・輪郭・前後", 1.0, true, 0), ("なめらか・輪郭・z回転・歩いた跡", 1.0, true, 0), ("なめらか・輪郭・z回転・丸めない・歩いた跡", 1.0, true, 0), ("くらべ・輪郭・z回転・歩いた跡", 1.0, true, 0), ("くらべ・自分地図・緯度", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見", 1.0, true, 0), ("くらべ・自分地図・緯度・えぐる", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・小", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・小・ふちなし", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・ふちなし", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・小・ふちなし・円柱", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・小・円柱", 1.0, true, 0), ("くらべ・自分地図・緯度・えぐる・小・ふちなし・円柱", 1.0, true, 0), ("くらべ・自分地図・緯度・ななめ見・えぐる・円柱", 1.0, true, 0), ("くらべ・自分地図・経度・ななめ見", 1.0, true, 0), ("くらべ・自分地図・4方向・ななめ見", 1.0, true, 0), ("くらべ・自分地図・120胞体・ななめ見", 1.0, true, 0), ("くらべ・自分地図・ワイヤー・ななめ見", 1.0, true, 1), ("なめらか・剛体・殻で", 1.0, true, 0), ("なめらか・剛体", 1.0, true, 0), ("なめらか・剛体・宇宙", 1.0, true, 0), ("なめらか・剛体・回した", 1.0, true, 0), ("なめらか・剛体・ばっさり", 1.0, true, 0), ("なめらか・剛体・ばっさり・ななめから", 1.0, true, 0), ("なめらか・剛体・ばっさり・w で", 1.0, true, 0), ("なめらか・剛体・平面で切る", 1.0, true, 0), ("なめらか・剛体・平面で切る・手前", 1.0, true, 0), ("なめらか・剛体・くさび", 1.0, true, 0), ("なめらか・剛体・くさび・物体", 1.0, true, 0), ("なめらか・剛体・くさび・広い", 1.0, true, 0), ("ダイブ0.10・なめらか・剛体", 1.0, true, 0), ("ダイブ0.50・なめらか・剛体", 1.0, true, 0), ("なめらか・くさび・殻で", 1.0, true, 0), ("なめらか・くさび", 1.0, true, 0), ("なめらか・くさび・宇宙", 1.0, true, 0), ("なめらか・くさび・物体", 1.0, true, 0), ("なめらか・くさび・物体・回した", 1.0, true, 0), ("なめらか・くさび・3D", 1.0, true, 0), ("なめらか・くさび・広い", 1.0, true, 0), ("なめらか・平面で切る", 1.0, true, 0), ("なめらか・平面で切る・手前", 1.0, true, 0), ("なめらか・平面で切る・宇宙", 1.0, true, 0), ("なめらか・ばっさり・w で", 1.0, true, 0), ("なめらか・ばっさり・ななめから", 1.0, true, 0), ("なめらか・ばっさり・ななめから・宇宙", 1.0, true, 0), ("なめらか・ばっさり・殻で", 1.0, true, 0), ("なめらか・自分地図・北極・殻で", 1.0, true, 0), ("なめらか・自分地図・北極・ばっさり中", 1.0, true, 0), ("なめらか・自分地図・東極・くさび中", 1.0, true, 0), ("なめらか・自分地図・北極", 1.0, true, 0), ("ダイブ0.25・なめらか", 1.0, true, 0), ("ダイブ0.50・なめらか", 1.0, true, 0), ("ダイブ1.00・なめらか", 1.0, true, 0), ("ダイブ1.00・なめらか・三人称", 1.0, true, 0), ("ダイブ1.00・120胞体・三人称", 1.0, true, 0), ("経度面・120胞体・ワイヤー", 1.0, true, 1), ("経度面・120胞体・半透明", 1.0, true, 2), ("経度面・120胞体・宇宙", 1.0, true, 0), ("経度面・120胞体・高さの色", 1.0, true, 0), ("経度面・120胞体・輪・ワイヤー", 1.0, true, 1), ("経度面・4方向", 1.0, true, 0), ("経度面・軸の色", 1.0, true, 0), ("経度面・円錐", 1.0, true, 0), ("経度面・全部", 1.0, true, 0), ("正面・光沢なし", 0.0, false, 0), ("正面・光沢とグレア", 1.0, true, 0), ("光沢とグレア・歩いた跡", 1.0, true, 0), ("彗星・歩いた跡", 1.0, true, 0), ("巨大彗星・歩いた跡", 1.0, true, 0), ("大彗星・歩いた跡", 1.0, true, 0), ("予定の道・歩いた跡", 1.0, true, 0), ("線の彗星・歩いた跡", 1.0, true, 0), ("極・前の丸・歩いた跡", 1.0, true, 0), ("跡・白い光・歩いた跡", 1.0, true, 0), ("極・英語・歩いた跡", 1.0, true, 0), ("同じ道・前方を消す", 1.0, true, 0), ("極・通った札・歩いた跡", 1.0, true, 0), ("光る瞬間", 1.0, true, 0), ("光る瞬間・軸の色", 1.0, true, 0), ("同じ道・消さない", 1.0, true, 0), ("跡・軸の色・宇宙・歩いた跡", 1.0, true, 0), ("極・光・宇宙・歩いた跡", 1.0, true, 0), ("4D遠近・かすみ", 1.0, true, 0), ("4D遠近・ぼかし・ワイヤー", 0.0, false, 1), ("4D遠近・両方", 1.0, true, 0), ("4D遠近・両方・宇宙", 1.0, true, 0), ("彗星・宇宙・歩いた跡", 1.0, true, 0), ("さんぽ印・歩いた跡", 1.0, true, 0), ("ZW影", 1.0, true, 0), ("ZW両方", 1.0, true, 0), ("ZW奥行き", 1.0, true, 0), ("ZW奥行き90", 1.0, true, 0), ("ZW奥行き150", 1.0, true, 0), ("投影新・yを捨てる", 1.0, true, 0), ("投影新・zを捨てる", 1.0, true, 0), ("輪郭・40", 1.0, true, 0), ("輪郭・90", 1.0, true, 0), ("輪郭・0・斜め", 1.0, true, 0), ("輪郭・0・斜め・のばさない", 1.0, true, 0), ("軸入れかえ・xy", 1.0, true, 0), ("軸入れかえ・yz", 1.0, true, 0), ("軸入れかえ・ZW残り", 1.0, true, 0), ("軸入れかえ・途中", 1.0, true, 0), ("ZW奥行き・回す間", 1.0, true, 0), ("ZW回転", 1.0, true, 0), ("ZW回転90", 1.0, true, 0), ("ZW回転・途中", 1.0, true, 0), ("ZW回転・戻り", 1.0, true, 0), ("4軸", 1.0, true, 0), ("4軸・0度", 1.0, true, 0), ("4軸・w斜め", 1.0, true, 0), ("沈む輪", 1.0, true, 0), ("沈む輪・回す間", 1.0, true, 0), ("沈む輪・つぶれた", 1.0, true, 0), ("沈む輪・回す間・初期", 1.0, true, 0), ("4軸・ふだん", 1.0, true, 0), ("4D変身・ふだん", 1.0, true, 0), ("4D変身・変身中", 1.0, true, 0), ("4D変身・戻った", 1.0, true, 0), ("4軸・遠近なし", 1.0, true, 0), ("4軸・短い", 1.0, true, 0), ("沈む輪・パンケーキ", 1.0, true, 0), ("沈む輪・遠近", 1.0, true, 0), ("沈む輪90", 1.0, true, 0), ("4軸・まっすぐ", 1.0, true, 0), ("4軸・まっすぐ0度", 1.0, true, 0), ("ZW回転・つぶす途中", 1.0, true, 0), ("ZW回転・つぶれた", 1.0, true, 0), ("ZW回転・x化け", 1.0, true, 0), ("ZW回転150・右z・回す間", 1.0, true, 0), ("ZW回転150・右z・つぶす途中", 1.0, true, 0), ("ZW回転150・右z・つぶれた", 1.0, true, 0), ("超球輪郭150・つぶす途中", 1.0, true, 0), ("超球輪郭150・つぶれた", 1.0, true, 0), ("超球輪郭60・つぶれた", 1.0, true, 0), ("超球輪郭60・斜め", 1.0, true, 0), ("超球輪郭90・つぶれた", 1.0, true, 0), ("投影新・回した・歩いた跡", 1.0, true, 0), ("投影新・yを捨てる・歩いた跡", 1.0, true, 0), ("投影新・傾けた・歩いた跡", 1.0, true, 0), ("輪郭40・歩いた跡", 1.0, true, 0), ("輪郭こま・0・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・歩いた跡", 1.0, true, 0), ("輪郭こま・XW・回る・歩いた跡", 1.0, true, 0), ("経度輪郭・0", 1.0, true, 0), ("経度輪郭・XW", 1.0, true, 0), ("経度投影・YW", 1.0, true, 0), ("両方輪郭・XW", 1.0, true, 0), ("円錐輪郭・0", 1.0, true, 0), ("円錐輪郭・XW", 1.0, true, 0), ("円錐投影・YW", 1.0, true, 0), ("120胞体・傾けた", 1.0, true, 0), ("120胞体輪郭・0", 1.0, true, 0), ("120胞体輪郭・XW", 1.0, true, 0), ("120胞体投影・YW", 1.0, true, 0), ("120胞体輪郭・ZW", 1.0, true, 0), ("正円・輪郭40", 1.0, true, 0), ("正円・輪郭0", 1.0, true, 0), ("正円・輪郭傾けた", 1.0, true, 0), ("投影新・回さない・歩いた跡", 1.0, true, 0), ("超球輪郭60・歩いた跡", 1.0, true, 0), ("ZW回転60・つぶす・歩いた跡", 1.0, true, 0), ("ZW回転60・回す間・歩いた跡", 1.0, true, 0), ("ZW回転・y化け", 1.0, true, 0), ("断面カット・画面", 1.0, true, 0), ("断面カット・物体", 1.0, true, 0), ("ポリゴンカット", 1.0, true, 0), ("断面カット・3D・y90", 1.0, true, 0), ("断面カット・3D・y90・回した", 1.0, true, 0), ("断面カット・物体・y90", 1.0, true, 0), ("引き出す・物体", 1.0, true, 0), ("引き出す・ポリゴン", 1.0, true, 0), ("ばっさり・x", 1.0, true, 0), ("ばっさり・引きはなす", 1.0, true, 0), ("ばっさり・軸の名前で戻る途中", 1.0, true, 0), ("ばっさり・yマイナス", 1.0, true, 0), ("ばっさり・yプラス", 1.0, true, 0), ("ばっさり・yマイナス・回した", 1.0, true, 0), ("宇宙ステンド", 1.0, true, 0), ("宇宙ステンド・厚み", 1.0, true, 0), ("宇宙ステンド・経度", 1.0, true, 0), ("宇宙ステンド・120胞体", 1.0, true, 0), ("宇宙ステンド・ばっさり", 1.0, true, 0), ("宇宙ステンド・平行", 1.0, true, 0), ("切り口だけ・真ん中の軸", 1.0, true, 0), ("切り口だけ・真ん中の軸・傾けた", 1.0, true, 0), ("ばっさり・xで切り直す途中", 1.0, true, 0), ("ばっさり・切り口だけへ", 1.0, true, 0), ("ばっさり・w・回した", 1.0, true, 0), ("ばっさり・分ける", 1.0, true, 0), ("ばっさり・帯だけ", 1.0, true, 0), ("ばっさり・殻のまま・宇宙", 1.0, true, 0), ("ばっさり・ネオン・宇宙", 1.0, true, 0), ("ばっさり・ネオン・切り口だけへ", 1.0, true, 0), ("4D切断・ネオン", 1.0, true, 0), ("4D切断・ネオン・平行", 1.0, true, 0), ("4D切断・ネオン・平行のすき間", 1.0, true, 0), ("4D切断・ネオン・正面A", 1.0, true, 0), ("4D切断・ネオン・正面B", 1.0, true, 0), ("ばっさり・ネオン・W正面", 1.0, true, 0), ("ばっさり・ネオン・W正面・引きはがす途中", 1.0, true, 0), ("ばっさり・ネオン・W正面・ほぼ球", 1.0, true, 0), ("4D切断・ネオン・経度", 1.0, true, 0), ("4D切断・ネオン・円錐", 1.0, true, 0), ("4D切断・ネオン・全部", 1.0, true, 0), ("4D切断・ネオン・120胞体", 1.0, true, 0), ("ばっさり・ネオン・経度", 1.0, true, 0), ("4D切断・リボン", 1.0, true, 0), ("4D切断・ホップ", 1.0, true, 0), ("4D切断・ビーズ", 1.0, true, 0), ("4D切断・ビーズ・通常", 1.0, true, 0), ("4D切断・細長ビーズ", 1.0, true, 0), ("4D切断・細長ビーズ・通常", 1.0, true, 0), ("ばっさり・細長ビーズ", 1.0, true, 0), ("4D切断・2Dビーズ", 1.0, true, 0), ("ばっさり・2Dビーズ", 1.0, true, 0), ("ばっさり・細長ビーズ・通常", 1.0, true, 0), ("4D切断・ホップ・通常", 1.0, true, 0), ("4D切断・リボン・通常", 1.0, true, 0), ("4D切断・リボン・布", 1.0, true, 0), ("4D切断・リボン・光", 1.0, true, 0), ("4D切断・リボン・光・通常", 1.0, true, 0), ("ばっさり・リボン・光", 1.0, true, 0), ("ばっさり・リボン・光・通常", 1.0, true, 0), ("ばっさり・リボン・布", 1.0, true, 0), ("ばっさり・リボン・引きはがす途中・布", 1.0, true, 0), ("4D切断・ネオン・通常", 1.0, true, 0), ("4D切断・黒", 1.0, true, 0), ("4D切断・黒・通常", 1.0, true, 0), ("4D切断・ガラス", 1.0, true, 0), ("4D切断・ガラス・通常", 1.0, true, 0), ("宇宙ステンド・通常", 1.0, true, 0), ("ばっさり・ビーズ・正面・通常", 1.0, true, 0), ("4D切断・ビーズ・詰めた", 1.0, true, 0), ("4D切断・ビーズ・正面", 1.0, true, 0), ("形のまま・宇宙", 1.0, true, 0), ("形のまま・ビーズ", 1.0, true, 0), ("形のまま・経度", 1.0, true, 0), ("形のまま・円錐", 1.0, true, 0), ("形のまま・全部", 1.0, true, 0), ("形のまま・120胞体", 1.0, true, 0), ("形のまま・詰めた内核", 1.0, true, 0), ("形のまま・ネオン", 1.0, true, 0), ("形のまま・リボン", 1.0, true, 0), ("ばっさり・ビーズ・詰めた", 1.0, true, 0), ("ばっさり・ビーズ・正面", 1.0, true, 0), ("はじで消える・切り口だけ・リボン・95", 1.0, true, 0), ("中から見る・リボン", 1.0, true, 0), ("B4Lab・同じ体積", 1.0, true, 0), ("B4Lab・同じ体積・切る", 1.0, true, 0), ("B4Lab・等しい間隔・切る", 1.0, true, 0), ("B4Lab・レース", 1.0, true, 0), ("B4Lab・レース・詰めた", 1.0, true, 0), ("B4Lab・レース・宇宙", 1.0, true, 0), ("なめらか・丸ごと", 1.0, true, 0), ("なめらか・丸ごと・宇宙", 1.0, true, 0), ("なめらか・切り口", 1.0, true, 0), ("なめらか・切り口・宇宙", 1.0, true, 0), ("なめらか・ばっさり", 1.0, true, 0), ("なめらか・ばっさり・宇宙", 1.0, true, 0), ("なめらか・回した切り口", 1.0, true, 0), ("なめらか・自分", 1.0, true, 0), ("なめらか・自分・奥", 1.0, true, 0), ("なめらか・自分・宇宙", 1.0, true, 0), ("なめらか・極星", 1.0, true, 0), ("なめらか・極星・回した", 1.0, true, 0), ("なめらか・極星・宇宙", 1.0, true, 0), ("なめらか・W消失地図", 1.0, true, 0), ("なめらか・W消失地図・宇宙", 1.0, true, 0), ("中から見る・宇宙", 1.0, true, 0), ("中から見る・ビーズ", 1.0, true, 0), ("中から見る・ガラス", 1.0, true, 0), ("中から見る・黒", 1.0, true, 0), ("中から見る・ステンド", 1.0, true, 0), ("中から見る・リボン・はじ", 1.0, true, 0), ("中から見る・リボン・詰めた", 1.0, true, 0), ("中から見る・リボン・途中", 1.0, true, 0), ("はじで消える・切り口だけ・リボン・99", 1.0, true, 0), ("はじで消える・切り口だけ・宇宙・95", 1.0, true, 0), ("はじで消える・切り口だけ・宇宙・99", 1.0, true, 0), ("はじで消える・切り口だけ・ビーズ・95", 1.0, true, 0), ("はじで消える・切り口だけ・ビーズ・99", 1.0, true, 0), ("はじで消える・ばっさり・リボン・95", 1.0, true, 0), ("はじで消える・ばっさり・リボン・99", 1.0, true, 0), ("はじで消える・ばっさり・宇宙・95", 1.0, true, 0), ("はじで消える・ばっさり・宇宙・99", 1.0, true, 0), ("はじで消える・ばっさり・ビーズ・95", 1.0, true, 0), ("はじで消える・ばっさり・ビーズ・99", 1.0, true, 0), ("原点またぎ・リボン・＋15", 1.0, true, 0), ("原点またぎ・リボン・＋3", 1.0, true, 0), ("原点またぎ・リボン・＋1", 1.0, true, 0), ("原点またぎ・リボン・−1", 1.0, true, 0), ("原点またぎ・リボン・−3", 1.0, true, 0), ("原点またぎ・リボン・−15", 1.0, true, 0), ("原点またぎ・宇宙・＋15", 1.0, true, 0), ("原点またぎ・宇宙・＋3", 1.0, true, 0), ("原点またぎ・宇宙・＋1", 1.0, true, 0), ("原点またぎ・宇宙・−1", 1.0, true, 0), ("原点またぎ・宇宙・−3", 1.0, true, 0), ("原点またぎ・宇宙・−15", 1.0, true, 0), ("はがす表裏・宇宙・x", 1.0, true, 0), ("はがす表裏・宇宙・y", 1.0, true, 0), ("はがす表裏・宇宙・z", 1.0, true, 0), ("はがす表裏・宇宙・w", 1.0, true, 0), ("はがす表裏・リボン・x", 1.0, true, 0), ("はがす表裏・リボン・y", 1.0, true, 0), ("はがす表裏・リボン・z", 1.0, true, 0), ("はがす表裏・リボン・w", 1.0, true, 0), ("はがす表裏・リボン・z・面のまま", 1.0, true, 0), ("はがす表裏・リボン・z・裏から", 1.0, true, 0), ("はがす表裏・宇宙・y・裏から", 1.0, true, 0), ("色の場・リボン・平行", 1.0, true, 0), ("色の場・リボン・傾き3", 1.0, true, 0), ("色の場・リボン・傾き8", 1.0, true, 0), ("色の場・リボン・傾き15", 1.0, true, 0), ("色の場・宇宙・平行", 1.0, true, 0), ("色の場・宇宙・傾き8", 1.0, true, 0), ("色の場・ネオン・傾き8", 1.0, true, 0), ("色の場・ビーズ・傾き3", 1.0, true, 0), ("色の場・ビーズ・傾き8", 1.0, true, 0), ("色の場・ビーズ・傾き15", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転・裏", 1.0, true, 0), ("色の場・ばっさり・宇宙・Z回転・裏", 1.0, true, 0), ("色の場・ばっさり・リボン・Z回転80・裏", 1.0, true, 0), ("色の場・ばっさり・ビーズ・Z回転85・裏", 1.0, true, 0), ("色の場・ばっさり・宇宙・Z回転", 1.0, true, 0), ("色の場・ばっさり・ネオン・Z回転", 1.0, true, 0), ("色の場・ばっさり・ビーズ・Z回転85", 1.0, true, 0), ("色の場・リボン・詰めた・傾き3", 1.0, true, 0), ("ばっさり・ビーズ", 1.0, true, 0), ("4D切断・ホップ・詰めた", 1.0, true, 0), ("ばっさり・ホップ", 1.0, true, 0), ("ばっさり・ホップ・引きはがす途中", 1.0, true, 0), ("4D切断・詰めた・宇宙", 1.0, true, 0), ("4D切断・詰めた・リボン・内核", 1.0, true, 0), ("ばっさり・詰めた・宇宙", 1.0, true, 0), ("ばっさり・詰めた・内核", 1.0, true, 0), ("ばっさり・詰めた・引きはがす途中", 1.0, true, 0), ("4D切断・リボン・正面", 1.0, true, 0), ("4D切断・リボン・120胞体", 1.0, true, 0), ("ばっさり・リボン", 1.0, true, 0), ("ばっさり・リボン・引きはがす途中", 1.0, true, 0), ("ばっさり・リボン・円錐", 1.0, true, 0), ("ばっさり・リボン・120胞体", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・横A", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・横B", 1.0, true, 0), ("ばっさり・ネオン・まっすぐなし・横A", 1.0, true, 0), ("ばっさり・ネオン・まっすぐなし・横B", 1.0, true, 0), ("ばっさり・ネオン・まっすぐ・斜め", 1.0, true, 0), ("ばっさり・まっすぐ・黒", 1.0, true, 0), ("ばっさり・ネオン・120胞体", 1.0, true, 0), ("ばっさり・ネオン", 1.0, true, 0), ("ばっさり・殻のまま", 1.0, true, 0), ("座標軸・プラスのみ", 1.0, true, 0), ("座標軸・立体", 1.0, true, 0), ("宇宙", 1.0, true, 0), ("宇宙・正面", 1.0, true, 0), ("宇宙・半透明・星の遠近", 1.0, true, 2), ("平面・手前", 1.0, true, 0), ("平面・x", 1.0, true, 0), ("平面・ポリゴン", 1.0, true, 0), ("4D切断", 1.0, true, 0), ("4D切断・宇宙", 1.0, true, 0), ("4D切断x・正面", 1.0, true, 0), ("4D切断x", 1.0, true, 0), ("4D切断・立体・回した", 1.0, true, 0), ("4D切断・線", 1.0, true, 0), ("4D切断・立体・宇宙", 1.0, true, 0), ("4D切断・立体・帯だけ", 1.0, true, 0), ("4D切断・ステンド・宇宙", 1.0, true, 0), ("4D切断・宇宙のまま", 1.0, true, 0), ("4D切断・宇宙のまま・通常", 1.0, true, 0), ("4D切断・宇宙のまま・厚み", 1.0, true, 0), ("4D切断・宇宙のまま・平行", 1.0, true, 0), ("4D切断・宇宙のまま・平行のすき間", 1.0, true, 0), ("4D切断・ステンド", 1.0, true, 0), ("4D切断・経度", 1.0, true, 0), ("4D切断・円錐", 1.0, true, 0), ("4D切断・全部", 1.0, true, 0), ("4D切断・120胞体", 1.0, true, 0), ("4D切断・120胞体・輪", 1.0, true, 0), ("4D切断・120胞体・ステンド", 1.0, true, 0), ("4D切断・経度・宇宙のまま", 1.0, true, 0), ("4D切断・120胞体・宇宙のまま", 1.0, true, 0), ("ばっさり・120胞体", 1.0, true, 0), ("ばっさり・経度・ステンド", 1.0, true, 0), ("ばっさり・ステンド・宇宙", 1.0, true, 0), ("ワイヤー", 0.0, false, 1), ("ワイヤー・宇宙", 1.0, true, 1), ("ハイブリッド・宇宙", 1.0, true, 0), ("ダイブ0.2", 1.0, true, 0), ("ダイブ0.45", 1.0, true, 0), ("ダイブ0.60", 1.0, true, 0), ("ダイブ0.70", 1.0, true, 0), ("ダイブ0.75", 1.0, true, 0), ("ダイブ0.50・三人称", 1.0, true, 0), ("ダイブ0.65・三人称", 1.0, true, 0), ("ダイブ0.80・三人称", 1.0, true, 0), ("ダイブ0.65", 1.0, true, 0), ("ダイブ0.8", 1.0, true, 0), ("ダイブ0.9", 1.0, true, 0), ("ダイブ0.65・軸なし", 1.0, true, 0), ("ダイブ1.00・三人称", 1.0, true, 0), ("ダイブ1.00・地平球・三人称", 1.0, true, 0), ("4D地上・歩いた跡", 1.0, true, 0), ("4D地上・宇宙・歩いた跡", 1.0, true, 0), ("4D地上・正面・歩いた跡", 1.0, true, 0), ("4D地上・ダイブ・歩いた跡", 1.0, true, 0), ("4D地上・首振り・歩いた跡", 1.0, true, 0), ("4D地上・入る途中・歩いた跡", 1.0, true, 0), ("ダイブ0.80・地平球・三人称", 1.0, true, 0), ("ダイブ0.65・地平球", 1.0, true, 0), ("ダイブ1.00・予定の道・三人称", 1.0, true, 0), ("ダイブ1.00・予定の道・急カーブ・三人称", 1.0, true, 0), ("ダイブ0.00・予定の道・急カーブ", 1.0, true, 0), ("ダイブ0.00・予定の道", 1.0, true, 0), ("ダイブ1.00・巨大彗星・三人称", 1.0, true, 0), ("ダイブ1.00・右へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・上へカーブ・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・三人称", 1.0, true, 0), ("ダイブ0.80・南へ・三人称", 1.0, true, 0), ("ダイブ0.60・三人称", 1.0, true, 0), ("球層・4方向", 1.0, true, 0), ("ダイブ0.60・4方向", 1.0, true, 0), ("ダイブ1.00・4方向・三人称", 1.0, true, 0), ("ダイブ1.00・南へ・4方向・三人称", 1.0, true, 0), ("ダイブ0.60・軸の色", 1.0, true, 0), ("球層・軸の色・宇宙", 1.0, true, 0), ("ダイブ0.60・4方向・深海", 1.0, true, 0), ("球層・4方向・深海", 1.0, true, 0), ("球層・4方向・宇宙", 1.0, true, 0), ("球層・4方向・宇宙・天の川の中心", 1.0, true, 0), ("球層・軸の色", 1.0, true, 0), ("球層・軸の色・ワイヤー", 0.0, false, 1)]
@@ -3784,6 +4103,193 @@ enum Verify {
                     }
                     r.clockOverride = 500 + t
                     print(String(format: "  %@：%.2f 秒 R %.3f 穴 %d（開いた %d）", name, t, st.worldR, st.tunHoles.count, st.tunHoles.filter { $0.open > 0.5 }.count))
+                }
+                if name.hasPrefix("花火") {                                      // 花火：名前の終わりの数字（度）まで進んだ所
+                    st.noSink = true; st.spaceMode = 1; st.fireOn = true; st.fireSync = true; st.fireLines = name.contains("経線") ? 1 : 0
+                    let an = name.contains("アナから")
+                    st.fireP = an ? SIMD4(0, 0, 0, 1) : simd_normalize(SIMD4<Double>(0.55, 0, 0.3, 0.75))
+                    func cl(_ v: SIMD4<Double>, _ o: [SIMD4<Double>]) -> SIMD4<Double> { var x = v; for q in o { x -= q * simd_dot(x, q) }; return simd_normalize(x) }
+                    st.fireF = cl(SIMD4(0, 0, 1, 0), [st.fireP]); st.fireU = cl(SIMD4(0, 1, 0, 0), [st.fireP, st.fireF]); st.fireR = cl(SIMD4(1, 0, 0, 0), [st.fireP, st.fireF, st.fireU])
+                    st.fireAng = (Double(name.suffix(3)) ?? 60) * .pi / 180
+                    let fp = st.fireP, ff = st.fireF, fu = st.fireU, fr = st.fireR
+                    r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: ff, vR: fr, vU: fu, vL: ff) }
+                    if name.contains("寄り") { st.diveT = 0.6 }
+                    st.fireLum = !name.contains("消")
+                    if name.contains("・色") {                                     // 色と輪（前後・右左・上下の＋と−）。中：ダイブの中・一：一人称・広：超広角
+                        if name.contains("中") { st.diveOn = true; st.diveT = 1; if name.contains("一") { st.diveThird = false; st.thirdK = 0 } }
+                        if let i = name.firstIndex(of: "広"), let d = Double(name[name.index(after: i)...].prefix(3)) { st.wideOn = true; st.wideDeg = d }
+                    }
+                    if name.contains("風景") {                                    // 風景花火
+                        st.fireFlow = true; let t0 = (Double(name.suffix(3)) ?? 60) * .pi / 180
+                        st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr; st.fireAng = t0; st.fireCard = false
+                        if name.contains("中") { st.diveOn = true; st.diveT = 1; if name.contains("一") { st.diveThird = false; st.thirdK = 0 } }
+                        if let i = name.firstIndex(of: "広"), let d = Double(name[name.index(after: i)...].prefix(3)) { st.wideOn = true; st.wideDeg = d }
+                        if name.contains("くらべ") && side == .right {               // 答え合わせ：180° の風景 ＝ まっすぐ走って真裏に着いた時の風景
+                            func px() -> [UInt8] { guard let i = r.image(iw, ih), let d = i.dataProvider?.data as Data? else { return [] }; return [UInt8](d) }
+                            func diff(_ a: [UInt8], _ b: [UInt8]) -> String { guard a.count == b.count, !a.isEmpty else { return "✗大きさ" }; var s = 0, big = 0; for i in 0..<a.count { let d = abs(Int(a[i]) - Int(b[i])); s += d; if d > 24 { big += 1 } }; return String(format: "平均の差 %.2f/255・大きくちがう所 %.2f%%", Double(s) / Double(a.count), Double(big) * 100 / Double(a.count)) }
+                            st.fireMute = true; st.fireCard = false; let A = px()
+                            st.fireFlow = false; st.fireAng = 0; let O = px()
+                            r.walkOverride = { .init(trail: [], pos: -fp, space: true, fwd: -ff, vR: -fr, vU: -fu, vL: -ff) }; let B = px()
+                            print("  答え合わせ（風景花火 180° と、真裏まで走った風景）：\(diff(A, B))　もとの風景とは：\(diff(A, O))")
+                            r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: ff, vR: fr, vU: fu, vL: ff) }
+                            st.fireFlow = true; st.fireAng = t0
+                            var out: [String] = []
+                            for (nm, f, a) in [("飛ばさない", false, 0.0), ("0°", true, 0.001), ("60°", true, 60.0), ("150°", true, 150.0), ("270°", true, 270.0)] {
+                                st.fireFlow = f; st.fireAng = a * .pi / 180
+                                for _ in 0..<3 { _ = r.image(2560, 1440) }
+                                let ms = (0..<8).map { _ -> Double in let c = CACurrentMediaTime(); _ = r.image(2560, 1440); return (CACurrentMediaTime() - c) * 1000 }.sorted()
+                                out.append(String(format: "%@ %.1f", nm, ms[4]))
+                            }
+                            print("  重さ（1 枚 ms、読み出しこみ）：" + out.joined(separator: "・"))
+                            st.fireFlow = true; st.fireAng = t0
+                        }
+                    }
+                    if name.contains("明るさ") && side == .right {               // 明るさくらべ：花火なしのダイブを 100 として、写真と風景花火の明るさ
+                        st.diveOn = true; st.diveT = 1; st.diveThird = false; st.thirdK = 0
+                        st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr; st.fireMute = true; st.fireCard = false; st.fireFlow = false; st.fireAng = 0
+                        r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: ff, vR: fr, vU: fu, vL: ff) }
+                        func lum(_ file: String? = nil) -> [Double] {
+                            guard let i = r.image(iw, ih), let d = i.dataProvider?.data as Data? else { return [0, 0, 0] }
+                            if let file, let c = CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir + "/明るさ_" + file + ".png") as CFURL, "public.png" as CFString, 1, nil) { CGImageDestinationAddImage(c, i, nil); CGImageDestinationFinalize(c) }
+                            var s = [0.0, 0.0, 0.0]; let px = [UInt8](d); var n = 0.0
+                            for k in stride(from: 0, to: px.count - 3, by: 4) { for c in 0..<3 { s[c] += Double(px[k + c]) }; n += 1 }
+                            return s.map { $0 / n }
+                        }
+                        func show(_ nm: String, _ v: [Double]) { print(String(format: "  明るさ %@：%.1f / %.1f / %.1f", nm, v[0], v[1], v[2])) }
+                        func frame() { st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr }        // はがきを入れると打ち上げ直しになるので、場所を戻す
+                        if name.contains("殻") {                                   // ダイブの球殻の明るさ・遠くだけ線を半分
+                            st.fireCard = false; st.fireOn = false; st.wireHalf3 = false; st.diveWireHalf = true
+                            for (sz, a) in [("アナ寄り", 0.0), ("カタ寄り", 2.3)] {
+                                let q = fp * cos(a) + ff * sin(a), g = ff * cos(a) - fp * sin(a)
+                                r.walkOverride = { .init(trail: [], pos: q, space: true, fwd: g, vR: fr, vU: fu, vL: g) }
+                                for (nm, lod, half, k) in [("線ぜんぶ", false, false, 1.0), ("前の遠く半分", true, true, 1.0), ("遠く半分", true, true, 1.0), ("遠く半分", true, true, 1.25), ("遠く半分", true, true, 1.5)] {
+                                    HyperLabRenderer.lodPlain = nm.hasPrefix("前"); st.wireLOD = lod; st.diveWireHalf = half; st.diveShellK = k; st.version &+= 1
+                                    show("\(sz)・\(nm)・\(k)", lum("殻_\(sz)_\(nm)_\(k)"))
+                                }
+                            }
+                            HyperLabRenderer.lodPlain = false; continue
+                        }
+                        for k in [1.0, 2.0] {
+                            r.renderKOverride = k; st.fireCard = false; frame()
+                            show("線\(Int(k)) 花火なし", lum("線\(Int(k))なし"))
+                            for (nm, old, lk) in [("前", true, 1.0), ("0.5", false, 0.5), ("0.7", false, 0.7), ("1", false, 1.0)] {
+                                HyperLabRenderer.panoLineOld = old; HyperLabRenderer.panoLineK = lk
+                                st.fireCard = true; st.fireCard360 = true; st.fireFull = true; frame(); st.fireShotNeed = true; st.fireAng = 0
+                                if let cb = r.queue.makeCommandBuffer() { r.panoStep(cb, all: true); cb.commit(); cb.waitUntilCompleted() }
+                                st.fireAng = 1; show("線\(Int(k)) 写真 57°・太さ \(nm)", lum("線\(Int(k))写真\(nm)"))
+                            }
+                        }
+                        HyperLabRenderer.panoLineOld = false; HyperLabRenderer.panoLineK = 1; frame()
+                        r.renderKOverride = 1; st.fireCard = false; st.fireFlow = true; frame()
+                        for w in [Float(0.12)] {
+                            HyperLabRenderer.flowNearW = w
+                            for a in [210, 270, 330] { st.fireAng = Double(a) * .pi / 180; show("風景花火 \(a)°・すかす広さ \(w)", lum("風景\(a)_\(w)")) }
+                        }
+                        st.fireAng = 20 * .pi / 180
+                    }
+                    if name.contains("はがき") && side == .right {                // 光のはがき：まずダイブの画面で撮ってから、その角度へ
+                        let a1 = st.fireAng; st.fireCard = true
+                        if name.contains("一") { st.diveThird = false; st.thirdK = 0 }     // 一人称：打ち上げた所から見ると、はがきは 180° まで動かないはず
+                        st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr; st.fireShotNeed = true; st.fireAng = 0; st.diveOn = true; st.diveT = 1
+                        st.fireCard360 = name.contains("円"); st.fireFull = name.contains("全"); st.fireShotNeed = true
+                        if st.fireCard360, let cb = r.queue.makeCommandBuffer() {     // 360°：6 面を一度に撮って、かかった時間も
+                            st.fireShotNeed = true
+                            let c0 = CACurrentMediaTime(); r.panoStep(cb, all: true); let c1 = CACurrentMediaTime(); cb.commit(); cb.waitUntilCompleted()
+                            print(String(format: "  6 面：GPU %.1f ms・CPU %.1f ms", (cb.gpuEndTime - cb.gpuStartTime) * 1000, (c1 - c0) * 1000))
+                            if name.hasSuffix("斜・300") {                                  // 本番と同じ撮り方：1 コマに 1 面ずつ、撮り終わってから貼る
+                                st.fireShot = nil; st.fireShotNeed = true; var ms: [String] = []
+                                for _ in 0..<6 { if let q = r.queue.makeCommandBuffer() { r.panoStep(q); q.commit(); q.waitUntilCompleted(); ms.append(String(format: "%.1f", (q.gpuEndTime - q.gpuStartTime) * 1000)) } }
+                                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                                print("  1 コマ 1 面：GPU \(ms.joined(separator: "・")) ms・写真 \(st.fireShot?.cube == nil ? "✗ない" : "あり")")
+                            }
+                        } else { _ = r.image(iw, ih) }
+                        st.fireAng = a1
+                        if let i = name.firstIndex(of: "広"), let d = Double(name[name.index(after: i)...].prefix(3)) { st.wideOn = true; st.wideDeg = d }   // 超広角
+                        print("  \(name)：写真 \(st.fireShot?.tex?.width ?? 0)×\(st.fireShot?.tex?.height ?? 0)")
+                        if name.contains("裏") { r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: -ff, vR: -fr, vU: fu, vL: -ff) } }
+                        if name.contains("着") { r.walkOverride = { .init(trail: [], pos: -fp, space: true, fwd: -ff, vR: fr, vU: fu, vL: -ff) } }   // 前へまっすぐ 180° 走って、真裏に着いた所
+                        if name.contains("斜") { let a: SIMD4<Double> = ff * 0.62 + fr * 0.62, f3 = simd_normalize(a + fu * 0.5), r3 = simd_normalize(fr - ff), u3 = simd_normalize(fu - f3 * simd_dot(fu, f3)); r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: f3, vR: r3, vU: u3, vL: f3) } }   // 立方体の角（つなぎ目 3 本）の方を見る
+                        if name.contains("歩") { let q = 0.45, p2 = fp * cos(q) + ff * sin(q), f2 = ff * cos(q) - fp * sin(q); r.walkOverride = { .init(trail: [], pos: p2, space: true, fwd: f2, vR: fr, vU: fu, vL: f2) } }   // 前へ約 26° 歩いた所
+                        if name.contains("後") { r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: -ff, vR: -fr, vU: fu, vL: -ff) } }
+                        if !name.contains("中") && !name.contains("後") { st.diveOn = false; st.diveT = 0 }
+                    }
+                    HyperLabRenderer.seeOld = name.contains("旧"); st.fireReal = !name.contains("大見")
+                    if name.contains("花火・大") {                                // 花火の大きさ：打ち上げた所に止まって、三人称のダイブで見る
+                        if side == .left { continue }
+                        st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr; st.fireAng = (Double(name.suffix(3)) ?? 60) * .pi / 180; st.fireCard = false; st.fireFlow = false
+                        st.diveOn = true; st.diveT = 1; st.cursor = 1; st.walk = true
+                        r.walkOverride = { .init(trail: [], pos: fp, space: true, fwd: ff, vR: fr, vU: fu, vL: ff) }
+                    }
+                    if name.contains("乗る") {                                    // 花火に乗る：彗星は同じ速さで前へ走っている（止：止まっている）。B 後ろ・R 右・U 上、一：一人称
+                        if side == .left { continue }
+                        let t0 = (Double(name.suffix(3)) ?? 60) * .pi / 180, a = name.contains("止") ? 0 : t0, q = fp * cos(a) + ff * sin(a), g = ff * cos(a) - fp * sin(a)
+                        st.fireP = fp; st.fireF = ff; st.fireU = fu; st.fireR = fr; st.fireAng = t0; st.fireCard = false; st.fireFlow = false
+                        st.diveOn = true; st.diveT = 1; st.cursor = 1; st.walk = true; if name.contains("一") { st.diveThird = false; st.thirdK = 0 }
+                        r.walkOverride = { .init(trail: (0..<200).map { let b = a * Double($0) / 200; return fp * cos(b) + ff * sin(b) }, pos: q, space: true, fwd: g, vR: fr, vU: fu, vL: g) }
+                        st.rideQuiet = true; st.fireRide = name.contains("R") ? 2 : name.contains("U") ? 4 : 1; st.rideQuiet = false
+                        st.rideTo = st.rideSeat(st.fireRide); st.rideT0 = -99
+                        if name.contains("見") { st.rideWatchK = 1; if let v = st.rideTo!.toward(q).v { st.rideTo!.look = HyperLabState.turnTo(st.rideTo!.look, v, 9) } }
+                    }
+                    if name.contains("地図") { if side == .left { continue }; r.overview = true; r.ovMotion = true; r.domOverride = 1; for k in 0..<45 { r.clockOverride = 1000 + Double(k) * 0.1; _ = r.image(160, 135) } }
+                }
+                if side == .right && name == "花火・はがき円全広360中一・200" {       // 重さ：ふつう・超広角・視界いっぱいを、2560 × 1440 で 12 回ずつ（真ん中の値）
+                    let w0 = st.wideOn, f0 = st.fireFull, c0 = st.fireCard; var out: [String] = []
+                    for (nm, w, c, f) in [("ふつう", false, false, false), ("超広角 360°", true, false, false), ("ふつう＋360°", false, true, false), ("ふつう＋視界いっぱい", false, true, true), ("超広角＋視界いっぱい", true, true, true)] {
+                        st.wideOn = w; st.fireCard = c; st.fireFull = f; r.fishT = -1
+                        for _ in 0..<3 { _ = r.image(2560, 1440) }
+                        let ms = (0..<12).map { _ -> Double in let a = CACurrentMediaTime(); _ = r.image(2560, 1440); return (CACurrentMediaTime() - a) * 1000 }.sorted()
+                        out.append(String(format: "%@ %.1f", nm, ms[6]))
+                    }
+                    print("  重さ（1 枚 ms、読み出しこみ）：" + out.joined(separator: "・")); st.wideOn = w0; st.fireFull = f0; st.fireCard = c0; r.fishT = -1
+                }
+                if name.hasPrefix("選ぶ球層") {                                    // 選んだ球層だけ
+                    st.pickOn = !name.contains("全部"); let n = max(2, st.layers)
+                    st.pickSet = name.contains("なし") ? [] : name.contains("赤道") ? [n] : [2, n, 2 * n - 4]
+                    if name.contains("4方向") { st.shellMode = 1 }
+                    if name.contains("輪切り") { st.cutOn = true; st.cutKind = 2; st.cut4Keep = 1; st.cut4Axis = 0; st.cutPos = 0.1; st.cutFaceNone = false }
+                    if name.contains("ダイブ") || name.contains("地図") { st.cursor = 1; st.walk = true; let q = simd_normalize(SIMD4<Double>(0.5, 0.1, 0.2, 0.75)); let f0 = simd_normalize(SIMD4<Double>(-0.7, 0, 0, 0.6) - q * simd_dot(SIMD4<Double>(-0.7, 0, 0, 0.6), q))
+                        r.walkOverride = { .init(trail: [], pos: q, space: true, fwd: f0, vR: SIMD4<Double>(0, 1, 0, 0), vU: SIMD4<Double>(0, 0, 1, 0), vL: f0) } }
+                    if name.contains("ダイブ") { if side == .left { continue }; st.diveOn = true; st.diveT = 1 }
+                    if name.contains("地図") { if side == .left { continue }; r.overview = true; r.ovMotion = true; r.domOverride = 1; for j in 0..<45 { r.clockOverride = 1000 + Double(j) * 0.1; _ = r.image(160, 135) } }
+                    st.bump()
+                }
+                st.donutForce = name.hasPrefix("網・")
+                if st.donutForce {                                             // ドーナツの網：太さが 25°・45°・75° になる所
+                    if side == .left { continue }
+                    let a0 = (Double(name.dropFirst(2).prefix(2)) ?? 45) * .pi / 180
+                    func a4(_ t: Double) -> SIMD4<Double> { let v = RouteStore.wildCurve(5, t) ?? [0, 0, 0, 1]; return SIMD4(v[0], v[1], v[2], v[3]) }
+                    let t = stride(from: 0.1, to: 0.53, by: 0.001).first { HyperLabState.donutFat(a4($0)) >= a0 } ?? 0.3, q = a4(t)
+                    var f: SIMD4<Double> = a4(t + 1e-4) - q; f = simd_normalize(f - q * simd_dot(f, q))
+                    var ax: [SIMD4<Double>] = []
+                    for e in [SIMD4<Double>(0, 1, 0, 0), SIMD4<Double>(0, 0, 1, 0), SIMD4<Double>(1, 0, 0, 0), SIMD4<Double>(0, 0, 0, 1)] where ax.count < 2 {
+                        var v = e; for o in [q, f] + ax { v -= o * simd_dot(v, o) }
+                        if simd_length(v) > 0.3 { ax.append(simd_normalize(v)) }
+                    }
+                    let tr = (0...400).map { a4(t - 0.12 * Double(400 - $0) / 400) }, u1 = ax[0], r1 = ax[1]
+                    r.walkOverride = { .init(trail: tr, pos: q, space: true, fwd: f, vR: r1, vU: u1, vL: f) }
+                    st.cursor = 1; st.walk = true
+                    if name.contains("ダイブ") { st.diveOn = true; st.diveT = 1 }
+                    if name.contains("地図") { r.overview = true; r.ovMotion = true; r.domOverride = 1; for j in 0..<45 { r.clockOverride = 1000 + Double(j) * 0.1; _ = r.image(160, 135) } }
+                    st.bump()
+                }
+                if name.hasPrefix("技・") {                                       // 技の道：1 周歩いた跡（ダイブは 4 割の所から前を見る）
+                    if side == .left { continue }
+                    let k = Int(name.dropFirst(2).prefix(1)) ?? 0, dive = name.contains("ダイブ")
+                    if let w = Renderer(device: MTLCreateSystemDefaultDevice()!) {
+                        let rt = CustomRoute(name: "確かめ", pts: RouteStore.wildPoints(k), flow: true)
+                        w.set = .plain; w.resetOnRoute(rt); w.startCustom(rt)
+                        let len: Double = (w.cr.flow?.len ?? 1) * (dive ? 0.4 : 1)
+                        var tr: [SIMD4<Double>] = [w.cam.w.p], d = 0.0
+                        while d < len { w.crStep(0.02); d += 0.02; tr.append(w.cam.w.p) }
+                        let F = w.cam.lookFrame(), q = w.cam.w.p, vr: SIMD4<Double> = w.cam.w.r, vu: SIMD4<Double> = w.cam.w.u
+                        let lf: SIMD4<Double> = F.L
+                        let u1: SIMD4<Double> = simd_normalize(vu - lf * simd_dot(vu, lf)), r0: SIMD4<Double> = vr - lf * simd_dot(vr, lf)
+                        let r1: SIMD4<Double> = simd_normalize(r0 - u1 * simd_dot(r0, u1))
+                        r.walkOverride = { .init(trail: tr, pos: q, space: true, fwd: lf, vR: r1, vU: u1, vL: lf) }
+                    }
+                    st.cursor = 1; st.walk = true
+                    if dive { st.diveOn = true; st.diveT = 1 }
+                    if name.contains("地図") { r.overview = true; r.ovMotion = true; r.domOverride = 1; for j in 0..<45 { r.clockOverride = 1000 + Double(j) * 0.1; _ = r.image(160, 135) } }
                 }
                 guard let img = r.image(iw, ih) else { continue }
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("超球_\(name)_\(side == .left ? "左" : "右").png")

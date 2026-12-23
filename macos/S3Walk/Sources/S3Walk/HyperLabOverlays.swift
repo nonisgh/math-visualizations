@@ -3,6 +3,28 @@ import SwiftUI
 import MetalKit
 import CoreVideo
 
+/// 花火の「光のはがき」：打ち上げた瞬間のダイブの画面の写真と、その升目が打ち上げた所から見てどの向きか
+final class FireShot {
+    static let nx = 36, ny = 22
+    let dirs: [SIMD4<Double>], right: Float                              // right：画面で見て右のふちが、写真の右（＋1）か左（−1、鏡の時）か
+    var tex: MTLTexture? = nil
+    // 360°：まわり 6 枚の写真（立方体の 6 つの面）と、打ち上げた所の向き（前・右・上）→ 撮った時の 3D の向き
+    var cube: MTLTexture? = nil, toCube = matrix_identity_double3x3
+    init(dirs: [SIMD4<Double>], right: Float) { self.dirs = dirs; self.right = right }
+    static let faceSize = 1536                                           // 重さは網目の点の数で決まり、面の大きさではほとんど変わらない（1 面 GPU 7〜15 ms）
+    /// 立方体の面 k を撮るカメラの右・上・うしろ（3D）。Metal の面の並べ方は裏返し（左手系）なので、x を反対にした世界として撮り、貼る時も x を反対にして読む
+    static func face(_ k: Int) -> (r: SIMD3<Double>, u: SIMD3<Double>, b: SIMD3<Double>) {
+        let f: [SIMD3<Double>] = [SIMD3(-1, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, -1, 0), SIMD3(0, 0, 1), SIMD3(0, 0, -1)]
+        let u: [SIMD3<Double>] = [SIMD3(0, 1, 0), SIMD3(0, 1, 0), SIMD3(0, 0, -1), SIMD3(0, 0, 1), SIMD3(0, 1, 0), SIMD3(0, 1, 0)]
+        return (simd_cross(f[k], u[k]), u[k], -f[k])
+    }
+    /// 360° の泡の網目：打ち上げた所から見た向き（前・右・上の成分）。緯度 48 × 経度 96
+    static let pa = 48, pb = 96
+    static let ball: [SIMD3<Double>] = (0...pa).flatMap { i -> [SIMD3<Double>] in
+        let th = Double.pi * Double(i) / Double(pa)
+        return (0...pb).map { j -> SIMD3<Double> in let ph = 2 * Double.pi * Double(j) / Double(pb); return SIMD3(sin(th) * cos(ph), sin(th) * sin(ph), cos(th)) }
+    }
+}
 extension HyperLabRenderer {
     /// a から b への矢印（細い管＋円すいの頭。マイナスの側は細く）。光の当たり方は輪と同じ（つや）
     static func arrow(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ col: SIMD3<Float>, r: Double = 0.016, plus: Bool = false) -> [HLVert] {
@@ -328,9 +350,16 @@ extension HyperLabRenderer {
         }
         let fill = line(false), bounds = CTLineGetBoundsWithOptions(fill, .useGlyphPathBounds)
         let check = s.hasPrefix("✓"), pad: CGFloat = check ? 40 : 18, W = Int(ceil(bounds.width + pad * 2)), H = Int(ceil(size * (check ? 1.55 : 1.3)))
-        var px = [UInt8](repeating: 0, count: W * H * 4)
-        guard let ctx = CGContext(data: &px, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        // 小さく出しても文字がつぶれないよう、縮めた大きさごと（ミップマップ）に、その大きさで文字を描き直す
+        let levels = max(1, min(6, Int(log2(Double(min(W, H)) / 6)) + 1))
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: W, height: H, mipmapped: true); d.usage = [.shaderRead]; d.mipmapLevelCount = levels
+        guard let tex = device.makeTexture(descriptor: d) else { return nil }
+        for lv in 0..<levels {
+        let lw = max(1, W >> lv), lh = max(1, H >> lv)
+        var px = [UInt8](repeating: 0, count: lw * lh * 4)
+        guard let ctx = CGContext(data: &px, width: lw, height: lh, bitsPerComponent: 8, bytesPerRow: lw * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: CGFloat(lw) / CGFloat(W), y: CGFloat(lh) / CGFloat(H))
         if check {
             // 通った極・目印：蛍光の黄緑の長丸で囲む（中はうすく光らせる）
             let r = CGRect(x: 8, y: 8, width: CGFloat(W) - 16, height: CGFloat(H) - 16), path = CGPath(roundedRect: r, cornerWidth: r.height / 2, cornerHeight: r.height / 2, transform: nil)
@@ -342,9 +371,8 @@ extension HyperLabRenderer {
         CTLineDraw(line(true), ctx)
         ctx.textPosition = CGPoint(x: pad - bounds.minX, y: (CGFloat(H) - bounds.height) / 2 - bounds.minY)
         CTLineDraw(fill, ctx)
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: W, height: H, mipmapped: false); d.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: d) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0, withBytes: px, bytesPerRow: W * 4)   // 記憶の 1 行目が絵の上（そのまま送る）
+        tex.replace(region: MTLRegionMake2D(0, 0, lw, lh), mipmapLevel: lv, withBytes: px, bytesPerRow: lw * 4)   // 記憶の 1 行目が絵の上（そのまま送る）
+        }
         labelTex[key] = tex
         Self.labelLock.lock()
         if Self.labelShared.count > 600 { Self.labelShared.removeAll() }   // 上限（窓ごとの覚えは残るので、描いている札は消えない）
@@ -353,23 +381,28 @@ extension HyperLabRenderer {
         return tex
     }
     /// 描いた絵 src を、鏡を広げながら dst へ
+    static let lblLog = ProcessInfo.processInfo.environment["S3_LBL_LOG"] != nil
     func mirrorPass(_ cb: MTLCommandBuffer, _ src: MTLTexture, _ dst: MTLTexture) {
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = .dontCare; rp.colorAttachments[0].storeAction = .store
         guard let f = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
         // y：周辺減光とコントラスト（ダイブで寄るほど。黒をより黒く・端を暗く）、z：横÷縦
         var k = SIMD4<Float>(Float(diveMirror), Float(Self.diveEase(dvT).1), Float(src.width) / Float(max(1, src.height)), 1)
-        f.setRenderPipelineState(mirPipe); f.setFragmentTexture(src, index: 0); f.setFragmentBytes(&k, length: 16, index: 0)
+        var cx = Float(0.5 + (mainPane ? Self.layShift : 0) / 2)
+        f.setRenderPipelineState(mirPipe); f.setFragmentTexture(src, index: 0); f.setFragmentBytes(&k, length: 16, index: 0); f.setFragmentBytes(&cx, length: 4, index: 1)
         f.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3); f.endEncoding()
     }
     /// 札を 1 枚：c を真ん中に、いつも画面に向く板で（大きさは画面の上でだいたい同じに。k で倍率）
-    func drawLabel(_ e: MTLRenderCommandEncoder, _ s: String, _ col: SIMD3<Float>, _ c: SIMD3<Double>, k: Double = 1, math: Bool = true, serif: Bool = false) {
+    func drawLabel(_ e: MTLRenderCommandEncoder, _ s: String, _ col: SIMD3<Float>, _ c: SIMD3<Double>, k: Double = 1, math: Bool = true, serif: Bool = false, later: HLUni? = nil, lift: Bool = false) {
         guard let tex = labelTexture(s, col, math: math, serif: serif) else { return }
         let (eye, Rv, Uv, _) = camBasis()
-        let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * k, wid = hgt * Double(tex.width) / Double(tex.height)
-        let rx = Rv * (wid / 2 * mirrorX), uy = Uv * (hgt / 2)
+        let dist = simd_length(eye - c), hgt = 0.075 * dist / 5.5 * 2.6 * k * wideLabelK, wid = hgt * Double(tex.width) / Double(tex.height)
+        let defer1 = labelDefer && later != nil                          // 鏡のあとに描くので、文字を裏返さない
+        guard let (bR, bU) = bill(c, wid * 1.2, eye, Rv, Uv) else { return }
+        let rx = bR * (wid / 2 * (defer1 ? 1 : mirrorX)), uy = bU * (hgt / 2)
         func lv(_ p: SIMD3<Double>, _ uv: SIMD2<Float>) -> HLLabelVert { HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(uv.x, uv.y, 0, 0)) }
         var q = [lv(c - rx - uy, [0, 1]), lv(c + rx - uy, [1, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx - uy, [0, 1]), lv(c + rx + uy, [1, 0]), lv(c - rx + uy, [0, 0])]
+        if defer1, let u = later { labelLater.append((tex, q, u, lift)); return }
         e.setVertexBytes(&q, length: MemoryLayout<HLLabelVert>.stride * 6, index: 0); e.setFragmentTexture(tex, index: 0)
         e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
@@ -445,14 +478,14 @@ extension HyperLabRenderer {
         var tags: [(String, SIMD3<Float>, SIMD3<Double>, Bool, Bool)] = []   // 名前・色・場所・英語（セリフ体）・極
         // 光で描く時：画面に向く板 1 枚に、cmf が色の光・十字のきらめき（通った）／光の輪（まだ）を描く
         var ctri: [HLCometVert] = []
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = HLClock.now()
         /// 当たった瞬間の光の強さ（1 → 0、約 0.9 秒）。極は番号、目印は場所で探す（周回でチェックが消えても光る）
         func flashOf(pole k: Int) -> Float {
-            guard let h = Journey.hitPulse.last(where: { $0.pole == k }) else { return 0 }
+            guard let h = Journey.hitPulse.last(where: { $0.pole == k && $0.t <= now }) else { return 0 }
             let f = max(0, 1 - (now - h.t) / 0.9); return Float(f * f)
         }
         func flashOf(mark m: SIMD4<Double>) -> Float {
-            guard let h = Journey.hitPulse.last(where: { $0.pole < 0 && simd_distance($0.p, m) < 1e-9 }) else { return 0 }
+            guard let h = Journey.hitPulse.last(where: { $0.pole < 0 && simd_distance($0.p, m) < 1e-9 && $0.t <= now }) else { return 0 }
             let f = max(0, 1 - (now - h.t) / 0.9); return Float(f * f)
         }
         /// ピカッ：大きな板に、弾ける光と広がる輪
@@ -478,11 +511,11 @@ extension HyperLabRenderer {
         // 8 つの極（さんぽの地図と同じ色・名前）：通った極は塗りつぶしと ✓、まだの極（いつも出す時）は輪
         let wt = MapRenderer.worldTag(st.worldR), rTag = wt.isEmpty ? "" : " " + wt   // R の世界の極：その S³ の上に描き、札に R0.2 などを添える（アナ極 +w R0.2）
         // 奥の極から描く（手前の極の玉・札がいちばん上に）。同じ所に重なった札は、いちばん手前の極のだけを出す
-        let poleD = Dictionary(uniqueKeysWithValues: poles.map { ($0, simd_length(eye - wPlace(FIXED[$0].c).0)) })
+        let poleD = Dictionary(uniqueKeysWithValues: poles.map { ($0, simd_length(eye - wPlace(flowP(FIXED[$0].c)).0)) })
         var poleTags: [(tag: (String, SIMD3<Float>, SIMD3<Double>, Bool, Bool), c: SIMD3<Double>, d: Double)] = []
         for k in poles.sorted(by: { poleD[$0]! > poleD[$1]! }) {
             // 4D の裏側（w′ が地平より小さい：赤道の極はふだんここ）でも 0.7 は残す（0.5 だと明るい殻の上で埋もれた）
-            let (c, f) = wPlace(FIXED[k].c), col = poleColor(k), vis = Float((0.7 + 0.3 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
+            let (c, f) = wPlace(flowP(FIXED[k].c)), col = poleColor(k), vis = Float((0.7 + 0.3 * f) * hzVis(FIXED[k].c)), hit = wk.poles.contains(k)
             let fl = flashOf(pole: k)
             // 光る星は足し算なので、明るい殻（黄緑・黄）の上では色が白く飛んで埋もれる：下に暗い丸を敷いて浮かせる
             if smooth && !overview { disc(c, 0, 0.15, SIMD4(col, 0.3 * vis)); disc(c, 0, 0.07, SIMD4(col, 0.75 * vis)) }   // なめらか：暗い丸は敷かず（もやに穴があいて見える）、極の色の丸を敷く
@@ -500,6 +533,10 @@ extension HyperLabRenderer {
             else if hit { disc(c, 0, 0.11, SIMD4(col, 0.25 * vis)); disc(c, 0, 0.06, SIMD4(col, vis)); disc(c, 0.06, 0.072, SIMD4(1, 1, 1, 0.9 * vis)) }
             else { disc(c, 0, 0.06, SIMD4(col, 0.14 * vis)); disc(c, 0.045, 0.062, SIMD4(col, 0.9 * vis)) }
             let pn = (st.poleEN ? MapRenderer.poleNameEN(FIXED[k]) : MapRenderer.poleName(FIXED[k])) + " " + MapRenderer.poleAxis(FIXED[k]) + rTag
+            if Self.lblLog {                                              // 確かめ用：極の星と名前の、画面の上の場所（NDC）
+                let m = u0.mvp, a = m * SIMD4<Float>(SIMD3<Float>(c), 1), b = m * SIMD4<Float>(SIMD3<Float>(c + Uv * 0.15), 1)
+                print(String(format: "札 %@ 星 %.3f %.3f 名前 %.3f %.3f 見え %.2f %@", pn, a.x / a.w, a.y / a.w, b.x / b.w, b.y / b.w, hzVis(FIXED[k].c), side == .right ? "右" : "左"))
+            }
             if hzVis(FIXED[k].c) > 0.5 { poleTags.append(((hit ? "✓" + pn : pn, col, c + Uv * 0.15, st.poleEN, true), c, poleD[k]!)) }   // 名前は極の色、✓ だけ蛍光（labelTexture）。地平球の先は札も出さない
         }
         // 軸がこちらを向くと、その軸の上の極（W-Z 90° ならアナ・カタ・天・地）が画面の同じ所に重なり、札が読めなくなる：より手前の極と目から見て同じ向き（約 2°）の札は出さない
@@ -540,11 +577,15 @@ extension HyperLabRenderer {
         }
         e.setRenderPipelineState(lbPipe); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1)
         let lk = side == .right && dvT > 0 ? 0.5 : 0.7                // 寄っている間も名前を（小さく）。目印の番号はこの大きさ
-        for (s, col, c, en, pole) in tags { drawLabel(e, s, col, c, k: pole ? lk * 0.78 : lk, math: false, serif: en) }   // 極の名前は小さく（英語はセリフ体）
+        let poleK = side == .right && dvT > 0 ? 1.75 : 0.78              // ダイブ画面の極の名前は大きく（前は 0.78 で、画面の上で 6 ポイントほどしかなく読めなかった。2.1（12 ポイント）は少し大きかったので 1.75（10 ポイントほど））
+        // ダイブ画面：名前は 3D の「上へ 0.15」だと、画面の上とずれる（近い星はずっと上・裏の星は下に）。星の所に置いて、あとで画面の上で真上へ持ち上げる
+        let liftNow = side == .right && dvT > 0 && labelDefer && !overview
+        if mini { for (s, col, c, en, _) in tags { miniTags.append((s, col, c, en, false)) } }   // ミニ地図：札は大きな窓の上に読める大きさで（drawMini）
+        else { for (s, col, c, en, pole) in tags { drawLabel(e, s, col, liftNow ? c - Uv * 0.15 : c, k: pole ? lk * poleK : lk, math: false, serif: en, later: u, lift: liftNow) } }   // 極の名前は小さく（英語はセリフ体）
     }
     /// 軸の名前の札：矢印の先の少し外に、いつも画面に向く板で。左の z は右の w に当たるので「z(w)」（紫）
     func drawAxisLabels(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
-        guard st.axes else { return }
+        guard st.axes || mini else { return }                           // ミニ地図は、いつも x y z w の札を（球の外に）
         let (eye, Rv, Uv, _) = camBasis(), lr = leftRot()
         if side == .right && !overview && dvT <= 0 && !sinkRightView() {   // 殻のうしろにかくれた矢印も見えるように：殻を描いたあと（ここ）で、細い平たい矢印を上に重ねる（上を向いた y の矢じりなど。黒いふちはつけない）
             var ghost: [HLVert] = [], glow: [HLVert] = []
@@ -630,6 +671,7 @@ extension HyperLabRenderer {
         if side == .left && !overview { HyperLabState.leftAxisHit = [:] }
         if mainPane { HyperLabState.rightAxisHit = [:] }
         for (ii, (s, col0, c0)) in items.enumerated() {
+            if mini { miniTags.append((s, col0, c0, false, true)); continue }
             let glow = glowIdx.contains(ii), col = glow ? simd_mix(col0, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: 0.55)) : col0   // 光らせる札は白っぽく明るく
             guard let tex = labelTexture(s, col) else { continue }
             var c = c0
@@ -1302,12 +1344,12 @@ extension HyperLabRenderer {
         if mainPane && side == .right { st.gcRunPrev = runNow }
         guard st.gcShow, side == .right, !overview, dvT == 0 else { return }
         if mainPane && runStart {                                        // 走り出したら：金の線は ふわっと消して、いつもの予定の道に
-            let t0: Double = CACurrentMediaTime() - 3
+            let t0: Double = HLClock.now() - 3
             if st.gcShowT0 < 0 || st.gcShowT0 > t0 { st.gcShowT0 = t0 }
         }
         var fade: Float = 1                                              // 3 秒で消す：3 秒たったら 1.2 秒かけて消えて、いつもの予定の道と矢印だけに
         if st.gcShowT0 >= 0 {
-            let age: Double = CACurrentMediaTime() - st.gcShowT0
+            let age: Double = HLClock.now() - st.gcShowT0
             if age >= 4.2 { let s = st; DispatchQueue.main.async { if s.gcShowT0 >= 0 { s.gcShow = false; s.gcShowT0 = -1; s.bump() } }; return }
             let x: Double = max(0, min(1, (age - 3) / 1.2))
             fade = Float(1 - x * x * (3 - 2 * x)); st.version &+= 1
@@ -1316,7 +1358,7 @@ extension HyperLabRenderer {
         var pts: [SIMD3<Double>] = []
         for i in 0...240 { let t: Double = Double(i) / 240 * 2 * .pi; pts.append(walkPlace(ring.point(t)).0) }
         // さんぽが通った所は 1.5 秒かけて消える（明るさを 6 段に分けて、同じ段の続きを 1 本の線に）
-        let now = CACurrentMediaTime(), gold = SIMD3<Float>(1, 0.82, 0.3), n = st.gcCover.count
+        let now = HLClock.now(), gold = SIMD3<Float>(1, 0.82, 0.3), n = st.gcCover.count
         func level(_ i: Int) -> Int {
             let t0 = st.gcCover[i % n]; guard t0 >= 0 else { return 6 }
             let f: Double = 1 - min(1, (now - t0) / 1.5); return Int((f * 6).rounded(.up))
@@ -1725,7 +1767,7 @@ extension HyperLabRenderer {
             for i in 0..<na { for j in 0..<nb { tri += [vert(i, j), vert(i + 1, j), vert(i + 1, j + 1), vert(i, j), vert(i + 1, j + 1), vert(i, j + 1)] } }
             guard let buf = tri.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { continue }
             var cols: [SIMD4<Float>] = []
-            for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), 1)) } }
+            for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), st.shellShown(i, south, n) ? 1 : 0)) } }
             var sl = HLSlice()
             sl.a = SIMD4(Float(R), 0, 0, Float(n))
             sl.f.w = Float(Self.parallelK(a4w: f.dp.w, c: 0, rr: R, n: n))
@@ -1838,7 +1880,7 @@ extension HyperLabRenderer {
         }
         let n = max(2, st.layers)
         var cols: [SIMD4<Float>] = []
-        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), 1)) } }
+        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), st.shellShown(i, south, n) ? 1 : 0)) } }
         var sl = HLSlice()
         func f4(_ d: simd_double4x4) -> simd_float4x4 { simd_float4x4(columns: (SIMD4<Float>(d.columns.0), SIMD4<Float>(d.columns.1), SIMD4<Float>(d.columns.2), SIMD4<Float>(d.columns.3))) }
         sl.inv = f4(m.inverse)
@@ -2151,7 +2193,7 @@ extension HyperLabRenderer {
         for i in 0..<na { for j in 0..<nb { tri += [vert(i, j), vert(i + 1, j), vert(i + 1, j + 1), vert(i, j), vert(i + 1, j + 1), vert(i, j + 1)] } }
         let n = max(2, st.layers)
         var cols: [SIMD4<Float>] = []
-        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), 1)) } }
+        for south in [false, true] { for i in 0..<n { cols.append(SIMD4(Self.layerColor(i, n, south), st.shellShown(i, south, n) ? 1 : 0)) } }
         var sl = HLSlice()
         sl.a = SIMD4(Float(R), Float(c), Float(ax), Float(n))
         sl.f.w = Float(Self.parallelK(a4w: m.columns.3[ax], c: c, rr: R, n: n))   // 色の場：刃が殻と平行に近いほど 切り口の面を殻の色の光で包む
@@ -2255,7 +2297,8 @@ extension HyperLabRenderer {
     ///   緯度の殻・経度の面は 本当の円（2 枚の超平面 ∩ 超球面）。円錐は 切り口の球面の上の等高線。正 120 胞体は 壁（となりの部屋の中心から同じ近さ ＝ 原点を通る超平面）の円を、その 2 部屋がいちばん近い所だけ
     func neonCurves(_ m: simd_double4x4, cIn: Double? = nil) -> [(p: [SIMD4<Double>], col: SIMD3<Float>, closed: Bool)] {
         let R = Self.R, c = cIn ?? st.cutPos * R, ax = max(0, min(3, st.cut4Axis)), n = max(2, st.layers), cm = st.coordModel
-        let key: [Double] = (0..<4).flatMap { k in (0..<4).map { m[k][$0] } } + [c, Double(ax), Double(n), Double(cm), Double(st.hemi), st.c120Ring ? 1 : 0, Double(st.shellModeNow)]
+        var key: [Double] = (0..<4).flatMap { k in (0..<4).map { m[k][$0] } } + [c, Double(ax), Double(n), Double(cm), Double(st.hemi), st.c120Ring ? 1 : 0, Double(st.shellModeNow)]
+        if st.pickNow { key.append(Double(st.pickKey.hashValue)) }          // えらんだ球層だけ
         if cIn == nil, let ca = neonCache, ca.key == key { return ca.curves }
         if cIn != nil, let cc = neonCacheC[key] { return cc }
         let a4 = SIMD4<Double>(m.columns.0[ax], m.columns.1[ax], m.columns.2[ax], m.columns.3[ax])   // 刃の超平面：a4・p ＝ c
@@ -2280,7 +2323,7 @@ extension HyperLabRenderer {
             (0...steps).map { j in let f = Double(j) / Double(steps) * 2 * .pi; return cc.0 + (cc.1 * cos(f) + cc.2 * sin(f)) * cc.3 }
         }
         if cm == 0 || cm == 2 || cm == 4 {                               // 緯度の殻：w ＝ 一定
-            for (_, w, col) in layerList() { if let cc = circle(SIMD4(0, 0, 0, 1), w) { out.append((ring(cc), col, true)) } }
+            for (_, w, col) in layerList(pick: true) { if let cc = circle(SIMD4(0, 0, 0, 1), w) { out.append((ring(cc), col, true)) } }
         }
         if cm == 1 || cm == 2 || cm == 4 {                               // 経度の面：x・y の角度が kπ/n（原点を通る超平面 x sinφ − y cosφ ＝ 0）
             let fams = shellFams(left: false), wl = (fams.first { $0.k == 3 } ?? fams[0]).list, pal = wl.map { $0.col }
@@ -2525,11 +2568,72 @@ extension HyperLabRenderer {
         bgTex2 = bgTex; bgTex = tex
         return tex
     }
+    struct SkyX { var fam: SIMD4<Float>; var n, tr, on, pad: Float }
+    struct SkyU { var P, R, U, F: SIMD4<Float>; var res: SIMD2<Float>; var tanF, sz, lum, maxD, pad0, pad1: Float }
     /// 宇宙モードの星（球面さんぽと同じ 12000 個）。星の数で間引く。右は超球の上、左は影（球の中）
+    /// さんぽと同じ星の空の濃さ（ダイブで寄るほど 1。ふつうの星とクロスフェード）
+    func sanpoSkyT(slice: Bool = false) -> Double {
+        let z = side == .right && dvT > 0 ? Self.diveEase(dvT).1 : 0
+        let t = st.sanpoStars && st.spaceNow && !slice && side == .right && !overview ? smoothstep(0.12, 0.55, z) : 0
+        guard t > 0 else { return 0 }
+        // さんぽの星は S³ の中の空：カメラが超球の外（3D の球の外）へ出ている時（ショーカメラ D の引きなど）は、ふつうの星へ戻す。
+        // ダイブの 3D は自分のいる所が球の真ん中（原点）なので、カメラの原点からの距離と、球の 3D の半径をくらべる
+        let cw = camWBase(), R = Self.R
+        var rb = 0.0
+        for i in 0...48 { let w = -1 + 2 * Double(i) / 48; rb = max(rb, R * Self.SCALE * (1 - w * w).squareRoot() * cw / max(0.6, cw - w * R)) }
+        //   切りかえるのは ショーカメラ D（外から）の時だけ。C（広角）などの引きでは、さんぽの星（くっきりした星屑）のまま
+        let out = mapLikeK * smoothstep(0.85, 1.2, simd_length(camBasis().0) / max(1e-6, rb))
+        return t * (1 - out)
+    }
+    /// さんぽと同じ星の空（星と天の川の粒）を、殻や網目より先に、いちばん奥の背景として描く。
+    ///   さんぽの画面と同じく、空の光は手前のアナ・カタの殻の後ろに沈む（殻の上にかぶさらない）
+    /// late：殻のあとから描く回か（星を正確な位置に の時だけ描く）。そうでない回は、殻より先（全部奥）の時だけ描く
+    func drawSanpoSky(_ e: MTLRenderCommandEncoder, late: Bool) {
+        let tSky = sanpoSkyT()
+        guard late == st.sanpoTrue, let b0 = starBuf, !Self.benchSkip.contains("stars") else { return }
+        let b = flowed(b0, 2, mesh: 0)
+        // さんぽと同じ星（実験）：ダイブ中は、さんぽの画面の星そのもの（12000 個・遠回りの像も）と天の川の光を、空として描く。
+        //   空の向きはダイブの 3D カメラの向きから（3D の右・上・前を 4D へ戻す：effM の逆 ＝ 転置）。カメラを回しても空がいっしょに回る。
+        //   鏡にする前の絵に描くので、左右は絵といっしょに鏡になる。ダイブの出入りは、ふつうの星とクロスフェード（一瞬消えない）
+        if tSky > 0.001, let r = HyperLabState.walkRendererGet?() {
+            // 球層の高さ（半径 1 で）と組（どの座標の殻か）。正確な位置の時だけ使う
+            let fams = shellFams(left: false, pick: true)
+            var lv = (fams.first?.list ?? []).prefix(64).map { Float($0.w / Self.R) }; if lv.isEmpty { lv = [0] }
+            var fm = SIMD4<Float>(repeating: 0); for f in fams where f.k >= 0 && f.k < 4 { fm[f.k] = 1 }
+            var sx = SkyX(fam: fm, n: Float(lv.count), tr: 0.8, on: st.sanpoTrue ? 1 : 0, pad: 0)
+            let uw = r.uniforms(width: Int(lastSz.width), height: Int(lastSz.height))
+            let (_, cr, cu, cb) = camBasis(), Mt = effM.transpose
+            let P4 = simd_normalize(Mt * SIMD4<Double>(0, 0, 0, 1))
+            func to4(_ v: SIMD3<Double>) -> SIMD4<Float> { var q = Mt * SIMD4<Double>(v.x, v.y, v.z, 0); q -= P4 * simd_dot(q, P4); return SIMD4<Float>(simd_normalize(q)) }
+            let P = SIMD4<Float>(P4), R4 = to4(cr), U4 = to4(cu), F4 = to4(-cb)
+            var su = StarU(P: P, R: R4, U: U4, F: F4, res: SIMD2(Float(lastSz.width), Float(lastSz.height)), tanF: Float(tan(lastFov * .pi / 360)), fovY: Float(lastFov * .pi / 180),
+                           lens: 0, fog: Float(r.set.fog), lum: Float(r.set.stars * 1.6 * st.sanpoStarLum * tSky), maxD: uw.maxD, edr: 1, px: max(1, Float(lastSz.height) / 1000))
+            let fishS: Float = wideFish.x > 0.5 ? wideFish.y : 0; su.spad0 = fishS          // 超広角：星も同じ魚眼に
+            e.setDepthStencilState(depthAlways)
+            if st.sanpoMilky {                                              // 天の川（ダイブの天の川と同じ：帯の星をやわらかい光の粒に。直接の像と遠回りの像）
+                var ku = SkyU(P: P, R: R4, U: U4, F: F4, res: su.res, tanF: su.tanF, sz: su.px, lum: Float(0.9 * st.sanpoStarLum * r.set.band * tSky), maxD: uw.maxD, pad0: Float(nowT.truncatingRemainder(dividingBy: 1000)), pad1: fishS)
+                e.setRenderPipelineState(skyHazePipe); e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&ku, length: MemoryLayout<SkyU>.stride, index: 1); e.setFragmentBytes(&ku, length: MemoryLayout<SkyU>.stride, index: 1)
+                e.setVertexBytes(&lv, length: 4 * lv.count, index: 3); e.setVertexBytes(&sx, length: MemoryLayout<SkyX>.stride, index: 4)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: Renderer.starList.count * 2)
+            }
+            e.setRenderPipelineState(skyStarPipe)
+            e.setVertexBuffer(b, offset: 0, index: 0)
+            e.setVertexBytes(&su, length: MemoryLayout<StarU>.stride, index: 1)
+            e.setVertexBytes(&lv, length: 4 * lv.count, index: 3); e.setVertexBytes(&sx, length: MemoryLayout<SkyX>.stride, index: 4)
+            e.hlDraw(type: .point, vertexStart: 0, vertexCount: Renderer.starList.count * 2)
+        }
+    }
     func drawStars(_ e: MTLRenderCommandEncoder, _ u: HLUni, _ h: HLRight, slice: Bool = false) {
         let z = side == .right && dvT > 0 ? Float(Self.diveEase(dvT).1) : 0   // ダイブで寄った割合
-        guard st.spaceNow || z > 0.02, let b = starBuf else { return }
-        let all = Renderer.starList.count, step = st.spaceNow ? max(1, Int((100 / max(5, st.starsPct)).rounded())) : 1
+        guard st.spaceNow || z > 0.02, let b0 = starBuf else { return }
+        let b = side == .right ? flowed(b0, 2, mesh: 0) : b0
+        if Self.benchSkip.contains("stars") { return }                     // 測るだけ：星を描かずに重さを比べる
+        // さんぽと同じ星（実験）：空は drawSanpoSky で、殻より先に（いちばん奥の背景として）描いてある。ここは ふつうの星とのクロスフェードだけ
+        let tSky = sanpoSkyT(slice: slice)
+        if tSky > 0.999 { return }
+        // 星の数：さんぽの景色と同じ 12000 個の並びから、全体を均等に選ぶ（とびとびに間引かず、1 個単位で）
+        let all = Renderer.starList.count, use = st.spaceNow ? max(1, min(all, Int((Double(all) * min(100, max(0.5, st.starsPct)) / 100).rounded()))) : all
+        let step = Double(all) / Double(use)
         var uu = u, hh = h, k = SIMD4<Float>(side == .right ? 0.02 : 0.015, side == .right ? 0 : 1, Float(step), (side == .right ? 0.9 : 0.42) * (st.spaceNow ? 1 : 0.6 * z))   // 左は球の中に詰まるので小さく淡く
         // またたき・十字の光：寄るほど強く（宇宙モードで外から見ている時も、ほんの少し）
         var tz = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), st.spaceNow ? 0.15 : 0, z, Float(st.starDepth) * (1 - z))   // またたきはほんの少し。z：寄った時の遠近、w：引きの遠近
@@ -2540,10 +2644,12 @@ extension HyperLabRenderer {
         e.setVertexBytes(&tz, length: 16, index: 4); e.setFragmentBytes(&tz, length: 16, index: 4)
         if uu.cut.x < 4.5 || uu.cut.x > 5.5 { uu.cut = .zero }                            // 星を切るのは 4D ばっさりだけ
         if slice { k.y = 2; k.w = 2.2; k.z = 1 }                       // 4D の切り口：そばの星だけ（間引かず、明るく）
+        if mapLikeK > 0.001 && !slice { hh.e.z = 1; k.w *= Float(1 + 0.6 * mapLikeK) }   // D（外から）：ふつうの星を遠近つきのくっきりした点で、少し明るく（ぼやけた大きな粒にしない）
+        k.w *= Float(1 - tSky)                                          // さんぽと同じ空へのクロスフェード
         e.setRenderPipelineState(starPipe); e.setDepthStencilState(depthRead)
         e.setVertexBuffer(b, offset: 0, index: 0); e.setVertexBytes(&uu, length: MemoryLayout<HLUni>.stride, index: 1)
         e.setVertexBytes(&hh, length: MemoryLayout<HLRight>.stride, index: 2); e.setVertexBytes(&k, length: 16, index: 3)
-        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slice ? all : all / step)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: slice ? all : use)
     }
     func drawLightWrap(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.lightWrap, side == .right, !overview, !diveWipe, dvT == 0, st.walk, let src = wsrc else { return }
@@ -3060,7 +3166,8 @@ extension HyperLabRenderer {
         let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
         func dot(_ c: SIMD3<Double>, _ size: Double, _ kind: Float, _ al: Float, _ col: SIMD3<Float>) {
             let hs = size * max(0.3, min(1.4, simd_length(eye - c) / 7.5))
-            for (x, y) in quad { v.append(HLCometVert.at(c + Rv * (x * hs) + Uv * (y * hs), x, y, kind, al, SIMD4<Float>(col, 1))) }
+            guard let (Rb, Ub) = bill(c, hs, eye, Rv, Uv) else { return }
+            for (x, y) in quad { v.append(HLCometVert.at(c + Rb * (x * hs) + Ub * (y * hs), x, y, kind, al, SIMD4<Float>(col, 1))) }
         }
         let start = core(0), goal = core(1)
         dot(start, 0.3, 5, 0.9, white)                                    // 出発（輪）
@@ -3079,6 +3186,457 @@ extension HyperLabRenderer {
         drawLabel(e, "2R", gold, ctr + side2 * 0.22, k: 0.7)
         drawLabel(e, "πR", pink, mid + (ol > 1e-6 ? out / ol * 0.22 : Uv * 0.22), k: 0.7)
     }
+    // ---- 超広角（見る・検証）：ダイブの画面を魚眼で写す ----
+    /// 3D の点 → 画面（シェーダーの proj と同じ式）
+    static func clipOf(_ u: HLUni, _ P: SIMD3<Float>) -> SIMD4<Float> {
+        let p4 = SIMD4<Float>(P, 1)
+        if u.fish.x <= 0 { return u.mvp * p4 }
+        let v4: SIMD4<Float> = u.vw * p4, l = simd_length(SIMD2<Float>(v4.x, v4.y)), th = atan2(l, -v4.z), d = max(1e-6, simd_length(SIMD3<Float>(v4.x, v4.y, v4.z)))
+        if th > u.fishL.x { return SIMD4<Float>(0, 0, 0, -1) }
+        var r = th * u.fish.y
+        if u.fish.x < 1 { let r0: Float = tan(min(th, 1.45)) * u.fish.z; r = r0 + (r - r0) * u.fish.x }
+        let k: Float = l > 1e-9 ? r / l * d : 0
+        return u.post * SIMD4<Float>(v4.x * k / u.fish.w, v4.y * k, 0.5 * d, d)
+    }
+    /// 今のコマの超広角の入り具合を進めて、写し方を入れる。fov：ふつうの縦の視野（度）。スイッチを入れると約 0.8 秒で、ふつうの遠近 → 魚眼 → 広い画角へなめらかに
+    func wideStep(_ u: inout HLUni, _ asp: Float, _ fov: Float, _ post: simd_float4x4) {
+        wideFish = .zero
+        guard side == .right, !overview, panoFace == nil, dvT > 0.8 else { wideK = 0; fishT = -1; return }
+        let now = nowT, to: Double = st.wideOn ? 1 : 0
+        if fishT < 0 { wideK = to; wideDegNow = st.wideDeg } else {
+            let dt = max(0, min(0.1, now - fishT))
+            wideK += max(-dt / 0.8, min(dt / 0.8, to - wideK)); wideDegNow += (st.wideDeg - wideDegNow) * (1 - exp(-dt * 10))
+            if abs(wideDegNow - st.wideDeg) < 0.05 { wideDegNow = st.wideDeg }
+        }
+        fishT = now
+        let k = wideK * Double(Self.sm01((dvT - 0.8) / 0.2)); guard k > 1e-4 else { return }
+        let m = Float(Self.sm01(k / 0.4)), g = Float(Self.sm01((k - 0.2) / 0.8))
+        let a0 = fov * .pi / 360, a1 = Float(wideDegNow) * .pi / 360 / min(1, asp)      // 縦の端までの角度（画角は、画面の狭い方の端から端まで）
+        let s: Float = 1 / (a0 + (a1 - a0) * g), corner = (1 + asp * asp).squareRoot() / s
+        wideFish = SIMD4<Float>(m, s, 1 / tan(a0), asp)
+        u.fish = wideFish; u.fishL = SIMD4<Float>(m < 1 ? 1.45 : min(3.08, corner + 0.35), 0, 0, 0); u.vw = view3(); u.post = post
+    }
+    /// c に置く板の右・上：ふつうは画面と平行。超広角では、画面の向きを c の向きまで回して、板を目の方へ向ける（横の物が薄っぺらくならない）。
+    ///   half：板の半分の大きさ。真うしろをまたぐ板（丸い絵のふちを一周してしまう）と、目に近すぎる物は nil
+    func bill(_ c: SIMD3<Double>, _ half: Double, _ eye: SIMD3<Double>, _ Rv: SIMD3<Double>, _ Uv: SIMD3<Double>) -> (SIMD3<Double>, SIMD3<Double>)? {
+        guard wideFish.x > 0 else { return (Rv, Uv) }
+        let o: SIMD3<Double> = c - eye, l = simd_length(o); guard l > 0.1 else { return nil }
+        let a = simd_cross(Uv, Rv), f: SIMD3<Double> = o / l, k = simd_dot(a, f)
+        guard acos(max(-1, min(1, k))) + atan(1.5 * half / l) < 3.05 else { return nil }
+        let s: SIMD3<Double> = (a + f) / (1 + k)
+        return (Rv - s * simd_dot(Rv, f), Uv - s * simd_dot(Uv, f))
+    }
+    /// 札が超広角で小さくなりすぎないように
+    var wideLabelK: Double { wideFish.x > 0 ? 1 + Double(wideFish.x) * (max(1, min(3, 1.5 / Double(max(0.1, wideFish.y)))) - 1) : 1 }
+    /// 角度の輪：見ている向きから 45°・90°・135° の所の輪と、その数字
+    func drawWideRings(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard wideFish.x >= 1, st.wideRings else { return }
+        let (eye, Rv, Uv, Bv) = camBasis()
+        var v: [HLCometVert] = []
+        func at(_ th: Double, _ ph: Double) -> SIMD3<Double> { let o: SIMD3<Double> = Rv * (sin(th) * cos(ph)) + Uv * (sin(th) * sin(ph)) - Bv * cos(th); return eye + o }
+        for deg in [45.0, 90, 135] {
+            let th = deg * .pi / 180, w = 0.008 / Double(wideFish.y), al: Float = deg == 90 ? 0.6 : 0.3, col = SIMD4<Float>(1, 0.92, 0.6, 1), n = 120
+            var p0: (HLCometVert, HLCometVert)? = nil
+            for i in 0...n {
+                let ph = 2 * Double.pi * Double(i) / Double(n)
+                let q0 = HLCometVert.at(at(th - w, ph), 0, -1, 21, al, col), q1 = HLCometVert.at(at(th + w, ph), 0, 1, 21, al, col)
+                if let (l0, l1) = p0 { v += [l0, l1, q1, l0, q1, q0] }
+                p0 = (q0, q1)
+            }
+        }
+        var u = u0, tm = SIMD4<Float>(0, 0, 0, 0)
+        e.setRenderPipelineState(cometPipe); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
+        e.setRenderPipelineState(lbPipe); e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setDepthStencilState(depthAlways)
+        for deg in [45.0, 90, 135] { drawLabel(e, "\(Int(deg))°", SIMD3<Float>(1, 0.92, 0.6), at((deg + 4) * .pi / 180, -.pi / 2), k: 0.8, math: false) }
+    }
+    /// 画面をおおう板の代わりの、目を包む半径 1 の玉（超広角では、板 1 枚では横や後ろをおおえない）
+    func wideShell(_ eye: SIMD3<Double>) -> [HLVert] {
+        let nb = FireShot.pb
+        var out: [HLVert] = []; out.reserveCapacity(FireShot.pa * nb * 6)
+        for i in 0..<FireShot.pa { for j in 0..<nb {
+            let a = i * (nb + 1) + j
+            for k in [a, a + 1, a + nb + 2, a, a + nb + 2, a + nb + 1] { out.append(HLVert(p: SIMD4<Float>(SIMD3<Float>(eye + FireShot.ball[k]), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1))) }
+        } }
+        return out
+    }
+    /// 光のはがき：今のコマの画面の升目（横 36 × 縦 22）が、打ち上げた所 P から見てどの向き（4D の単位ベクトル）かを求める。写真そのものは、描き終わったあと cardGrab が写し取る
+    func cardAim(_ u0: HLUni) -> FireShot? {
+        let P = st.fireP, F = st.fireF, R4 = st.fireR, U4 = st.fireU, h = 1e-4, c0 = walkPlace(P).0
+        func col(_ d: SIMD4<Double>) -> SIMD3<Double> { (walkPlace(P * cos(h) + d * sin(h)).0 - c0) / h }
+        let J = simd_double3x3(columns: (col(F), col(R4), col(U4)))            // P のまわりで、4D の向き → 3D の向き
+        let m = u0.mvp
+        func row(_ i: Int) -> SIMD3<Double> { SIMD3(Double(m.columns.0[i]), Double(m.columns.1[i]), Double(m.columns.2[i])) }
+        let A = simd_double3x3(rows: [row(0), row(1), row(3)])                 // 画面の場所 (x, y, 1) ← 目からの向き
+        guard abs(J.determinant) > 1e-9, abs(A.determinant) > 1e-12 else { return nil }
+        let K = J.inverse * A.inverse
+        var ds: [SIMD4<Double>] = []; ds.reserveCapacity((FireShot.nx + 1) * (FireShot.ny + 1))
+        for j in 0...FireShot.ny { for i in 0...FireShot.nx {
+            let x = 2 * Double(i) / Double(FireShot.nx) - 1, y = 1 - 2 * Double(j) / Double(FireShot.ny)
+            var c: SIMD3<Double> = K * SIMD3<Double>(x, y, 1)
+            if u0.fish.x > 0.5 {                                         // 超広角で撮った時：画面の真ん中からの長さが、そのまま角度
+                let sx = x * Double(u0.fish.w), l = (sx * sx + y * y).squareRoot(), th = min(Double.pi, l / Double(u0.fish.y)), k = l > 1e-9 ? sin(th) / l : 0
+                let (_, rv, uv, bv) = camBasis(), w3: SIMD3<Double> = rv * (sx * k) + uv * (y * k) - bv * cos(th)
+                c = J.inverse * w3
+            }
+            let d: SIMD4<Double> = F * c.x + R4 * c.y + U4 * c.z
+            ds.append(simd_normalize(d))
+        } }
+        return FireShot(dirs: ds, right: diveMirror > 0.5 ? -1 : 1)
+    }
+    /// 描き終わった絵（鏡にする前）を、はがきの写真に写し取る（GPU の中で写すだけなので軽い）
+    func cardGrab(_ cb: MTLCommandBuffer, _ src: MTLTexture) {
+        guard let s = cardPend else { return }
+        cardPend = nil
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: src.pixelFormat, width: src.width, height: src.height, mipmapped: true)
+        d.usage = [.shaderRead]; d.storageMode = .private
+        guard let t = device.makeTexture(descriptor: d), let b = cb.makeBlitCommandEncoder() else { return }
+        b.copy(from: src, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: src.width, height: src.height, depth: 1),
+               to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        b.generateMipmaps(for: t); b.endEncoding()
+        s.tex = t; st.fireShot = s
+    }
+    /// 360° の光のはがき：打ち上げた所に置いた目（一人称）で、まわりを 1 コマに 1 面ずつ撮る（6 コマ）。その間、歩く人と時計は打ち上げた瞬間のまま止めて撮るので、面どうしがずれない。
+    ///   all：6 面を一度に撮る（確かめの絵用）
+    func panoStep(_ cb: MTLCommandBuffer, all: Bool = false) {
+        guard side == .right, !overview, st.fireOn, st.fireCard, st.fireCard360, !st.fireFullHidden else { panoShot = nil; return }
+        if st.fireShotNeed {
+            st.fireShotNeed = false; panoShot = nil
+            guard var w = (wsrc)?() else { return }
+            w.pos = st.fireP
+            if panoCam == nil { panoCam = HyperLabRenderer(side: .right, state: st, view: nil); panoCam?.diveWipe = true; panoCam?.wipeFirst = true }
+            guard let c = panoCam else { return }
+            let t = nowT, dom = domOverride
+            c.walkOverride = { w }; c.clockOverride = t; c.domOverride = dom
+            // 線の太さは点の数で決まるので、見た目の角度が本物の画面と同じ太さになるように（同じでないと、写真の線が細くて風景が暗く見える）
+            let live = Double(lastSz.height) / 2 / tan(max(20, min(150, lastFov)) * .pi / 360)      // 本物の画面：正面の 1 ラジアンが何点か
+            c.renderKOverride = Self.panoLineOld ? 1 : max(0.5, min(6, Self.panoLineK * rK * Double(FireShot.faceSize) / 2 / max(100, live)))
+            let n = FireShot.faceSize, d = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .bgra8Unorm, size: n, mipmapped: true)
+            d.usage = [.shaderRead]; d.storageMode = .private
+            let s = FireShot(dirs: [], right: 1); s.cube = device.makeTexture(descriptor: d)
+            panoShot = s; panoK = 0
+        }
+        guard let s = panoShot, let cube = s.cube, let c = panoCam else { return }
+        let n = FireShot.faceSize
+        c.exAlloc(n, n)
+        for _ in 0..<(all ? 6 : 1) {
+            c.panoFace = panoK
+            guard let out = c.exOut, c.exPass(cb, out, n, n), let b = cb.makeBlitCommandEncoder() else { panoShot = nil; return }
+            b.copy(from: out, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: n, height: n, depth: 1),
+                   to: cube, destinationSlice: panoK, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            if panoK == 0 {                                              // 打ち上げた所のまわりで、4D の向き → 撮った時の 3D の向き
+                let P = st.fireP, h = 1e-4, c0 = c.walkPlace(P).0
+                func col(_ d: SIMD4<Double>) -> SIMD3<Double> { simd_normalize(c.walkPlace(P * cos(h) + d * sin(h)).0 - c0) }
+                s.toCube = simd_double3x3(columns: (col(st.fireF), col(st.fireR), col(st.fireU)))
+            }
+            panoK += 1
+            if panoK == 6 { b.generateMipmaps(for: cube) }
+            b.endEncoding()
+        }
+        guard panoK == 6 else { return }
+        panoShot = nil
+        if all { st.fireShot = s; return }
+        cb.addCompletedHandler { [weak st] _ in DispatchQueue.main.async { if let st, st.fireOn, st.fireCard, st.fireCard360, !st.fireShotNeed { st.fireShot = s } } }   // 撮り終わってから貼る
+    }
+    /// 泡が小さい間（打ち上げた直後・真裏・戻ってくる時）は 1：撮った景色ぜんぶが 1 つの玉にまとまっている所なので、自分のそばでもうすくしない。泡の半径 14° から 31° で 0 へ
+    static func cardWhole(_ t: Double) -> Double { let r = min(t, abs(Double.pi - t), 2 * Double.pi - t); return 1 - sm01((r - 0.25) / 0.3) }
+    /// 360° の光のはがきを、今の泡の全面に描く（外から見る時は、奥の壁 → 手前の壁の順）
+    func drawPano(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ t: Double, _ s: FireShot, _ cube: MTLTexture) {
+        let P = st.fireP, F = st.fireF, R4 = st.fireR, U4 = st.fireU, A = st.fireCardA, K = s.toCube, eye = camBasis().0
+        let me: SIMD4<Double>? = esrc.map { let w = $0().pos; return w / max(1e-9, simd_length(w)) }
+        let whole = Self.cardWhole(t)
+        let ct = cos(t), sn = sin(t), na = FireShot.pa, nb = FireShot.pb
+        var g: [HLLabelVert] = []; g.reserveCapacity(FireShot.ball.count)
+        var pts: [SIMD3<Double>] = []; pts.reserveCapacity(FireShot.ball.count)
+        var bc = SIMD3<Double>()
+        for c in FireShot.ball {
+            let d: SIMD4<Double> = F * c.x + R4 * c.y + U4 * c.z
+            let q: SIMD4<Double> = P * ct + d * sn, p = walkPlace(q).0
+            var a = A
+            if let m = me { a *= whole + (1 - whole) * (0.25 + 0.75 * Self.sm01((acos(max(-1, min(1, simd_dot(q, m)))) - 0.05) / 0.3)) }
+            let v: SIMD3<Double> = K * c
+            pts.append(p); bc += p
+            g.append(HLLabelVert(p: SIMD4(SIMD3<Float>(p), 1), uv: SIMD4(SIMD3<Float>(v), Float(a))))
+        }
+        bc /= Double(pts.count)
+        var far: [HLLabelVert] = [], near: [HLLabelVert] = []; far.reserveCapacity(na * nb * 6)
+        for i in 0..<na { for j in 0..<nb {
+            let a = i * (nb + 1) + j, b = a + 1, c = a + nb + 1, d = c + 1
+            let m: SIMD3<Double> = (pts[a] + pts[b] + pts[c] + pts[d]) / 4
+            var n = simd_cross(pts[d] - pts[a], pts[c] - pts[b])
+            if simd_dot(n, m - bc) < 0 { n = -n }
+            let six = [g[a], g[b], g[d], g[a], g[d], g[c]]
+            if simd_dot(n, eye - m) > 0 { near += six } else { far += six }
+        } }
+        far += near
+        func dir(_ c: SIMD3<Double>) -> SIMD4<Float> { SIMD4(SIMD3<Float>(simd_normalize(K * c)), 0) }
+        var u = u0, k = [dir(SIMD3(0, 0, 1)), dir(SIMD3(0, 1, 0)), dir(SIMD3(1, 0, 0))]
+        e.setRenderPipelineState(panoPipe); e.setDepthStencilState(depthAlways)
+        far.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentTexture(cube, index: 0); e.setFragmentBytes(&k, length: 48, index: 0)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: far.count)
+    }
+    /// はがき「視界いっぱい」：今いる所から見た泡を、見る向きごとに求めて、すけずに描く（式は panofull）。3D の板の遠い・近いを使わないので、泡がどんなに小さくても、包まれている間は視界ぜんぶをおおう
+    func drawPanoFull(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ t: Double, _ s: FireShot, _ cube: MTLTexture, _ W: SIMD4<Double>) {
+        let P = st.fireP, F = st.fireF, R4 = st.fireR, U4 = st.fireU, K = s.toCube, eye = camBasis().0, mt = effM.transpose
+        let ex: SIMD4<Double> = mt.columns.0, ey: SIMD4<Double> = mt.columns.1, ez: SIMD4<Double> = mt.columns.2    // 3D の x・y・z の向き → 4D の向き
+        func pic(_ q: SIMD4<Double>) -> SIMD3<Double> { K * SIMD3<Double>(simd_dot(q, F), simd_dot(q, R4), simd_dot(q, U4)) }
+        func f4(_ a: SIMD3<Double>, _ w: Double) -> SIMD4<Float> { SIMD4<Float>(SIMD3<Float>(a), Float(w)) }
+        let sn = sin(t), away = acos(max(-1, min(1, simd_dot(W, P))))
+        var k: [SIMD4<Float>] = []
+        for c in [SIMD3<Double>(0, 0, 1), SIMD3<Double>(0, 1, 0), SIMD3<Double>(1, 0, 0)] { k.append(f4(simd_normalize(K * c), 0)) }
+        k.append(f4(SIMD3<Double>(simd_dot(ex, P), simd_dot(ey, P), simd_dot(ez, P)), simd_dot(W, P)))
+        k.append(f4(pic(ex), cos(t))); k.append(f4(pic(ey), abs(sn) < 1e-4 ? (sn < 0 ? -1e-4 : 1e-4) : sn)); k.append(f4(pic(ez), min(1, t / 0.1)))
+        k.append(f4(pic(W), min(0.03, away * 0.5)))
+        var g: [HLLabelVert] = []; g.reserveCapacity(FireShot.pa * FireShot.pb * 6)
+        for i in 0..<FireShot.pa { for j in 0..<FireShot.pb {
+            let a = i * (FireShot.pb + 1) + j
+            for n in [a, a + 1, a + FireShot.pb + 2, a, a + FireShot.pb + 2, a + FireShot.pb + 1] {
+                let d = FireShot.ball[n]; g.append(HLLabelVert(p: f4(eye + d, 1), uv: f4(d, 1)))
+            }
+        } }
+        var u = u0
+        e.setRenderPipelineState(panoFullPipe); e.setDepthStencilState(depthAlways)
+        g.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentTexture(cube, index: 0); e.setFragmentBytes(&k, length: 16 * k.count, index: 0)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: g.count)
+    }
+    /// 光のはがきを、今の泡の上に描く。場所は彗星と同じ式（cos t・P ＋ sin t・向き）なので、90° でいちばん大きく、180° で 1 点につぶれ、そのあとは前後・上下・左右がさかさまになって戻る
+    func drawCard(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ t: Double) {
+        guard st.fireCard, !st.fireFullHidden, let s = st.fireShot else { return }
+        if st.fireFull, dvT > 0.98, !groundNow, let cube = s.cube, let w = esrc?().pos { drawPanoFull(e, u0, t, s, cube, simd_normalize(w)); return }
+        guard abs(sin(t)) > 0.015 else { return }
+        if let cube = s.cube { drawPano(e, u0, t, s, cube); return }
+        guard let tex = s.tex else { return }
+        let P = st.fireP, me: SIMD4<Double>? = esrc.map { let w = $0().pos; return w / max(1e-9, simd_length(w)) }
+        let nx = FireShot.nx, ny = FireShot.ny, whole = Self.cardWhole(t)
+        var g: [HLLabelVert] = []; g.reserveCapacity(s.dirs.count)
+        for (k, d) in s.dirs.enumerated() {
+            let q = P * cos(t) + d * sin(t), p = SIMD3<Float>(walkPlace(q).0)
+            var a = st.fireCardA                                         // 自分のすぐそばの所はうすく（同じ速さで走ると、はがきがいつも目の前に来るので）
+            if let m = me { a *= whole + (1 - whole) * (0.25 + 0.75 * Self.sm01((acos(max(-1, min(1, simd_dot(q, m)))) - 0.05) / 0.3)) }
+            let ux = Float(k % (nx + 1)) / Float(nx), uy = Float(k / (nx + 1)) / Float(ny)
+            g.append(HLLabelVert(p: SIMD4(p, 1), uv: SIMD4(ux, uy, Float(a), 0)))
+        }
+        var v: [HLLabelVert] = []; v.reserveCapacity(nx * ny * 6)
+        for j in 0..<ny { for i in 0..<nx {
+            let a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1
+            v += [g[a], g[b], g[d], g[a], g[d], g[c]]
+        } }
+        var u = u0, k = SIMD4<Float>(Float(tex.width) / Float(max(1, tex.height)), s.right, 0, 0)
+        e.setRenderPipelineState(cardPipe); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentTexture(tex, index: 0); e.setFragmentBytes(&k, length: 16, index: 0)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
+    }
+    /// ドーナツの網：自分が今いる太さのドーナツ（W-X の大円から同じ距離の所ぜんぶ）を、光る糸で。金 ＝ W-X の輪に沿う糸、水色 ＝ Y-Z の輪に沿う糸。
+    ///   飛ぶにつれて太さが変わり、金の輪に巻きつく細い管 → 半々 → 水色の輪に巻きつく細い管、と裏返る
+    func drawDonut(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard side == .right, panoFace == nil, st.donutNow, let w = wsrc?(), simd_length(w.pos) > 0.5 else { return }
+        let a = HyperLabState.donutFat(w.pos), c = cos(a), s = sin(a), (eye, Rv, Uv, _) = camBasis(), ahead = simd_cross(Uv, Rv)
+        func at(_ p: Double, _ q: Double) -> SIMD3<Double> { walkPlace(SIMD4<Double>(c * sin(p), s * cos(q), s * sin(q), c * cos(p))).0 }
+        let ctr = walkPlace(SIMD4<Double>(0, 0, 0, 0)).0, far = 1 - 0.5 * (1 - max(0, min(1, dvT)))
+        var v: [HLCometVert] = []
+        func thread(_ pts: [SIMD3<Double>], _ wid: Double, _ al: Float, _ col: SIMD4<Float>) {
+            let n = pts.count
+            var prev: (HLCometVert, HLCometVert)? = nil, last = SIMD3<Double>()
+            for i in 0..<n {
+                let p = pts[i], d: SIMD3<Double> = pts[i < n - 1 ? i + 1 : 1] - pts[i > 0 ? i - 1 : n - 2], o: SIMD3<Double> = eye - p
+                var sd = simd_cross(d, o); let l = simd_length(sd), ol = simd_length(o)
+                sd = l < 1e-12 ? last : sd / l; last = sd
+                if wideFish.x > 0 && (ol < 0.1 || simd_dot(o, ahead) > 0.995 * ol) { prev = nil; continue }
+                let hw: Double = wid * max(0.05, min(1.4, ol / 7.5)), cl = simd_length(p - ctr) * ol
+                let fr: Double = cl > 1e-12 ? simd_dot(p - ctr, o) / cl : 0, k: Double = far + (1 - far) * Self.sm01(fr * 1.6 + 0.5)   // 外から見る時は、奥の側をうすく
+                let q0 = HLCometVert.at(p - sd * hw, 0, -1, 21, al * Float(k), col), q1 = HLCometVert.at(p + sd * hw, 0, 1, 21, al * Float(k), col)
+                if let (l0, l1) = prev { v += [l0, l1, q1, l0, q1, q0] }
+                prev = (q0, q1)
+            }
+        }
+        // 細くなって糸が 1 本に集まる時は、まぶしくなりすぎないように
+        let n = 96, ga = Float(0.3 + 0.7 * Self.sm01(s / 0.4)), ca = Float(0.3 + 0.7 * Self.sm01(c / 0.4))
+        for j in 0..<12 {
+            let q = 2 * Double.pi * Double(j) / 12
+            thread((0...n).map { at(2 * .pi * Double($0) / Double(n), q) }, 0.034, 0.8 * ga, SIMD4<Float>(1, 0.74, 0.28, 1))
+        }
+        for j in 0..<24 {
+            let p = 2 * Double.pi * Double(j) / 24
+            thread((0...n).map { at(p, 2 * .pi * Double($0) / Double(n)) }, 0.026, 0.62 * ca, SIMD4<Float>(0.35, 0.85, 1, 1))
+        }
+        guard !v.isEmpty else { return }
+        var u = u0, tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
+        e.setRenderPipelineState(cometOverPipe!); e.setDepthStencilState(depthAlways)
+        v.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: v.count)
+    }
+    /// 花火（子供彗星）：打ち上げた所 P から 14 の向きへ、同じ速さでまっすぐ（大円）飛ぶ。位置 ＝ cos t・P ＋ sin t・向き なので、t ＝ 180° で全部 P の真裏に集まる
+    func drawFire(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
+        guard side == .right, st.fireOn, panoFace == nil else { return }   // 360° の写真には花火を写さない
+        if st.fireMute { drawCard(e, u0, st.fireNow.t); return }           // 検査だけ：写真のほかは描かない
+        // 光のはがき：打ち上げの瞬間に、入り切ったダイブの画面で 1 枚撮る。このコマだけ花火を描かない（写真に花火が写らない）
+        if st.fireShotNeed && !st.fireCard360 && !overview && seeAsp == nil && dvT > 0.98 && st.fireNow.t < 0.15, let s = cardAim(u0) { st.fireShotNeed = false; cardPend = s; return }
+        let t = flowT ?? st.fireNow.t, dirs = st.fireDirs, P = st.fireP, (eye, Rv, Uv, _) = camBasis(), ahead = simd_cross(Uv, Rv)
+        func place(_ d: SIMD4<Double>, _ a: Double) -> SIMD3<Double> { walkPlace(P * cos(a) + d * sin(a)).0 }
+        let ctr = walkPlace(SIMD4<Double>(0, 0, 0, 0)).0, wk = max(0.5, min(1.4, simd_length(eye - ctr) / 7.5))
+        var tri: [HLVert] = [], line: [HLCometVert] = [], tail: [HLCometVert] = []
+        /// 点の並びを、カメラに向いた切れ目のない帯に（幅・濃さは点ごと。遠近で細くなりすぎない・太くなりすぎない）。q.x は sOf、q.y は横 −1〜1
+        func strip(_ pts: [SIMD3<Double>], _ kind: Float, _ w: (Int) -> Double, _ al: (Int) -> Float, _ col: SIMD4<Float>, closed: Bool = false, sOf: ((Int) -> Double)? = nil, colAt: ((Int) -> SIMD4<Float>)? = nil) -> [HLCometVert] {
+            let n = pts.count; guard n >= 2 else { return [] }
+            var out: [HLCometVert] = []; out.reserveCapacity(n * 6)
+            var prev: (HLCometVert, HLCometVert)? = nil, last = SIMD3<Double>()
+            for i in 0..<n {
+                let a = i > 0 ? pts[i - 1] : closed ? pts[n - 2] : pts[0], b = i < n - 1 ? pts[i + 1] : closed ? pts[1] : pts[n - 1], p = pts[i]
+                var sd = simd_cross(b - a, eye - p); let l = simd_length(sd)
+                sd = l < 1e-12 ? last : sd / l
+                last = sd
+                if wideFish.x > 0 {                                      // 超広角：真うしろと、目のすぐそばでは帯を切る（丸い絵をまたがない）
+                    let o: SIMD3<Double> = p - eye, ol = simd_length(o)
+                    if ol < 0.1 || simd_dot(o, ahead) < -0.995 * ol { prev = nil; continue }
+                }
+                let hw = w(i) * max(kind == 21 ? 0.05 : 0.12, min(1.4, simd_length(eye - p) / 7.5)), s = sOf?(i) ?? 0, ai = al(i), ci = colAt?(i) ?? col
+                let q0 = HLCometVert.at(p - sd * hw, s, -1, kind, ai, ci), q1 = HLCometVert.at(p + sd * hw, s, 1, kind, ai, ci)
+                if let (l0, l1) = prev { out += [l0, l1, q1, l0, q1, q0] }
+                prev = (q0, q1)
+            }
+            return out
+        }
+        // 波面の泡：向きを網目（緯度 16 × 経度 32）にして、彗星と同じ式で置く。ふちほど明るいガラスに（面が視線に沿う所ほど濃く）
+        if st.fireWave && abs(sin(t)) > 0.015 {                              // 180° を過ぎると、真裏から打ち上げた所へ戻る泡（向きは全部さかさま）
+            let f = st.fireF, r = st.fireR, up = st.fireU, NA = 16, NB = 32
+            var g = [[SIMD3<Double>]](repeating: [], count: NA + 1)
+            for i in 0...NA {
+                let th = Double.pi * Double(i) / Double(NA)
+                g[i] = (0...NB).map { j in let ph = 2 * Double.pi * Double(j) / Double(NB); return place(f * (sin(th) * cos(ph)) + r * (sin(th) * sin(ph)) + up * cos(th), t) }
+            }
+            // 泡の明るさ：同じ光を泡の広さで分けるので 1/sin²t。面の濃さは比のとおり（上限つき。ダイブの中は景色が見えるように低く）、糸は平方根でゆるやかに
+            let lumOn = st.fireLum, lum = HyperLabState.fireLumRatio(t), cap = 0.9 - 0.62 * max(0, min(1, dvT)), lineK = Float(lumOn ? min(1.4, 0.5 * lum.squareRoot()) : 1)
+            let wc = simd_mix(SIMD3<Float>(0.75, 0.88, 1), SIMD3<Float>(1, 0.98, 0.9), SIMD3<Float>(repeating: lumOn ? Float(Self.sm01((lum - 1) / 12)) : 0))
+            func vx(_ p: SIMD3<Double>, _ a: Float) -> HLVert { HLVert(p: SIMD4(SIMD3<Float>(p), 1), n: .zero, c: SIMD4<Float>(wc, a)) }
+            for i in 0..<NA { for j in 0..<NB {
+                let a = g[i][j], b = g[i + 1][j], c = g[i + 1][j + 1], d = g[i][j + 1]
+                var n = simd_cross(c - a, d - b); let nl = simd_length(n); guard nl > 1e-12 else { continue }; n /= nl
+                let m = (a + b + c + d) / 4, vl = simd_length(eye - m), fac = vl > 1e-9 ? abs(simd_dot(n, (eye - m) / vl)) : 1
+                let rim: Double = pow(1 - fac, 3), al = Float(lumOn ? min(cap, (0.03 + 0.1 * rim) * lum) : 0.025 + 0.16 * rim)
+                tri += [vx(a, al), vx(b, al), vx(c, al), vx(a, al), vx(c, al), vx(d, al)]
+            } }
+            // 泡の糸：白く細い光。たて糸（経線）は上下を極に 7.5°ごとの 48 本（大円 24 本）で、14 の彗星はどれもこの上を走る（前後右左は 0°・90°、ななめは 45°）
+            if st.fireLines < 2 {
+                let bc = g.reduce(SIMD3<Double>()) { $0 + $1.reduce(SIMD3<Double>(), +) } / Double((NA + 1) * (NB + 1))   // 泡の真ん中（手前と奥を分ける）
+                let polC = (0..<8).map { poleColor($0) }
+                /// 軸の糸の色：その向きの先（90° の所）にある極星の色を、白にほんのり。向きについた色なので、180° を過ぎて場所がさかさまになると、色もさかさまの側に来る
+                func tint(_ d: SIMD4<Double>) -> SIMD4<Float> {
+                    var c = SIMD3<Float>(), s: Float = 0
+                    for k in 0..<8 { let q = Float(max(0, simd_dot(d, FIXED[k].c))), w = q * q * q * q; c += polC[k] * w; s += w }
+                    guard s > 1e-6 else { return SIMD4<Float>(1, 1, 1, 1) }
+                    c /= s
+                    return SIMD4<Float>(simd_mix(SIMD3<Float>(1, 1, 1), c, SIMD3<Float>(repeating: 0.8)), 1)
+                }
+                func thread(_ a: SIMD4<Double>, _ b: SIMD4<Double>, _ w: Double, _ al: Float, axis: Bool = false) {
+                    let n = wideFish.x > 0 ? 144 : 72, pts = (0...n).map { k -> SIMD3<Double> in let s = 2 * Double.pi * Double(k) / Double(n); return place(a * cos(s) + b * sin(s), t) }
+                    line += strip(pts, 21, { _ in w }, { i in
+                        let o = pts[i] - bc, e0 = eye - pts[i], l = simd_length(o) * simd_length(e0), c = l > 1e-12 ? simd_dot(o, e0) / l : 0
+                        return min(1, al * lineK) * Float(0.3 + 0.7 * Self.sm01(c * 1.6 + 0.5))          // 泡の奥の側は うすく
+                    }, SIMD4<Float>(1, 1, 1, 1), closed: true, colAt: axis ? { i in let s = 2 * Double.pi * Double(i) / Double(n); return tint(a * cos(s) + b * sin(s)) } : nil)
+                }
+                for k in 0..<24 {
+                    let ph = Double.pi * Double(k) / 24, axis = k % 12 == 0, main = k % 6 == 0   // 軸を通る 2 本は色つき、彗星の乗る 4 本は少し明るく
+                    thread(f * cos(ph) + r * sin(ph), up, axis ? 0.05 : main ? 0.034 : 0.026, axis ? 1 : main ? 0.95 : 0.72, axis: axis)
+                }
+                thread(f, r, 0.05, 1, axis: true)                                          // よこ糸は赤道だけ
+                if st.fireLines == 0 {                                             // 手毬：ななめの大円 4 本を足す（たて糸の 4 本・赤道と合わせて、14 の向きが乗る 9 本）
+                    let s2 = 1 / 2.0.squareRoot()
+                    thread((r + up) * s2, f, 0.034, 0.95); thread((r - up) * s2, f, 0.034, 0.95)
+                    thread((up + f) * s2, r, 0.034, 0.95); thread((up - f) * s2, r, 0.034, 0.95)
+                }
+            }
+        }
+        // 尾：通ってきた大円のうしろ 52° ぶんを、切れ目のない 1 本の帯に。光り方はシェーダーの kind 19（頭のそばは細く、うしろへ少し広がる）
+        let L = min(0.9, max(t, 1e-3)), NT = 44
+        // 乗っている花火（目のすぐ前）は、3D の大きさのままだと画面をふさぐ。目に近い花火ほど、カメラとの距離に合わせて小さく、尾も短く（一人称では消す）
+        let seat: SIMD4<Double>? = riding ? esrc?().pos : nil, seatK = Self.diveEase(dvT).1, third = dvThird
+        func rideNear(_ d: SIMD4<Double>) -> Double {
+            guard let q = seat else { return 0 }
+            return seatK * (1 - Self.sm01((acos(max(-1, min(1, simd_dot(P * cos(t) + d * sin(t), q)))) - 0.02) / 0.4))
+        }
+        let nk = dirs.map { rideNear($0.d) }
+        // ダイブでは、本当の遠近の大きさ（seeK）：打ち出しと本当に会う時は大きく、90° 先でいちばん小さく、180° 先でまた少し大きく。外から見る絵では、今まで通りほぼ同じ大きさ
+        let dK = Self.seeOld || overview ? 0 : seatK * (1 - mapLikeK)
+        func headK(_ c: SIMD3<Double>, _ n: Double, _ p: SIMD4<Double>? = nil) -> Double {
+            let l = simd_length(eye - c) / 7.5, old = max(0.3, min(1.4, l))
+            var full = old
+            if dK > 0, let p { full += (max(0.002, l) * seeK(p, c, eye, cap: fireCap) - old) * dK }
+            return n <= 0 ? full : full * (1 - n) + min(old, max(0.002, l * 1.5)) * third * n
+        }
+        func at4(_ d: SIMD4<Double>, _ a: Double) -> SIMD4<Double> { P * cos(a) + d * sin(a) }
+        // 玉の大きさの倍率 gk・頭の光 gAl・尾の光 tAl（「正確」と「見やすく」でちがう）
+        let (gk, gAl, tAl): (Double, Float, Float) = Self.fireLook(t, st.fireReal && !Self.seeOld, dK)
+        for (j, dc) in dirs.enumerated() {
+            let ss: [Double] = (0...NT).map { (k: Int) -> Double in pow(Double(k) / Double(NT), 1.35) }   // 頭のそばほど細かく
+            let rl = 1 - 0.85 * nk[j], pts = ss.map { place(dc.d, t - L * rl * $0) }
+            // 尾の幅も、点ごとに本当の遠近で（乗っている花火は、頭の大きさに合わせる）
+            var wr: [Double] = []
+            if dK > 0 {
+                for i in 0..<ss.count {
+                    let dist: Double = simd_length(eye - pts[i]) / 7.5, lw: Double = max(0.12, min(1.4, dist))
+                    let ang: Double = t - L * rl * ss[i], r: Double = headK(pts[i], 0, at4(dc.d, ang)) / lw
+                    wr.append(r + (1 - r) * nk[j])
+                }
+            }
+            func wide(_ i: Int) -> Double { wr.isEmpty ? 1 : wr[i] }
+            let hp: SIMD3<Double> = pts[0], hl: Double = max(0.12, min(1.4, simd_length(eye - hp) / 7.5))
+            let tk: Double = (j < 6 ? gk : gk * 0.7) * (nk[j] <= 0 ? 1.0 : headK(hp, nk[j]) / hl)                                 // 斜めの 8 つは少し小さく
+            let tc = dc.c.min() > 0.8 ? SIMD3<Float>(0.62, 0.7, 1) : dc.c   // 白い彗星の尾は、氷のような青白に
+            line += strip(pts, 22, { i in (0.1 + 0.13 * ss[i]) * tk * wide(i) }, { _ in tAl }, SIMD4<Float>(tc, Float(j)), sOf: { ss[$0] })
+            tail += strip(pts, 19, { i in (0.085 + 0.1 * ss[i]) * tk * wide(i) }, { _ in tAl }, SIMD4<Float>(tc, Float(j)), sOf: { ss[$0] })
+        }
+        var u = u0
+        if !tri.isEmpty {
+            var ut = u0; ut.model = matrix_identity_float4x4; ut.cut = .zero; ut.g.z = 0
+            e.setRenderPipelineState(alphaPipe)
+            tri.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+            e.setVertexBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ut, length: MemoryLayout<HLUni>.stride, index: 1)
+            e.setDepthStencilState(depthAlways); e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: tri.count)
+        }
+        drawCard(e, u0, t)                                                // 光のはがき：泡の上、糸と彗星の下
+        // 頭（大きなにじみ ＋ まぶしい芯）と、打ち上げた所・真裏の印と光
+        var v: [HLCometVert] = []
+        let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
+        func dot(_ c: SIMD3<Double>, _ size: Double, _ kind: Float, _ al: Float, _ col: SIMD3<Float>, near: Double = 0, p4: SIMD4<Double>? = nil) {
+            let hs = size * headK(c, near, p4); if hs < 1e-6 { return }
+            guard let (Rb, Ub) = bill(c, hs, eye, Rv, Uv) else { return }
+            for (x, y) in quad { v.append(HLCometVert.at(c + Rb * (x * hs) + Ub * (y * hs), x, y, kind, al, SIMD4<Float>(col, 1))) }
+        }
+        for (j, dc) in dirs.enumerated() {
+            let h = place(dc.d, t), h4 = at4(dc.d, t), col = dc.c, hk: Double = j < 6 ? gk : gk * 0.7
+            dot(h, 0.42 * hk, 20, gAl, col, near: nk[j], p4: h4)
+            if j < 6 && j % 2 == 1 {                                          // −（後ろ・左・下）は、頭に輪
+                let rr = max(1e-6, 0.25 * gk * headK(h, nk[j], h4))
+                if let (Rb, Ub) = bill(h, rr, eye, Rv, Uv) {
+                    let ring = (0...40).map { k -> SIMD3<Double> in let s = 2 * Double.pi * Double(k) / 40; return h + Rb * (rr * cos(s)) + Ub * (rr * sin(s)) }
+                    line += strip(ring, 21, { _ in 0.055 * gk * (nk[j] <= 0 ? 1 : headK(h, nk[j]) / max(0.05, min(1.4, simd_length(eye - h) / 7.5))) }, { _ in 1 }, SIMD4<Float>(simd_mix(col, SIMD3<Float>(1, 1, 1), SIMD3<Float>(repeating: j == 3 ? 0.45 : 0.25)), 1), closed: true)
+                }
+            }
+            let hb = max(1e-6, 0.26 * hk * headK(h, nk[j], h4))          // 頭の色の下地（上にのせる）
+            if let (Rb, Ub) = bill(h, hb, eye, Rv, Uv) { for (x, y) in quad { line.append(HLCometVert.at(h + Rb * (x * hb) + Ub * (y * hb), x, y, 18, 0.75 * gAl, SIMD4<Float>(col, 1))) } }
+        }
+        let home = walkPlace(P).0, back = walkPlace(-P).0, gold = SIMD3<Float>(1, 0.9, 0.6), white = SIMD3<Float>(1, 1, 1)
+        let dk = abs(t - Double.pi), da = min(t, 2 * Double.pi - t), W = 0.35
+        if st.fireHalf && dk < W { let a = Float(1 - dk / W); dot(back, 0.5 + 1.6 * Double(a), 4, a, gold); dot(back, 0.4 + 2.2 * (t > Double.pi ? (t - Double.pi) / W : 0), 5, a, white) }
+        if da < W { let a = Float(1 - da / W); dot(home, 0.4 + 1.2 * Double(a), 4, a, white); dot(home, 0.4 + 2.2 * (t < Double.pi ? t / W : 0), 5, a, gold) }
+        dot(home, 0.32, 5, 0.75, gold)                                    // 打ち上げた所（ここへ戻ってくる）
+        dot(back, 0.3, 5, 0.5, white)                                     // 真裏（ここに全部が集まる）
+        e.setDepthStencilState(depthAlways)
+        var tm = SIMD4<Float>(Float(nowT.truncatingRemainder(dividingBy: 1000)), 0, 0, 0)
+        e.setVertexBytes(&u, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&tm, length: 16, index: 2)
+        for (vs, pipe) in [(line, cometOverPipe!), (tail + v, cometPipe!)] where !vs.isEmpty {   // 糸と尾の色の下地は上にのせる（色のまま）、尾の光と頭は足し合わせ
+            e.setRenderPipelineState(pipe)
+            vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
+            e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: vs.count)
+        }
+    }
+    static func sm01(_ x: Double) -> Double { let k = max(0, min(1, x)); return k * k * (3 - 2 * k) }
     /// ナイフの刃：指している経度に、いちばん外の殻の少し外を北極から南極まで光る線。殻の向こう側は薄く
     func drawKnife(_ e: MTLRenderCommandEncoder, _ u0: HLUni) {
         guard st.knifeOn, side == .right, !overview, !diveWipe, dvT == 0, let ph = st.knifeLon, let ks = knifeShell() else { return }

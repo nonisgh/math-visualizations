@@ -19,30 +19,30 @@ struct HyperLabView: View {
             // 並び：3 つの時は［左上・左下・右］、さんぽの景色を出さない時は［左・右］（order の順。⟳ で回す）
             // 仕切りはドラッグで動かせる（位置は保存。ダブルクリックで半分に）。景色の画面を小さくすると、描く画素もそのぶん減って軽くなる
             HStack(spacing: 0) {
-            HLSplitK(a: st.splitA, v: st.paneVis) { sk in GeometryReader { g in
+            HLSplitK(a: st.splitA, v: st.paneVis) { _ in GeometryReader { g in
                 // 並びは この中で決める（ダイブの出入りの知らせ paneVis で、ここだけ描き直す）
-                let items = st.orderNow.filter { ($0 != 1 || st.paneMap2 || (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden)) && ($0 != 0 || st.show3D || st.paneBoth) }
+                let items = st.orderNow.filter { ($0 != 1 || (st.paneMap2 ? !st.hideOv : (st.walkView && HyperLabState.walkRendererGet?() != nil && !st.walkHidden))) && ($0 != 0 || ((st.show3D || st.paneBoth) && !(st.hideNavi && st.paneDive && st.diveOverview))) }   // 隠した地図は並べない（描かない）
                 let W = max(1, g.size.width), H = max(1, g.size.height), bar: CGFloat = 5
-                let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), naviPos = items.count == 3 ? (items[0] == 0 ? 0 : items[1] == 0 ? 1 : 2) : (items.first == 0 && items.count > 1 ? 0 : 2), th: CGFloat = min(H - bar - 90, max(90, (H - bar) * CGFloat(st.splitAt(sk, navi: naviPos))))
+                let lw: CGFloat = min(W - 140, max(140, W * CGFloat(st.splitX))), naviPos = items.count == 3 ? (items[0] == 0 ? 0 : items[1] == 0 ? 1 : 2) : (items.first == 0 && items.count > 1 ? 0 : 2)
                 // 右のパネルを透かして重ねている時：右の端の画面が 4D の超球なら、かくれる横の割合を渡す（超球を左へ寄せて、入らなければ小さく）
                 let _ = { st.naviPos = naviPos; st.sphereBig = st.superMap3D || items.count == 1 || items.last == 2; let rw = items.count == 1 ? W : W - lw - bar; st.rightCover = !st.superMap3D && items.last == 2 && rw > 1 ? Double(min(rw * 0.6, seeTrail) / rw) : 0 }()
                 HStack(spacing: 0) {
                     if st.superMap3D {                                     // スーパーマップ 3D：左の列に 3D の断面マップと 3D の S³ の地図、右に 4D の超球
-                        VStack(spacing: 0) {
+                        HLSplitCol(a: st.splitA, st: st, H: H, navi: naviPos) { th in VStack(spacing: 0) {
                             HLSuper3DPane(st: st, kind: 0).frame(height: th)
                             HLSplitBar(vertical: false, onDrag: { y in st.setSplitY(min(0.9, max(0.1, Double(y / H)))) }, onReset: { st.setSplitY(0.5) })
                             HLSuper3DPane(st: st, kind: 1)
-                        }.frame(width: lw)
+                        } }.frame(width: lw)
                         HLSplitBar(vertical: true, onDrag: { x in st.splitX = min(0.9, max(0.1, Double(x / W))) }, onReset: { st.splitX = 0.5 })
                         fadeSlot(2)
                     } else {
                     if items.count == 1 { fadeSlot(items[0]) }              // 4D の超球だけ
                     else if items.count == 3 {
-                        VStack(spacing: 0) {
+                        HLSplitCol(a: st.splitA, st: st, H: H, navi: naviPos) { th in VStack(spacing: 0) {
                             fadeSlot(items[0]).frame(height: th)
                             HLSplitBar(vertical: false, onDrag: { y in let v = min(0.9, max(0.1, Double(y / H))); st.setSplitY(naviPos == 1 ? 1 - v : v) }, onReset: { st.setSplitY(0.5) })   // 自分地図が左下の時は、下からの割合で覚える
                             fadeSlot(items[1])
-                        }.overlay(paneShade).frame(width: lw)
+                        } }.overlay(paneShade).frame(width: lw)
                     } else { fadeSlot(items[0]).overlay(paneShade).frame(width: lw) }
                     if items.count > 1 {
                         HLSplitBar(vertical: true, onDrag: { x in st.splitX = min(0.9, max(0.1, Double(x / W))) }, onReset: { st.splitX = 0.5 })
@@ -52,15 +52,16 @@ struct HyperLabView: View {
                 }
             } }
             .coordinateSpace(name: "hlsplit")
+            .overlay(alignment: .top) { HLMapRestore(st: st, v: st.paneVis) }   // 隠した地図を戻すボタン（ダイブ中だけ）
             .background(Color(red: 0.12, green: 0.16, blue: 0.23))
             // 1 つの窓の「さんぽ」：超球の画面の上に、さんぽの景色と地図を大きく重ねる（超球の画面は下で計算だけ続ける）。パネル・帯・浮かぶものはこの上
-            .overlay { if st.walkMode, let v = HyperLabState.walkModeView { v().transition(.opacity) } }
+            .overlay { if st.walkMode, let v = HyperLabState.walkModeView { v().hlUI().transition(.opacity) } }
             // 新しい並びのシースルー：右のパネルと下の帯を、景色の上に透かして重ねる（ほかの浮かぶものはこの上）
             .overlay {
                 if st.sideUI && ((!st.panelHidden && st.sideSee) || (st.barSee && barShown)) {
                     VStack(spacing: 0) {
-                        HStack(spacing: 0) { Spacer(minLength: 0); if !st.panelHidden && st.sideSee { sidePanel } }
-                        if st.barSee && barShown { basicBar }
+                        HStack(spacing: 0) { Spacer(minLength: 0); if !st.panelHidden && st.sideSee { sidePanel.hlUI() } }
+                        if st.barSee && barShown { basicBar.hlUI() }
                     }.transition(.opacity)
                 }
             }
@@ -68,15 +69,15 @@ struct HyperLabView: View {
             .overlay { if st.sideUI { HLFloatLayer(view: self, st: st) } }
             // スーパーマップ（左下に浮かぶ。オプション）
             .overlay(alignment: .bottomLeading) {
-                if st.superMap && !st.superMap3D { HLSuperMap(st: st, scale: CGFloat(st.uiScale) * 0.9) { st.superMap = false }.padding(10) }
+                if st.superMap && !st.superMap3D { HLSuperMap(st: st, scale: CGFloat(st.uiScale) * 0.9) { st.superMap = false }.hlUI().padding(10) }
             }
             .overlay(alignment: .bottomTrailing) {                          // 3D の時：ものさしと 4 本の首だけ、右下に小さく
-                if st.superMap3D { HLSuperMap(st: st, scale: CGFloat(st.uiScale) * 0.8, compact: true) { st.superMap3D = false }.padding(10) }
+                if st.superMap3D { HLSuperMap(st: st, scale: CGFloat(st.uiScale) * 0.8, compact: true) { st.superMap3D = false }.hlUI().padding(10) }
             }
             // 画面のゲームパッド（下の真ん中。パネルを隠していても出す）
             .overlay(alignment: .bottom) {
                 if st.padOn, let r = HyperLabState.walkRendererGet?() {
-                    VirtualPad(game: r.game) { st.padOn = false; r.game.vClear() }.spaceControls()
+                    VirtualPad(game: r.game) { st.padOn = false; r.game.vClear() }.spaceControls().hlUI()
                         .padding(.bottom, 14).onAppear { r.set.gamepad = true }
                 }
             }
@@ -88,19 +89,19 @@ struct HyperLabView: View {
                         Label("さんぽ", systemImage: "figure.walk").font(.caption).padding(.horizontal, 9).padding(.vertical, 5)
                             .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.8), in: Capsule())
                             .overlay(Capsule().stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
-                    }.buttonStyle(.plain).foregroundStyle(Color(red: 0.55, green: 0.8, blue: 1.0)).padding(.top, 74).padding(.trailing, 12)
+                    }.buttonStyle(.plain).foregroundStyle(Color(red: 0.55, green: 0.8, blue: 1.0)).hlUI().padding(.top, 74).padding(.trailing, 12)
                     .help("さんぽメニューを出す")
                 }
                 if !st.sideUI, st.walkMenu, let r = HyperLabState.walkRendererGet?() {
                     VStack(alignment: .trailing, spacing: 8) {
                         HLWalkMenu(r: r, close: { withAnimation(.easeInOut(duration: 0.15)) { st.walkMenu = false } }, openPanels: { st.walkPanelOn.toggle() }, panelsOn: st.walkPanelOn, toggleBar: { st.mainBarOn.toggle(); st.bump() }, barOn: st.mainBarOn)
                         if st.walkPanelOn, HyperLabState.walkPanel != nil { HLWalkPanels(st: st) }
-                    }.padding(.top, 74).padding(.trailing, 12)
+                    }.hlUI().padding(.top, 74).padding(.trailing, 12)
                 }
             }
             // 超球の設定（あまり触らないもの）：パネルの「設定」で出す浮かぶ窓。左下に（パネルを隠す時は一緒に隠す）
             .overlay(alignment: .bottomLeading) {
-                if st.setOn && !st.panelHidden && !st.sideUI { settingsPopup.padding(12).transition(.opacity) }
+                if st.setOn && !st.panelHidden && !st.sideUI { settingsPopup.hlUI().padding(12).transition(.opacity) }
             }
             // パネルを隠している時：右下に小さな「パネル」ボタンだけ
             .overlay(alignment: .bottomTrailing) {
@@ -109,7 +110,7 @@ struct HyperLabView: View {
                         Label("パネル", systemImage: "slider.horizontal.3").font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
                             .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.75), in: Capsule())
                             .overlay(Capsule().stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
-                    }.buttonStyle(.plain).foregroundStyle(.secondary).padding(12)
+                    }.buttonStyle(.plain).foregroundStyle(.secondary).hlUI().padding(12)
                     .help("パネルを出す（⌘⌥P）")
                 }
             }
@@ -160,15 +161,18 @@ struct HyperLabView: View {
                 pane(.right, st.s3Flat ? (st.poleEN ? "S³ resident's map\nme at center\nball surface = antipode" : "S³ の住人の地図\n自分が真ん中\n玉の表面＝対せき点") : "自分地図\n自分が真ん中\n進む向きが上", overview: true).id(3)
                     .overlay(alignment: .bottomTrailing) {                // 自分地図 ⇄ S³ の住人の地図
                       HStack(spacing: 6) {
+                        Button { st.hideNavi = true } label: { Image(systemName: "eye.slash").font(.system(size: 14)) }
+                            .buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.75))
+                            .help("自分地図を隠す（描かないので軽くなる）。戻すのは上の「自分地図」のボタンか、設定の「画面」")
                         Button { st.naviCarve.toggle(); st.bump() } label: { Image(systemName: st.naviCarve ? "eye.circle.fill" : "eye.circle").font(.system(size: 17)) }
                             .buttonStyle(.plain).foregroundStyle(st.naviCarve ? Color(red: 0.84, green: 1, blue: 0.18) : Color.white.opacity(0.75))
                             .help("自分地図を、手前から自分（真ん中）まで 球でえぐって中をのぞく。半径・ふちは「切る」タブの「自分地図」で")
                         Toggle(st.poleEN ? "resident's map" : "住人の地図", isOn: $st.s3Flat).toggleStyle(.button).controlSize(.mini).font(.system(size: 10.5))
                             .help("自分地図と、S³ の住人の地図（自分を真ん中に、まわりを本当の距離と向きのまま置いた半径 180° の玉。正距方位図法の 3D 版）を切りかえる")
-                      }.padding(8)
+                      }.hlUI().padding(8)
                     }
                     .overlay(alignment: st.naviPos == 2 ? .topLeading : .topTrailing) {   // 右の窓にいる時は、右のパネル・メニューに隠れないよう、左上の札の下へ
-                        paneRotateButton.padding(st.naviPos == 2 ? 8 : 6).padding(.top, st.naviPos == 2 ? 62 : 0)
+                        paneRotateButton.hlUI().padding(st.naviPos == 2 ? 8 : 6).padding(.top, st.naviPos == 2 ? 62 : 0)
                     }   // ダイブの 3 つの窓を回す（自分地図の右上の端）
             } else {
                 pane(.left, "【操作側】3D の球（リングを積む）　ドラッグで傾ける・⇧＋横ドラッグで W-Z").id(0)
@@ -180,7 +184,7 @@ struct HyperLabView: View {
             else { scenePane(dive) }
         default: pane(.right, "【観察側】4D の超球（球殻を積む）　ドラッグで見る向き").id(2)
             .overlay(alignment: .bottom) {                              // 4D で切る間：切り口をさぐる再生の帯（下の真ん中）
-                if st.cutOn && st.cutKind == 2 && !st.walkMode && st.sphereBig { HLCutPlayer(st: st).padding(.bottom, 3).transition(.opacity) }
+                if st.cutOn && st.cutKind == 2 && !st.walkMode && st.sphereBig { HLCutPlayer(st: st).hlUI().padding(.bottom, 3).transition(.opacity) }
             }
         }
     }
@@ -207,7 +211,7 @@ struct HyperLabView: View {
             Text("【さんぽの景色】今いる所から見た S³（歩くのはさんぽの窓・コントローラーで）").font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
-                .padding(8).padding(.trailing, 225).allowsHitTesting(false)
+                .hlUI().padding(8).padding(.trailing, 225).allowsHitTesting(false)
             lowSwitch
         }
     }
@@ -232,7 +236,7 @@ struct HyperLabView: View {
                 }.buttonStyle(.plain).help("さんぽの景色とダイブ画面の上下を入れかえる")
             }
         }
-        .help("ダイブしていない間に出す画面。景色：さんぽの景色。ダイブ：景色の場所にダイブ画面。両方：上にダイブ画面、下にさんぽの景色（⇅ で上下を入れかえる。3D の球はその間消える。超球の窓のレイアウトの動画にも入る）")
+        .hlUI().help("ダイブしていない間に出す画面。景色：さんぽの景色。ダイブ：景色の場所にダイブ画面。両方：上にダイブ画面、下にさんぽの景色（⇅ で上下を入れかえる。3D の球はその間消える。超球の窓のレイアウトの動画にも入る）")
         .frame(maxWidth: .infinity, alignment: .topTrailing).padding(8)
     }
     /// シースルーの時、右のパネルと下の帯にかくれないように、右の画面の札（周回・座標・角度・メーター）をよける幅
@@ -419,27 +423,27 @@ struct HyperLabView: View {
                     if side == .left { st.leftDist = d } else { st.viewDist = d }
                     st.bump()
                 }.onEnded { _ in pinch0 = nil })
-            if motion && st.s2Map { HLIfActive { HLS2Dive(st: st) } }
-            if overview && !motion && st.s3Flat { HLIfActive { HLS3Map(st: st) } }     // S³ の住人の地図：自分地図の上に重ねる（自分地図は描くのを休む）                  // S² のダイブ：下の地図の上に重ねる（下の地図は描くのを休む）
+            if motion && st.s2Map { HLIfActive { HLS2Dive(st: st).hlUI() } }
+            if overview && !motion && st.s3Flat { HLIfActive { HLS3Map(st: st).hlUI() } }     // S³ の住人の地図：自分地図の上に重ねる（自分地図は描くのを休む）                  // S² のダイブ：下の地図の上に重ねる（下の地図は描くのを休む）
             Text(tag).font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.2, green: 0.25, blue: 0.33)))
-                .padding(8).padding(.trailing, wipe ? 225 : 0).allowsHitTesting(false)
+                .hlUI().padding(8).padding(.trailing, wipe ? 225 : 0).allowsHitTesting(false)
             if overview && !motion { HLNoteLabel(live: st.live) }
             if wipe { lowSwitch }
             if motion {                                                   // 下の地図の切りかえ：消失させる軸を選ぶ
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     ForEach([(1, "X", 0), (0, "Y", 1), (2, "Z", 2), (3, "W", 3)], id: \.0) { v, n, k in
                         let c = HyperLabRenderer.axisCol[k], on = st.ovView == v && !st.s2Map
                         Button { if st.s2Map { st.s2Map = false; st.ovView = v } else if st.ovView == v { st.ovFlip.toggle() } else { st.ovView = v; st.ovFlip = false } } label: {
-                            Text(n).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
-                                .frame(width: 24, height: 20).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                            Text(n).font(.system(size: 11.5, weight: .bold)).foregroundStyle(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
+                                .frame(width: 21, height: 19).background(on ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(on ? 0.55 : 0.12), lineWidth: 1))
                         }.buttonStyle(.plain)
                     }
                     Button { st.s2Map.toggle() } label: {                   // S² のダイブ（z を捨てた球面の上をすべる）
-                        Text("S²").font(.system(size: 12, weight: .bold)).foregroundStyle(st.s2Map ? Color(red: 0.55, green: 1, blue: 0.75) : Color.white.opacity(0.75))
-                            .frame(width: 28, height: 20).background(st.s2Map ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                        Text("S²").font(.system(size: 11.5, weight: .bold)).foregroundStyle(st.s2Map ? Color(red: 0.55, green: 1, blue: 0.75) : Color.white.opacity(0.75))
+                            .frame(width: 25, height: 19).background(st.s2Map ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(st.s2Map ? 0.55 : 0.12), lineWidth: 1))
                     }.buttonStyle(.plain).help("S² のダイブ：今の動きを、z を捨てた球面 S² の上に写して、すぐ上から追いかける（アナロジー球のリングの上をすべる）。緯度＝いる球殻（アナ極からの角度）、経度＝x・y の向き")
                     if st.ovView == 3 && !st.s2Map {
@@ -448,31 +452,35 @@ struct HyperLabView: View {
                                 Text("おまかせ").tag(0); Text("半分に切る").tag(1); Text("くさびで開く").tag(2); Text("玉ねぎむき").tag(3); Text("ポリゴン崩し").tag(4); Text("回る断面").tag(5)
                             }
                         } label: {
-                            Image(systemName: "scissors").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.55))
-                                .frame(width: 26, height: 20).background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                            Image(systemName: "scissors").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.55))
+                                .frame(width: 22, height: 19).background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                         }.buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("W 消失地図の切り方。おまかせは、ほかの地図と同じく、走りに合わせて切ったり透かしたりする")
                         Button { st.ovZoom.toggle() } label: {
-                            Image(systemName: st.ovZoom ? "minus.magnifyingglass" : "plus.magnifyingglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(st.ovZoom ? Color(red: 1, green: 0.75, blue: 0.85) : Color.white.opacity(0.75))
-                                .frame(width: 26, height: 20).background(st.ovZoom ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                            Image(systemName: st.ovZoom ? "minus.magnifyingglass" : "plus.magnifyingglass").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(st.ovZoom ? Color(red: 1, green: 0.75, blue: 0.85) : Color.white.opacity(0.75))
+                                .frame(width: 22, height: 19).background(st.ovZoom ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                         }.buttonStyle(.plain).help("真ん中へ寄って、赤玉と紫玉が重なっている所を見る")
                     }
                     Button { st.ovShuffle.toggle() } label: {
-                        Image(systemName: "shuffle").font(.system(size: 11, weight: .semibold)).foregroundStyle(st.ovShuffle ? Color(red: 0.55, green: 1, blue: 0.75) : Color.white.opacity(0.7))
-                            .frame(width: 26, height: 20).background(st.ovShuffle ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                        Image(systemName: "shuffle").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(st.ovShuffle ? Color(red: 0.55, green: 1, blue: 0.75) : Color.white.opacity(0.7))
+                            .frame(width: 22, height: 19).background(st.ovShuffle ? Color.white.opacity(0.2) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(.plain).help("消失させる軸を、14 秒ごとにランダムに切りかえる")
+                    Button { st.hideOv = true } label: {
+                        Image(systemName: "eye.slash").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.white.opacity(0.75))
+                            .frame(width: 22, height: 19).background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))
+                    }.buttonStyle(.plain).help("下の地図を隠す（描かないので軽くなる）。戻すのは上の「下の地図」のボタンか、設定の「画面」")
                 }
-                .help("下の地図で消失させる軸を選ぶ。選んでいるボタンをもう一度押すと、w の向きが反転する。Y：w が上で球層は水平。X：w が右で球層は縦。Z：w が手前でアナ極が正面。W：赤と紫が真ん中で重なり、走りに合わせて切ったり透かしたりして中を見せる")
+                .hlUI().help("下の地図で消失させる軸を選ぶ。選んでいるボタンをもう一度押すと、w の向きが反転する。Y：w が上で球層は水平。X：w が右で球層は縦。Z：w が手前でアナ極が正面。W：赤と紫が真ん中で重なり、走りに合わせて切ったり透かしたりして中を見せる")
                     .frame(maxWidth: .infinity, alignment: .topTrailing).padding(8)
             }
             if side == .right && !overview && !wipe && st.sphereBig {   // 小さい窓に回した時は隠す
                 HLDiveOverlay(live: st.live)                                  // ダイブの最後：さんぽの景色へ溶け込む
-                HLAnglesLabel(st: st, live: st.live)                          // 左下の向きの札（押すと つまみの帯）
+                HLAnglesLabel(st: st, live: st.live).hlUI()                          // 左下の向きの札（押すと つまみの帯）
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8).padding(.bottom, seeBottom)
                 HLLapLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.trailing, seeTrail)   // 周回（右上の隅に小さく）
                 HLPassLabel(live: st.live, scale: CGFloat(st.uiScale)).padding(.trailing, seeTrail)
-                HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.trailing, seeTrail)   // 走行中の座標（左上）
-                HLMixLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, seeTrail).padding(.bottom, seeBottom + cutBarLift).animation(.easeInOut(duration: 0.18), value: cutBarLift)   // 色の配合の札（なめらか。右下。切り口さがしの帯が出ている間は その上へ）
-                HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 速度メーター（下）
+                VStack(alignment: .leading, spacing: 0) { HLCoordLabel(live: st.live, scale: CGFloat(st.uiScale)); HLFireLabel(live: st.live, scale: CGFloat(st.uiScale)); HLDonutView(st: st, live: st.live, scale: CGFloat(st.uiScale)) }.hlUI().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.trailing, seeTrail)   // 走行中の座標（左上）
+                HLMixLabel(live: st.live, scale: CGFloat(st.uiScale)).hlUI().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, seeTrail).padding(.bottom, seeBottom + cutBarLift).animation(.easeInOut(duration: 0.18), value: cutBarLift)   // 色の配合の札（なめらか。右下。切り口さがしの帯が出ている間は その上へ）
+                HLMeterLabel(live: st.live, scale: CGFloat(st.uiScale)).hlUI().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.trailing, seeTrail).padding(.bottom, seeBottom)   // 速度メーター（下）
             }
         }
     }

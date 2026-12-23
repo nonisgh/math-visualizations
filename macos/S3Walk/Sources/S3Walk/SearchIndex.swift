@@ -154,6 +154,7 @@ let searchIndex: [(PanelID, String, String)] = [
     (.path, "btn", "💾 この道を保存"),
     (.path, "note", "道の名前"),
     (.path, "btn", "保存"),
+    (.path, "set", "🍩 ドーナツを見せる"),
     (.path, "note", "「この道を保存」で、この円を道（大円は 4 点・小円は 16 点で 1 周）にして残せる。保存した道はセットでつなげる"),
     (.path, "set", "道をえらぶ（押すと歩き出す）"),
     (.path, "set", "保存した道"),

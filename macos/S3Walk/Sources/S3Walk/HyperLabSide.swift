@@ -393,6 +393,7 @@ struct HLFloatPanel: View {
         .background(Color(red: 0.02, green: 0.04, blue: 0.09).opacity(st.sideSee ? max(0.35, st.sideAlpha) : 0.96), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.3, green: 0.4, blue: 0.55).opacity(0.6)))
         .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+        .hlUI()
         .scaleEffect(s, anchor: .topLeading)
         .offset(x: x, y: y)
     }
@@ -742,7 +743,7 @@ extension HyperLabView {
             }
         default:
             HLCard(title: "デモ") {
-                VStack(alignment: .leading, spacing: 9) { hlDemoButtons; hlShotExtras }
+                VStack(alignment: .leading, spacing: 9) { hlDemoButtons; hlShotExtras; hlFireRow; hlFlowRow; hlWideRow }
             }
             HLCard(title: "回転") {
                 VStack(alignment: .leading, spacing: 6) { hlRotateInline; hlRot2Extras }
@@ -767,8 +768,16 @@ extension HyperLabView {
         Divider()
         Toggle("ショーカメラ", isOn: $st.camShow).hlToggle().disabled(!st.autoCam)
             .help("オートの仲間：カーブでは真後ろの低い所から、まっすぐな所はいろいろな角度へ切りかえて見せる（オートの時だけ）")
-        Picker("", selection: $st.showMode) { Text("A：いろいろな構図").tag(0); Text("B：先回り").tag(1) }
-            .pickerStyle(.segmented).frame(width: 200).labelsHidden().disabled(!st.autoCam || !st.camShow)
+        Picker("", selection: $st.showMode) { Text("A 構図").tag(0); Text("B 先回り").tag(1); Text("C 広角").tag(2); Text("D 外から").tag(3) }
+            .pickerStyle(.segmented).frame(width: 280).labelsHidden().disabled(!st.autoCam || !st.camShow)
+            .help("A：いろいろな構図を順に回す。B：先回り（ジェットコースターのように、先の落ち込み・昇り・急カーブを読む）。C：広角ダイナミック（大きく引いた全体を見せながら回り込む。アナ・カタの交差ではぐっと引いてぐるぐる回る）。D：外から（S³ の外から見るズーム。撮影カメラのまま、自分地図と同じ向き・進む向きが上で引いていく。彗星と矢印は 3D の大きさのまま。ドラッグで回せて、離すと戻る）")
+        HStack(spacing: 6) {
+            Text("D の引き").font(.caption)
+            Text("寄る").font(.caption2)
+            Slider(value: $st.showDT, in: 0...1).frame(width: 140)
+            Text("全体").font(.caption2)
+        }.disabled(!st.autoCam || !st.camShow || st.showMode != 3)
+            .help("D 外からの引き：左はしは自分の真上へ寄る、右はしは球が画面にぎりぎり入るまで引く")
         Divider()
         Text("定点の角度（オートの時は基本の角度）").font(.caption).foregroundStyle(.secondary)
         slider("後ろ", Binding(get: { st.chaseDist }, set: { st.chaseDist = $0; st.bump() }), 0.1, 2, fmt: "%.2f")

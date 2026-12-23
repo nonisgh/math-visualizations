@@ -25,7 +25,8 @@ final class RecWriter: NSObject {
     private(set) var frames = 0
     init(url: URL, prores: Bool, p3: Bool) { self.url = url; self.prores = prores; self.p3 = p3 }
 
-    private func setup(_ w: Int, _ h: Int, _ t: CMTime) {
+    private(set) var hdrOut = false                                      // HDR の動画になった（PQ・HLG の印がついた）
+    private func setup(_ w: Int, _ h: Int, _ t: CMTime, _ pb: CVPixelBuffer) {
         guard let wr = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return }
         var vs: [String: Any] = [AVVideoWidthKey: w, AVVideoHeightKey: h]
         if prores {
@@ -37,8 +38,21 @@ final class RecWriter: NSObject {
             vs[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: br, AVVideoExpectedSourceFrameRateKey: 60, AVVideoMaxKeyFrameIntervalKey: 120,
                                                    AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String]
         }
-        // 色の印：Display P3（画面の広い色のまま。プレーヤーが正しい色で見せる）
-        if p3 { vs[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2] }
+        // 色の印：届いたコマに付いている色の印をそのまま使う（HDR なら PQ・HLG、ふつうは Display P3＋sRGB の明るさの曲線）。
+        // 前は明るさの曲線をテレビ（709）にしていて、プレーヤーが暗い所を持ち上げ、白っぽくくすんで見えた
+        if p3 {
+            func att(_ k: CFString) -> String? { CVBufferCopyAttachment(pb, k, nil) as? String }
+            let pri = att(kCVImageBufferColorPrimariesKey) ?? AVVideoColorPrimaries_P3_D65
+            let tf = att(kCVImageBufferTransferFunctionKey) ?? (kCVImageBufferTransferFunction_sRGB as String)
+            let mx = pri == AVVideoColorPrimaries_ITU_R_2020 ? AVVideoYCbCrMatrix_ITU_R_2020 : AVVideoYCbCrMatrix_ITU_R_709_2
+            vs[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: pri, AVVideoTransferFunctionKey: tf, AVVideoYCbCrMatrixKey: mx]
+            hdrOut = tf == AVVideoTransferFunction_SMPTE_ST_2084_PQ || tf == AVVideoTransferFunction_ITU_R_2100_HLG
+            if hdrOut && !prores, var cp = vs[AVVideoCompressionPropertiesKey] as? [String: Any] {   // PQ：明るさの情報（HDR のメタデータ）も入れる
+                cp[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto
+                vs[AVVideoCompressionPropertiesKey] = cp
+            }
+            print("録画の色：\(pri)・\(tf)・\(mx)・形式 \(CVPixelBufferGetPixelFormatType(pb))")
+        }
         let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs); vi.expectsMediaDataInRealTime = true
         let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000])
         ai.expectsMediaDataInRealTime = true
@@ -50,7 +64,7 @@ final class RecWriter: NSObject {
     /// コマを 1 枚（この糸の上で呼ぶ）
     func video(_ sb: CMSampleBuffer) {
         guard let pb = sb.imageBuffer else { return }
-        if !started { setup(CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb), sb.presentationTimeStamp) }
+        if !started { setup(CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb), sb.presentationTimeStamp, pb) }
         guard started, let vi = vIn, vi.isReadyForMoreMediaData else { return }
         if vi.append(sb) { frames += 1 }
     }
@@ -91,6 +105,7 @@ extension RecWriter: SCStreamOutput {
     @Published private(set) var recording = false
     @Published private(set) var busy = false
     @Published var message: String? = nil                              // 知らせ（保存した所・できなかった理由）
+    @Published var hdr = UserDefaults.standard.object(forKey: "s3walk.rec.hdr") as? Bool ?? true { didSet { UserDefaults.standard.set(hdr, forKey: "s3walk.rec.hdr") } }   // Mac：HDR で録る（白よりまぶしい光もそのまま）
     @Published var prores = UserDefaults.standard.bool(forKey: "s3walk.rec.prores") { didSet { UserDefaults.standard.set(prores, forKey: "s3walk.rec.prores") } }   // Mac：最高画質（ProRes 4444。ファイルは大きい）
     private(set) var started = Date()
     private var rw: RecWriter? = nil
@@ -147,11 +162,14 @@ extension RecWriter: SCStreamOutput {
                     throw NSError(domain: "S3Walk", code: 1, userInfo: [NSLocalizedDescriptionKey: "録る窓が見つかりません"])
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: w)
-                let cfg = SCStreamConfiguration()
+                // HDR：画面の白よりまぶしい光（EDR）もそのまま（この画面で見えている通りに）。ふつうは 8 bit の Display P3
+                let cfg = self.hdr ? SCStreamConfiguration(preset: .captureHDRStreamLocalDisplay) : SCStreamConfiguration()
                 cfg.width = Int(w.frame.width * scale) / 2 * 2; cfg.height = Int(w.frame.height * scale) / 2 * 2   // Retina の画素のまま（偶数に）
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-                cfg.pixelFormat = kCVPixelFormatType_32BGRA                   // 色を間引かずに受け取る
-                cfg.colorSpaceName = CGColorSpace.displayP3                   // 画面の広い色のまま
+                if !self.hdr {
+                    cfg.pixelFormat = kCVPixelFormatType_32BGRA               // 色を間引かずに受け取る
+                    cfg.colorSpaceName = CGColorSpace.displayP3               // 画面の広い色のまま
+                }
                 cfg.showsCursor = false
                 cfg.queueDepth = 8
                 cfg.capturesAudio = true; cfg.excludesCurrentProcessAudio = false; cfg.sampleRate = 48000; cfg.channelCount = 2
@@ -249,6 +267,7 @@ struct RecordMenuItem: View {
     var body: some View {
         Button(rec.recording ? "録画を止めて保存" : "前の窓を録画する") { rec.toggle() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(rec.busy)
         Toggle("最高画質（ProRes 4444・ファイルが大きい）", isOn: $rec.prores).disabled(rec.recording)
+        Toggle("HDR で録る（白よりまぶしい光もそのまま）", isOn: $rec.hdr).disabled(rec.recording)
     }
 }
 #endif

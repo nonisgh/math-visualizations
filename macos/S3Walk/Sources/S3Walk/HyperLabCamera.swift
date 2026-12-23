@@ -52,6 +52,53 @@ extension HyperLabRenderer {
         }
         st.padHolding = held
     }
+    /// 揺れ止め（ショーカメラ C）：道の曲がりの強さを、進んだ道のりでならして測る。らせんのように、きつい曲がりが続く道でだけ大きくなる
+    ///   （大円は 0、極めぐりは 0.8、宙返りは平均 1.5、バレルロールは 2.3。一瞬だけの急カーブでは、あまり上がらない）
+    private func tickSteady(_ w: HyperLabState.Walk, _ rate: Double, _ dd: Double, _ dt: Double) {
+        defer { steadyPos = w.pos }
+        guard let p0 = steadyPos else { return }
+        let ds = simd_length(w.pos - p0)
+        if ds > 0.3 { steadyKap = 0; return }                              // 飛んだ時（初めに戻した時など）
+        steadyRate += (min(6, rate) - steadyRate) * (1 - exp(-dt / 1.5))
+        guard ds > 1e-6 else { return }
+        let kap: Double = min(2.5, rate * dd / ds)
+        steadyKap += (kap - steadyKap) * (1 - exp(-ds / (kap > steadyKap ? 1.5 : 3)))
+    }
+    private func easeSteady(_ dt: Double) {
+        // 極めぐり（ショー）は、急な動きが持ち味なので外す
+        let tour: Bool = side == .right && (HyperLabState.walkRendererGet?()?.tourActive ?? false)
+        let on = st.camShow && st.showMode == 2 && st.autoCam && !Self.steadyOff && !tour
+        let to: Double = on ? smoothstep(0.95, 1.45, steadyKap) : 0
+        steadyK += (to - steadyK) * (1 - exp(-dt * 1.0))
+        if to == 0 && steadyK < 1e-3 { steadyK = 0 }
+    }
+    /// 揺れ止めの向き：彗星の向きを 2 段でならして、道の「大きな進み方」（らせんの軸）を見る。まわりの向き（上・右）は体のひねりを追わず、
+    ///   カメラが向きを変えた分だけ動かす（地平線がぐるぐる回らない）。効きが弱まるにつれて、いつもの追いかけの向きへ戻る
+    private func steadyFrame(_ w: HyperLabState.Walk, _ r0: SIMD4<Double>, _ u0: SIMD4<Double>, _ l0: SIMD4<Double>, _ dt: Double) -> (SIMD4<Double>, SIMD4<Double>, SIMD4<Double>) {
+        func tan(_ v: SIMD4<Double>) -> SIMD4<Double> { v - w.pos * simd_dot(v, w.pos) }
+        let K = steadyK, slow: Double = K * 2.5 / max(0.12, steadyRate)     // ならす時間：1 ひねりの長さに合わせる（遅く飛ぶ時は長く）
+        let a1: Double = 1 - exp(-dt / max(1e-4, slow)), a2: Double = 1 - exp(-dt / max(1e-4, (1 - K) / 2.8 + slow))
+        var l1: SIMD4<Double> = tan(steadyL ?? w.vL), l: SIMD4<Double> = tan(l0)
+        l1 = simd_normalize(tan(l1 + (w.vL - l1) * a1)); steadyL = l1
+        l = simd_normalize(tan(l + (l1 - l) * a2))
+        var u: SIMD4<Double> = tan(u0); u -= l * simd_dot(u, l); u = simd_normalize(u)
+        var r: SIMD4<Double> = tan(r0); r -= l * simd_dot(r, l); r -= u * simd_dot(r, u); r = simd_normalize(r)
+        // 体の上へ戻す分（効きが弱い時だけ）：見る向きのまわりに、残りの角度を少しずつ回す
+        var ut: SIMD4<Double> = tan(w.vU); ut -= l * simd_dot(ut, l)
+        let au: Double = (1 - exp(-dt * 2.8 * (1 - K) * (1 - K))) * min(1, simd_length(ut) / 0.3)
+        let ph: Double = atan2(simd_dot(ut, r), simd_dot(ut, u)) * au, c = cos(ph), s = sin(ph)
+        let u2: SIMD4<Double> = u * c + r * s, r2: SIMD4<Double> = r * c - u * s
+        return (r2, u2, l)
+    }
+    /// 体の向きから、カメラの向きへ割合 k だけ回した向き（四元数でいちばん近い回り方。反対向きに近くても、つぶれない）
+    private func mixFrame(_ w: HyperLabState.Walk, _ r: SIMD4<Double>, _ u: SIMD4<Double>, _ l: SIMD4<Double>, _ k: Double) -> (SIMD4<Double>, SIMD4<Double>, SIMD4<Double>) {
+        if k >= 1 { return (r, u, l) }
+        func col(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(simd_dot(v, w.vR), simd_dot(v, w.vU), simd_dot(v, w.vL)) }
+        let q = simd_slerp(simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), simd_normalize(simd_quatd(simd_double3x3(columns: (col(r), col(u), col(l))))), k)
+        let m = simd_double3x3(q)
+        func back(_ c: SIMD3<Double>) -> SIMD4<Double> { let a: SIMD4<Double> = w.vR * c.x + w.vU * c.y; return a + w.vL * c.z }
+        return (back(m.columns.0), back(m.columns.1), back(m.columns.2))
+    }
     func tickAutoCam(_ dt0: Double) {
         let dt = min(0.1, max(0, dt0))                                     // コマがつかえた時も、カメラが飛ばない
         tickPadCam(dt)
@@ -69,13 +116,14 @@ extension HyperLabRenderer {
         if st.autoCam && st.diveLive > 0.3 && !st.camHeld {
             st.autoT += dt
             var tr = 0.0, tu = 0.0, vert = 0.0
-            if let w = (wsrc)?() {
+            if let w = (esrc)?() {
                 let hd = w.head ?? w.fwd
                 if let f0 = acFwd, dt > 0, simd_length(w.vR) > 0.5 {
                     let df = hd - f0
                     // 左右に曲がる速さ・上下に曲がる速さ（コマの間隔が不ぞろいでも荒れないよう、1/60 秒より短い間隔では割らない）
                     let dd = max(dt, 1.0 / 60)
                     if simd_length(df) < 0.5 { tr = simd_dot(df, w.vR) / dd; tu = simd_dot(df, w.vU) / dd }
+                    tickSteady(w, (tr * tr + tu * tu).squareRoot(), dd, dt)
                 }
                 if simd_length(w.vU) > 0.5 { vert = simd_dot(hd, w.vU) }    // 進む向きの上下の成分（垂直に近いほど ±1）
                 acFwd = hd
@@ -93,7 +141,8 @@ extension HyperLabRenderer {
             if st.camShow { let (sy, sp, sd, sr) = showShot(dt); ty = sy; tp = sp; showDistT = sd; showRollT = sr } else { showRollT = 0 }
             // 予定の道を全部出している時は、長い矢印の鎖が画面を大きく横切るので、傾き・ずらしを半分に（カメラが荒ぶって見えない）
             if st.planLong { showRollT *= 0.5; showFrameT *= 0.5; ty *= 0.7 }
-        } else { showDistT = 1; showRollT = 0; showIdx = 0; showT = 0 }
+        } else { showDistT = 1; showRollT = 0; showIdx = 0; showT = 0; steadyKap = 0 }
+        easeSteady(dt)
         // 視点の切りかえは、ばねで S 字に動かす（ゆっくり動き出して、途中で速く、着く前にまたゆっくり。急に向きが変わった感じにしない）
         func spring(_ x: inout Double, _ v: inout Double, _ to: Double, _ w: Double) {
             let n = max(1, Int(ceil(dt / 0.01))), h = dt / Double(n)
@@ -134,7 +183,7 @@ extension HyperLabRenderer {
     ///   マンネリにならないよう、最近使った 3 つは選ばず、角度・距離に毎回少し揺らぎを入れ、4 回に 1 回はあえて先回りしない
     func aiDirector(_ dt: Double) -> (Double, Double, Double, Double, Double, Double)? {
         // 赤い玉（アナ極）・紫の玉（カタ極）を通る時：真後ろから傾けずに、少し下がって玉へまっすぐ向かう（2 つの玉の交差がわかる）。通り抜けたら、いつもの動きへ
-        if let w = (wsrc)?() {
+        if let w = (esrc)?() {
             func toPole(_ p: SIMD4<Double>) -> Double { acos(min(1, abs(p.w) / max(1e-9, simd_length(p)))) }
             let here = toPole(w.pos)
             var next = here
@@ -145,7 +194,7 @@ extension HyperLabRenderer {
             }
         }
         var ahead: (cat: Int, sg: Double)? = nil
-        if let w = (wsrc)?(), w.plan.count >= 3 {
+        if let w = (esrc)?(), w.plan.count >= 3 {
             let pl = w.plan
             for i in 1..<min(pl.count - 1, 46) {
                 guard Self.geoTurn(pl[i - 1], pl[i], pl[i + 1]) > 0.03 else { continue }   // 1 歩（0.02）で 1.7° より急
@@ -191,7 +240,70 @@ extension HyperLabRenderer {
         }
         return aiShot
     }
+    /// ショーカメラ C（広角ダイナミック）：大きく引いて全体（超球の網目と彗星の道すじ）を見せながら、ゆっくりぐるっと回り込む。
+    ///   6〜10 秒ごとにランダムな動きへ：高い所から見下ろす大旋回・彗星へ急降下してまた引く・地平線を大きく傾ける・下から見上げる・前から向かってくる彗星。
+    ///   カーブでは外側の高い所へ回って、曲がる道すじ全体を。アナ極・カタ極の近くでは、少し引いた真後ろの上から交差を見せる。
+    ///   距離の倍率は 3 まで（フリーカメラのいちばん引いた所と同じくらい）
+    /// C の動き（p：動きの進み 0〜1）。(左右（0 真後ろ・±π 真正面）、見下ろし、距離、傾き、彗星の横・縦の置き場所)
+    func wideMove(_ id: Int, _ t: Double, _ len: Double, _ sg: Double) -> (Double, Double, Double, Double, Double, Double) {
+        let p = min(1, t / len), e = p * p * (3 - 2 * p), orb = wideOrbit, sw = sin(.pi * p)
+        switch id {
+        case 0: return (0.9 * sin(orb), 0.95, 3.0, 0.1 * sg, 0, 0)                               // 高い所から見下ろす大旋回
+        case 1:                                                                                  // 彗星へ急降下して、またぐっと引く
+            let k = smoothstep(0.0, 0.35, p) * (1 - smoothstep(0.55, 0.9, p))
+            return (0.9 * sin(orb) * (1 - k) + 0.15 * sg * k, 0.7 - 0.5 * k, 2.8 - 2.15 * k, 0.25 * sg * k, 0, 0)
+        case 2: return (0.9 * sin(orb), 0.4, 2.4, 0.5 * sg, 0, 0)                               // 地平線を大きく傾けた広角
+        case 3: return (0.63 * sin(orb), -0.38, 2.2, -0.12 * sg, 0, 0.12)                        // 下から見上げる広角
+        case 4: return (2.55 * sg + 0.3 * sin(orb), 0.45, 2.6, 0.08 * sg, 0, -0.08)              // 前の高い所から、向かってくる彗星
+        case 5: return (1.45 * sg + 0.45 * sin(orb), 0.25, 2.8, 0.12 * sg, 0, 0)                 // 横から、流れていく全体
+        case 6:                                                                                  // 後ろから前へ回り込みながら引く
+            return (sg * (0.15 + 2.75 * e), 0.3 + 0.3 * sw, 1.1 + 1.9 * smoothstep(0.0, 0.7, p), 0.15 * sg * sw, 0, 0)
+        case 7: return (orb, -0.1 + 1.3 * e, 1.5 + 1.5 * e, 0.08 * sg, 0, 0)                     // らせん：ぐるっと回りながら、下から上へ昇って引く
+        case 8: return (sg * (2.8 - 2.6 * e), 0.55 - 0.2 * e, 3.0 - 0.7 * e, 0.1 * sg * sw, 0, 0)   // 前から後ろへ回り込みながら、少し寄る
+        default: return (orb, 1.15, 3.0, 0, 0, 0)                                                // 真上の近くから、ぐるっと 1 周
+        }
+    }
+    /// ショーカメラ C（広角ダイナミック）：大きく引いて全体（超球の網目と彗星の道すじ）を見せながら回り込む。
+    ///   動きはランダムに（最近の 2 つは選ばない）、長さ・回る速さ・距離・見下ろしにも毎回ゆらぎ（ワンパターンにしない）。
+    ///   アナ・カタの交差では、逆にぐっと引いて回る動きだけから（上から 1 周・横から・後ろから前へ回り込みながら引く・らせん・前から後ろへ・大旋回）。
+    ///   カーブでは外側の高い所へ。距離の倍率は 3.1 まで（フリーカメラのいちばん引いた所くらい）
+    func wideShot(_ dt: Double) -> (Double, Double, Double, Double, Double, Double) {
+        var pole = false
+        if let w = (esrc)?() {
+            func toPole(_ p: SIMD4<Double>) -> Double { acos(min(1, abs(p.w) / max(1e-9, simd_length(p)))) }
+            let here = toPole(w.pos)
+            var next = here
+            for i in stride(from: 0, to: min(w.plan.count, 45), by: 3) { next = min(next, toPole(w.plan[i])) }
+            pole = here < 0.5 || next < 0.45                                  // 早めに引き始める（ばねで 2〜3 秒かかる）
+        }
+        if pole != widePoleIn { widePoleIn = pole; wideIdx = -1 }
+        wideT += dt
+        if wideIdx < 0 || wideT > wideLen {
+            let pool = pole ? [9, 5, 6, 7, 8, 0] : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            var c = pool.filter { !wideHist.contains($0) }; if c.isEmpty { c = pool }
+            wideIdx = c.randomElement() ?? 0; wideHist.append(wideIdx); if wideHist.count > 2 { wideHist.removeFirst() }
+            wideT = 0; wideLen = Double.random(in: pole ? 7...10 : 6...10); wideSg = Bool.random() ? 1 : -1
+            wideSpd = Double.random(in: 0.12...0.3) * (pole ? 1.4 : 1); wideJd = Double.random(in: 0.9...1.08); wideJp = Double.random(in: 0.85...1.15)
+        }
+        wideOrbit += dt * wideSg * wideSpd
+        if wideOrbit > .pi { wideOrbit -= 2 * .pi } else if wideOrbit < -.pi { wideOrbit += 2 * .pi }
+        var s = wideMove(wideIdx, wideT, wideLen, wideSg)
+        s.1 *= wideJp; s.2 = min(3.1, s.2 * wideJd)
+        let tsg: Double = acTurn >= 0 ? 1 : -1, curve = min(1, abs(acTurn) / 0.6) * (1 - steadyK)   // 揺れ止めの間は回り込まない（ひねるたびに左右が入れかわって、大きく揺れるので）
+        if !pole && curve > 0.3 { s.0 += (-0.9 * tsg - s.0) * curve * 0.6; s.1 = max(s.1, 0.6 * curve); s.2 = max(s.2, 2.4) }   // カーブ：外側の高い所から道すじ全体
+        return s
+    }
     func showShot(_ dt: Double) -> (Double, Double, Double, Double) {
+        // D：ズーム（自分地図と同じ向き。カメラは renderer の mapLikeK で地図の向きへ寄せるので、ここは何もずらさない）
+        if st.showMode == 3 { showFrameT = .zero; showT = 0; return (0, 0, 1, 0) }
+        // C：広角ダイナミック
+        if st.showMode == 2 {
+            let a = wideShot(dt)
+            showFrameT = SIMD2(a.4, a.5); showT = 0
+            let mw = smoothstep(0.52, 0.78, st.diveT)
+            let baseY = st.chaseYawS * (1 - 2 * mw) * .pi / 180, baseP = st.chasePitchS * .pi / 180
+            return (a.0 - baseY, a.1 - baseP, a.2, a.3)
+        }
         // 演出 AI が先回りしている時は、その構図（いつもの回し方は止めておく）
         if st.showMode == 1, let a = aiDirector(dt) {
             showFrameT = SIMD2(a.4, a.5); showT = 0
@@ -200,7 +312,7 @@ extension HyperLabRenderer {
             return (a.0 - baseY, a.1 - baseP, a.2, a.3)
         }
         var curve = abs(acTurn) > 0.35 || abs(acTurnU) > 0.35
-        if let w = (wsrc)?(), w.plan.count >= 3 {
+        if let w = (esrc)?(), w.plan.count >= 3 {
             let pl = w.plan
             for i in 1..<min(pl.count - 1, 36) {
                 if Self.geoTurn(pl[i - 1], pl[i], pl[i + 1]) > 0.012 { curve = true; break }
@@ -249,32 +361,40 @@ extension HyperLabRenderer {
     func lagFrame(_ w: HyperLabState.Walk, _ k0: Double, step: Double? = nil) -> (SIMD4<Double>, SIMD4<Double>, SIMD4<Double>) {
         let now = nowT, dt = step ?? min(0.05, max(0, now - lagT)); lagT = now
         lagMix += (k0 - lagMix) * (1 - exp(-dt * 2)); if k0 == 0 && lagMix < 1e-3 { lagMix = 0 }   // オートカメラを入り切りした時もなめらかに
-        let k = lagMix
+        // 花火に乗り移る間・花火から彗星を見る間は、おくれなしで（大きくふり返るので、おくれると途中でとぶ）
+        let mv = side == .right && (st.rideFrom != nil || st.rideTo != nil || st.rideT0 > HLClock.now() - HyperLabState.rideTime) ? max(st.rideWatchK, HLClock.now() - st.rideT0 < HyperLabState.rideTime ? max(0, min(1, (HLClock.now() - st.rideT0) * 4)) : 0) : 0
+        let k = lagMix * (1 - mv)
         if dt > 0 { tickHeadWarp(w, dt) }
+        let jump = lagPos.map { simd_length($0 - w.pos) > 0.3 } ?? false; lagPos = w.pos
         guard k > 0, var r = lagR, dt > 0 else {
-            lagR = w.vR; lagU = w.vU; lagL = w.vL
+            lagR = w.vR; lagU = w.vU; lagL = w.vL; steadyL = w.vL
             leadOff += (SIMD3() - leadOff) * (1 - exp(-dt * 2)); bank += (0 - bank) * (1 - exp(-dt * 1.2))
             return (w.vR, w.vU, w.vL)
         }
         var u = lagU, l = lagL
-        if simd_dot(l, w.vL) < 0.2 || simd_dot(u, w.vU) < 0.2 { r = w.vR; u = w.vU; l = w.vL }   // 飛んだ時（初めに戻した時など）は合わせ直す
+        let sk = steadyK
+        if jump || (sk == 0 && (simd_dot(l, w.vL) < 0.2 || simd_dot(u, w.vU) < 0.2)) { steadyL = w.vL; r = w.vR; u = w.vU; l = w.vL }   // 飛んだ時（初めに戻した時など）は合わせ直す
         // 接空間へ戻して（自分のいる所が進んだ分）、今の向きへ寄せる（約 0.35 秒おくれ）
         let a = 1 - exp(-dt * 2.8)
         func tan(_ v: SIMD4<Double>) -> SIMD4<Double> { v - w.pos * simd_dot(v, w.pos) }
-        l = tan(l + (w.vL - l) * a); l = simd_normalize(l)
-        u = tan(u + (w.vU - u) * a); u -= l * simd_dot(u, l); u = simd_normalize(u)
-        r = tan(r + (w.vR - r) * a); r -= l * simd_dot(r, l); r -= u * simd_dot(r, u); r = simd_normalize(r)
+        if sk > 0 { (r, u, l) = steadyFrame(w, r, u, l, dt) } else {
+            steadyL = w.vL
+            l = tan(l + (w.vL - l) * a); l = simd_normalize(l)
+            u = tan(u + (w.vU - u) * a); u -= l * simd_dot(u, l); u = simd_normalize(u)
+            r = tan(r + (w.vR - r) * a); r -= l * simd_dot(r, l); r -= u * simd_dot(r, u); r = simd_normalize(r)
+        }
         lagR = r; lagU = u; lagL = l
         // 混ぜる（三人称へ入る途中・出る途中はなめらかに）
         var fr = w.vR + (r - w.vR) * k, fu = w.vU + (u - w.vU) * k, fl = w.vL + (l - w.vL) * k
         fl = simd_normalize(tan(fl)); fu -= fl * simd_dot(fu, fl); fu = simd_normalize(tan(fu)); fr -= fl * simd_dot(fr, fl); fr -= fu * simd_dot(fr, fu); fr = simd_normalize(fr)
+        if sk > 0 { (fr, fu, fl) = mixFrame(w, r, u, l, k) }
         // 今の向きを、おくれたカメラの 3D で：まっすぐなら奥（−z）。曲がった分（横・上下）だけ画面の中を先へ流す
         let hd = w.vL
         let h3 = SIMD3(-simd_dot(hd, fr), simd_dot(hd, fu), -simd_dot(hd, fl))
-        let side3 = SIMD3(h3.x, h3.y, 0)
+        let side3 = SIMD3(h3.x, h3.y, 0) * (1 - sk)                          // 揺れ止めの間は、彗星を真ん中に
         leadOff += (side3 * k - leadOff) * (1 - exp(-dt * 8))
         // カメラの傾きは、そのあとから（約 0.8 秒おくれ）。曲がる側へ傾ける
-        bank += (max(-1, min(1, h3.x / 0.45)) * 0.38 * k - bank) * (1 - exp(-dt * 1.2))
+        bank += (max(-1, min(1, h3.x / 0.45)) * 0.38 * k * (1 - sk) - bank) * (1 - exp(-dt * 1.2))
         return (fr, fu, fl)
     }
     /// ダイブの進み（0〜1）を、向きを合わせる分 e1（0〜0.5）と近づく分 e2（0.08〜0.92）へ。どちらもなめらかに
@@ -323,7 +443,7 @@ extension HyperLabRenderer {
             groundNow = true; gF = f; hzPos = s
             return
         }
-        guard side == .right, dvT > 0, let w = (wsrc)?(), simd_length(w.vL) > 0.5 else { return }
+        guard side == .right, dvT > 0, let w = (esrc)?(), simd_length(w.vL) > 0.5 else { return }
         let (e1, e2) = Self.diveEase(dvT)
         // 景色と同じ向き：自分のいる所 → 4D の手前（w）、見ている向き → 画面の奥（−z）、上 → 上（y）、右 → 鏡にした x（画面の右）
         // オートカメラ（三人称）：カメラの向きは、彗星の向きを少しおくれて追う（スター・ウォーズの追いかけ。曲がる時は彗星が先に向きを変えて、
@@ -349,6 +469,21 @@ extension HyperLabRenderer {
         effClamp = 0.6 + (0.004 - 0.6) * e2
         diveFov = w.fov + (55 - w.fov) * dvThird + max(-6, min(14, 22 * st.coastG))   // 三人称は少し狭く（自分のまわりを大きく）。加速で視野が広がり、減速で締まる
         tickFocus(w)
+        // ショーカメラ D（超広角）：4D の向き・4D の目・3D のカメラの向きを自分地図と同じへ（進む向きが画面の上）。カメラは地図ほど引かず、超広角で中をのぞく。
+        //   ダイブの絵はあとで左右を鏡にするので、右を逆にしておく（鏡のあとで地図と同じ左右になる）。入り切りは約 1.2 秒でなめらかに
+        let now = nowT, dtm = mapLikeT < 0 ? 0 : min(0.1, max(0, now - mapLikeT)); mapLikeT = now
+        let wantD = !(riding && st.rideWatchK > 0) && st.camMode == 1 && st.camShow && st.showMode == 3 && dvThird > 0.5 && !groundNow   // オートカメラの時だけ（フリーカメラ・手動に切りかえたら戻す）
+        let nm = naviStep(w, dtm, fresh: !mapLikeOn); mapLikeOn = true
+        mapLikeK += ((wantD ? 1 : 0) - mapLikeK) * (1 - exp(-dtm * 2.6)); if !wantD && mapLikeK < 1e-3 { mapLikeK = 0 }
+        if mapLikeK > 0 {
+            let r = nm.transpose, md = simd_double4x4(rows: [-r.columns.0, r.columns.1, r.columns.2, r.columns.3])
+            let k = mapLikeK * mapLikeK * (3 - 2 * mapLikeK) * e2
+            var mm = effM + (md - effM) * k
+            var c = [mm.columns.0, mm.columns.1, mm.columns.2, mm.columns.3]
+            for i in 0..<4 { for j in 0..<i { c[i] -= c[j] * simd_dot(c[i], c[j]) }; let l = simd_length(c[i]); if l > 1e-9 { c[i] /= l } }
+            mm = simd_double4x4(columns: (c[0], c[1], c[2], c[3]))
+            effM = mm; effCamW += (camWBase() - effCamW) * k; effClamp += (0.6 - effClamp) * k
+        }
     }
     /// 確かめ用：見せ場の向きを sec 秒ぶん進めて、強さを返す
     func focusForTest(_ sec: Double) -> Double { guard let w = wsrc?() else { return 0 }; diveSetup(); for _ in 0..<Int(sec * 60) { tickFocus(w, step: 1.0 / 60) }; return focusW }

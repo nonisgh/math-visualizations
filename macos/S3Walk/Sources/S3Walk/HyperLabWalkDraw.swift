@@ -178,9 +178,17 @@ extension HyperLabRenderer {
                 print(String(format: "カメラ %.0f 秒 前 %+.2f 右 %+.2f 上 %+.2f 極まで %.2f", nowT, simd_dot(ct, wk.fwd), simd_dot(ct, wk.vR), simd_dot(ct, wk.vU), nearP))
             }
         }
-        let goneK: Double = max(0, min(1, (dvT - 0.8) / 0.12)), gone = Float(1 - (1 - dvThird) * goneK) * (ball?.fade ?? 1)   // 一人称はダイブの終わり（背中に追いつく所）で消える
+        let goneK: Double = max(0, min(1, (dvT - 0.8) / 0.12)), gone = Float(1 - (riding ? 0 : 1 - dvThird) * goneK) * (ball?.fade ?? 1)   // 一人称はダイブの終わり（背中に追いつく所）で消える
         let ax = simd_normalize(simd_cross(up0, fw)), ay = simd_normalize(simd_cross(fw, ax)), vis = Float(fz(f)) * gone
-        let sc = near(c) * (side == .right ? 1 + 3.5 * dvThird * Self.diveEase(dvT).1 : 1) * gHead   // 三人称：寄っても彗星が点にならないように（巨大彗星は引きの絵で大きく）
+        // 花火に乗って見る彗星：本当の遠近の大きさ（90° 先で今までの約半分、本当に会う時は約 2 倍）。乗り移る間は、だんだんに
+        var farK = 1.0
+        if riding, ball == nil, !Self.seeOld {
+            let x = st.rideReplay != nil ? st.rideWatchK : Self.sm01((HLClock.now() - st.rideT0) / HyperLabState.rideTime), on = st.rideTo != nil || st.rideReplay != nil ? x : 1 - x
+            farK += (seeK(pos * walkK, c, eye) / 2.2 - 1) * on * Self.diveEase(dvT).1
+        }
+        let sc0 = near(c) * (side == .right ? 1 + 3.5 * dvThird * Self.diveEase(dvT).1 : 1) * gHead * farK
+        // ショーカメラ D（ズーム）で引いた時：彗星の頭は 3D の大きさのまま。見えなくなるほど小さくなったら、小さく光る点で残す
+        let sc = sizeK < 0.999 ? max(sc0 * sizeK, 0.08 * simd_length(eye - c)) : sc0   // 三人称：寄っても彗星が点にならないように（巨大彗星は引きの絵で大きく）
         if comet {
             // 尾：頭から道を後ろへ、長さ tailL ぶん（画面の 3 次元で）。先へ行くほど細く・青く・淡く
             var idx = [P.count - 1], acc = [0.0]
@@ -318,7 +326,9 @@ extension HyperLabRenderer {
             for i in 1..<pl.count { cum.append(cum[i - 1] + simd_length(pl[i] - pl[i - 1])) }
             // ダイブで寄るほど：自分のすぐ近くの空間が大きく引き伸ばされる（S³ の短い道のりが画面では長い）。そこで寄った時は、矢印を
             //   画面の 3D の距離で等間隔に並べ（すぐ前から）、大きさも 3D のまま（近いほど大きく、遠いほど小さく）にする
-            let dz = side == .right ? Self.diveEase(dvT).1 : 0, ecd = max(0.05, simd_length(eye - c)), nearC = near(c)
+            let dz = side == .right ? Self.diveEase(dvT).1 : 0, ecdR = max(0.05, simd_length(eye - c)), nearC = near(c)
+            // ショーカメラ D（ズーム）で引いた時：矢印の大きさ・間隔は 3D のまま（ecd を引く前の近さに）。道を描く長さは今のカメラの距離（ecdR）で
+            let ecd = max(0.05, ecdR * sizeK)
             let total = cum[cum.count - 1], now = nowT
             let dive = side == .right ? 1 + 2.5 * dvThird * dz : 1
             let march = dz > 0.4, G = 0.47 * ecd * (1 - 0.55 * surgeK)   // 寄った時の矢印の間隔（3D）。迫る間はぐっと詰める
@@ -342,7 +352,8 @@ extension HyperLabRenderer {
                 // 寄った時：間隔は彗星のそばで 3D の 0.37 × カメラの距離ほど（つながって見えて、カーブの曲がりもなめらかに見えるくらい）。左上の全体像と同じ間隔（S³ で 0.078）にすると、
                 //   寄った画面では 1 つめの羽がもう遠すぎて出ないので、その間くらいに（1 つめの羽が彗星の 1 カメラ距離より少し手前）。寄ったあとは間隔を固定（鎖のように道の上に止まる）
                 let m0 = simd_length(place(simd_normalize(wk.pos + wk.vL * 1e-3)).0 - c) / 1e-3
-                let want = Self.arrowGap(ecd: ecd, showK: 1 + (st.showDist - 1) * dvThird * Self.diveEase(dvT).0, m0: m0)
+                let shK = max(0.2, 1 + (st.showDist - 1) * dvThird * Self.diveEase(dvT).0)   // ショーカメラの引き（3D の間隔をカメラの距離で割る所は、この分を割り戻す）
+                let want = Self.arrowGap(ecd: ecd, showK: shK, m0: m0)
                 if marchGap <= 0 || want > marchGap * 2 || want < marchGap * 0.5 { marchGap = want }
                 // 粗密：まっすぐな所は間隔を広く、カーブは密に。矢印が道の上に止まったままになるよう、「曲がり具合で重みをつけた道のり W」で等間隔に置く
                 //   （重みは道の点ごとに決まるので、彗星が進んでも同じ所に矢印が残る。歩いたぶんの重みつきの道のりは planWAcc に足していく）
@@ -355,7 +366,7 @@ extension HyperLabRenderer {
                 if clockOverride == nil && mainPane && railN > railLast && railN - railLast <= 4 { HyperSound.shared.railTick() }
                 railLast = railN; Self.railGap = gp
                 var W = planWAcc, u = (W / gp).rounded(.up), s3 = 0.0, prev = c, last: SIMD3<Double>? = nil
-                let lim = 8 * ecd                                              // 3D の道のりでここまで（並びの位置 k もこれで決める。数が変わっても k がとばない）
+                let lim = 8 * ecdR                                              // 3D の道のりでここまで（並びの位置 k もこれで決める。数が変わっても k がとばない）
                 // 「予定の道を全部」：左上の地図と同じように、道の終わりまで出す（3D の道のりで切らない。詰まる所は飛ばすだけ。並びの位置 k は S³ の道のみ）
                 let long = st.planLong, dMax = long ? total : min(total, 0.8)   // ふだんは S³ の上で 0.8 先まで（十分に長いが、急なカーブでは先端に矢印が生まれていくのが分かるくらい）
                 var t = 0.0
@@ -369,8 +380,10 @@ extension HyperLabRenderer {
                         let qd4 = seg(d).0, ld = simd_length(qd4), qd = ld > 1e-9 ? place(qd4 / ld).0 : prev
                         //   粗密で詰めた所は、そのぶん間隔を割り戻す（カーブで密にしても、4D の縮みと区別して淡くしない）
                         let sp = (last.map { simd_length(qd - $0) / ecd } ?? 1) * dens(d); last = qd
-                        if sp < (long ? 0.02 : 0.06) { if long { u += 1; continue }; break marchLoop }
-                        marks.append((d, u, smoothstep(0, 0.006, d) * (long ? smoothstep(0.02, 0.08, sp) : smoothstep(0.08, 0.3, sp)), long ? d / max(1e-9, total) : s3 / lim, sp, dens(d))); u += 1   // 1 枚ずつ消さない（彗星の真下に来た時だけ、ふっと消える）
+                        //   ショーカメラで引いた時（C は 3 倍まで）も、ふだんのカメラの距離で判定する（引くと矢印が手前で打ち切られていた。2026-12-20）
+                        let spK = sp * shK
+                        if spK < (long ? 0.02 : 0.06) { if long { u += 1; continue }; break marchLoop }
+                        marks.append((d, u, smoothstep(0, 0.006, d) * (long ? smoothstep(0.02, 0.08, spK) : smoothstep(0.08, 0.3, spK)), long ? d / max(1e-9, total) : s3 / lim, sp, dens(d))); u += 1   // 1 枚ずつ消さない（彗星の真下に来た時だけ、ふっと消える）
                     }
                     W += dw; t = tn
                 }
@@ -547,7 +560,8 @@ extension HyperLabRenderer {
                         // カメラのすぐ前に来た矢印（カメラと彗星の間。4D の写り方でカメラの近くへ来る所）：大きくなりすぎず、淡く消す
                         let de = simd_length(eye - q)
                         //   大きさは、道の先へ行くほど必ず小さく（4D の写り方でカメラの近くへ来ても、先の矢印が大きくならない）
-                        if march { hs = min(hs, 0.1 * de, 0.16 * ecd / (1 + 1.2 * k)); al *= Float(smoothstep(0.35 * ecd, 0.75 * ecd, de)) }
+                        if march { hs = min(hs, 0.1 * de, 0.16 * ecd / (1 + 1.2 * k)); al *= Float(smoothstep(0.35 * ecdR, 0.75 * ecdR, de)) }
+                        if sizeK < 0.999 { hs = max(hs, 0.0035 * de) }       // ショーカメラ D で引いた時：見えなくなる手前で、小さく光る大きさに止める
                         // 矢印は S³ の上に寝かせる：進む向き t4 と横の向き n4（どちらも 4D の、その点の接する向き）で形を作って、画面の 3 次元へ写す。
                         //   写した形のゆがみ（見る角度で斜めにつぶれる・伸びる）はそのまま、大きさだけ hs にそろえる
                         let p4 = q4 / l
@@ -652,7 +666,7 @@ extension HyperLabRenderer {
                                 // 3D の傾き（ダイブ）：飛行機が曲がる時のように、矢印をその所の曲がりへ傾ける。曲がり具合は少し手前と少し先の道の向きの差
                                 //   （その矢印の所の曲がりに合わせるので、軌道が少しずつちがう矢印が、なめらかにつながって傾く）
                                 // 奥の小さな板（カメラ距離の 6 倍より遠い立体の矢印）は、曲がる所の傾きを求めない（見た目では分からない。計算を省く）
-                                if march && !(mark == 0 && simd_length(eye - q) > 6 * ecd) {
+                                if march && !(mark == 0 && simd_length(eye - q) > 6 * ecdR) {
                                     func dir(_ dd: Double) -> SIMD3<Double>? {
                                         let (a4, _) = seg(max(0, min(total, dd))), b4 = seg(max(0, min(total, dd + 0.01))).0, la = simd_length(a4), lb = simd_length(b4)
                                         guard la > 1e-9, lb > 1e-9 else { return nil }
@@ -727,7 +741,7 @@ extension HyperLabRenderer {
                                         // 大きさは 3D の遠近だけ：どの矢印も 3D で同じ大きさ（カメラ距離の 0.07）の物として、カメラから遠いほど自然に小さく（手前から奥へ吸い込まれる）。
                                         //   カメラのすぐ前で大きくなりすぎないように。とても遠い所は点ほどに残す
                                         var ks = min(0.07 * ecd, 0.055 * simd_length(eye - q))
-                                        ks = max(ks, 0.005 * simd_length(eye - q))
+                                        ks = max(ks, (sizeK < 0.999 ? 0.0035 : 0.005) * simd_length(eye - q))
                                         //   道の先の方は 4D の写り方でカメラの方へ戻ってくることがある（3D では近くなって大きく見える）。
                                         //   道の先へ行くほど必ず小さくして、手前から奥へ遠ざかっていく 3D の遠近に見せる
                                         ks = min(ks, ksRun * 0.995); ksRun = ks

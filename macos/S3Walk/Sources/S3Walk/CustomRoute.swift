@@ -183,6 +183,171 @@ final class RouteStore: ObservableObject {
         sel = rt.id
         return rt
     }
+    /// 技の道：曲芸のように飛ぶ 6 本（ひねる・結ぶ・裏返す）。どれも なめらかな 1 本の閉じた曲線で、アナ極から出て、カタ極も通る。名前と説明
+    static let wild: [(String, String)] = [
+        ("宙返り", "8 つの極を順に踏みながら、極と極のまん中で 1 回ずつ くるっと宙返り（1 周で 8 回。8 回とも同じ形で、回る向きは毎回ちがう軸へ）"),
+        ("バレルロール", "アナ極を出て、大円に 20° はなれて巻きつきながら 7 回ひねって 1 周。ちょうど半周でカタ極を通る"),
+        ("三つ葉結び", "ひもの両はしをつないだ「三つ葉結び」の形を飛ぶ（2 周で葉が 3 枚）。どう動かしても、ほどいて ただの輪にはできない。アナ極とカタ極を通る"),
+        ("四つ葉結び", "3 周で葉が 4 枚の結び目。三つ葉より長く、ゆるやか。アナ極とカタ極を通る"),
+        ("五つ葉結び", "3 周で葉が 5 枚の結び目。曲がり方がずっと同じまま、アナ極と、ちょうど半分でカタ極を通る"),
+        ("ドーナツの裏返し", "アナ・東・カタの大円のそばから、ドーナツの上を回りながら太らせていく。いちばん太ると、いつのまにか Y-Z の大円に巻きつく細いドーナツになっている（S³ だけの裏返し）")]
+    /// ドーナツの上の点：a ＝ 太さ（0 で W-X の大円、90° で Y-Z の大円）、p ＝ W-X の回り、q ＝ Y-Z の回り
+    static func torusPoint(_ a: Double, _ p: Double, _ q: Double) -> [Double] {
+        let c: Double = cos(a), s: Double = sin(a)
+        return [c * sin(p), s * cos(q), s * sin(q), c * cos(p)]
+    }
+    /// アナ極とカタ極を通る結び目：太さ 45° のドーナツの上を W-X に p 周・Y-Z に q 周する曲線（曲がり方がどこも同じ）を、
+    ///   ① 曲線の上でいちばん離れた 2 点が ちょうど反対側どうしになるよう、角度を変えない S³ の変形（円は円のまま）で少し引きのばし、
+    ///   ② その 2 点がアナ極とカタ極に来るように 4D で回す。p も q も奇数なら、半周でちょうど反対側に着くので ① はいらない
+    struct Knot {
+        let p: Double, q: Double
+        let kata: Double                                                 // カタ極を通る所（0〜2π）
+        private let k: Double, m: V4, E: [V4]
+        init(_ p: Double, _ q: Double) {
+            self.p = p; self.q = q
+            var best = 9.0, d = Double.pi
+            for i in 1...60000 { let x: Double = Double(i) / 60000 * 2 * .pi, v: Double = cos(p * x) + cos(q * x); if v < best - 1e-12 { best = v; d = x } }
+            kata = d
+            let A: V4 = Knot.raw(p, q, 0), Bp: V4 = Knot.raw(p, q, d), S: V4 = A + Bp
+            if simd_length(S) < 1e-6 { k = 1; m = A }
+            else { k = 1 / tan(acos(max(-1, min(1, simd_dot(A, Bp)))) / 4); m = simd_normalize(S) }
+            let k0 = k, m0 = m
+            func bo(_ T: Double) -> V4 { Knot.boost(Knot.raw(p, q, T), k0, m0) }
+            let w: V4 = simd_normalize(bo(0)), h = 1e-5
+            var t: V4 = bo(h) - bo(-h); t = simd_normalize(t - w * simd_dot(t, w))
+            var es: [V4] = [w, t]
+            for ax in [V4(0, 0, 1, 0), V4(0, 1, 0, 0), V4(1, 0, 0, 0), V4(0, 0, 0, 1)] where es.count < 4 {
+                var v: V4 = ax; for e in es { v -= e * simd_dot(v, e) }
+                if simd_length(v) > 0.22 { es.append(simd_normalize(v)) }
+            }
+            E = es
+        }
+        private static func raw(_ p: Double, _ q: Double, _ T: Double) -> V4 { let a = RouteStore.torusPoint(.pi / 4, p * T, q * T); return V4(a[0], a[1], a[2], a[3]) }
+        private static func boost(_ P: V4, _ k: Double, _ m: V4) -> V4 {
+            if k == 1 { return P }
+            let c: Double = simd_dot(P, m), u: V4 = P - m * c, D: Double = (1 + c) + k * k * (1 - c)
+            return u * (2 * k / D) + m * (((1 + c) - k * k * (1 - c)) / D)
+        }
+        /// T：0〜2π。0 でアナ極（東へ向かって出る）、kata でカタ極
+        func at(_ T: Double) -> [Double] {
+            let P: V4 = Knot.boost(Knot.raw(p, q, T), k, m)
+            return [simd_dot(P, E[1]), simd_dot(P, E[3]), simd_dot(P, E[2]), simd_dot(P, E[0])]
+        }
+    }
+    static let knots: [Knot] = [Knot(2, 3), Knot(3, 4), Knot(3, 5)]       // 三つ葉・四つ葉・五つ葉（wild の 2〜4）
+    /// 宙返り：4D の回転 G（アナ → 東 → 北 → 天 → カタ → 西 → 南 → 地 → アナ と、極を 1 つずつ送る回転を、なめらかに続けたもの）に乗りながら、小さな輪を 1 回まわる。
+    ///   回転 1 つぶんごとに同じ形が くり返すので、8 回の宙返りは ぜんぶ合同。輪のてっぺんでは送りをゆるめて、ループがつぶれないようにする
+    ///   （輪の大きさ rho・傾き phi・送りの強弱 A・輪の速さの強弱 Bk は、いちばん急な所がいちばんゆるくなる値）
+    enum Loop {
+        static let rho = 0.45, phi = -0.42, A = 0.912, Bk = -0.9
+        /// 極を s 個ぶん送る回転を q に（並びは w・x・y・z）
+        static func turn(_ s: Double, _ q: [Double]) -> [Double] {
+            func f(_ t: Double) -> Double { (cos(.pi * t / 4) + cos(3 * .pi * t / 4)) / 2 }
+            return (0..<4).map { j in
+                var v = 0.0
+                for l in 0..<4 { let g: Double = f(s - Double(j) + Double(l)); v += g * q[l] }
+                return v
+            }
+        }
+        /// 極での、進む向き・輪の中心・中心から極と反対の向き
+        static let frame: (t: [Double], c: [Double], m: [Double]) = {
+            let e: [Double] = [1, 0, 0, 0], r5: Double = 10.0.squareRoot()
+            let t: [Double] = [0, 2 / r5, -2.0.squareRoot() / r5, 2 / r5]
+            let n1: [Double] = [0, 0.6.squareRoot(), 2 / 30.0.squareRoot(), -2 * 2.0.squareRoot() / 30.0.squareRoot()]
+            let n2: [Double] = [0, 0, (2.0 / 3).squareRoot(), (1.0 / 3).squareRoot()]
+            let n: [Double] = (0..<4).map { cos(phi) * n1[$0] + sin(phi) * n2[$0] }
+            let c: [Double] = (0..<4).map { cos(rho) * e[$0] + sin(rho) * n[$0] }
+            let m: [Double] = (0..<4).map { (cos(rho) * c[$0] - e[$0]) / sin(rho) }
+            return (t, c, m)
+        }()
+        /// u：極の番号（0 アナ・1 東・2 北・3 天・4 カタ …）。整数で極、まん中で宙返りのてっぺん
+        static func at(_ u: Double) -> [Double] {
+            let w: Double = 2 * .pi * (u - u.rounded(.down)), wob: Double = sin(w) / (2 * .pi)
+            let s: Double = u + A * wob, a: Double = w + 2 * .pi * Bk * wob
+            let F = frame, cr: Double = cos(rho), sr: Double = sin(rho), ca: Double = cos(a), sa: Double = sin(a)
+            var q: [Double] = []
+            for i in 0..<4 { let r: Double = F.t[i] * sa - F.m[i] * ca; q.append(cr * F.c[i] + sr * r) }
+            let v = turn(s, q)
+            return [v[1], v[2], v[3], v[0]]
+        }
+    }
+    /// 技の道の式（t は 1 周で 0 → 1、0 でアナ極）
+    static func wildCurve(_ k: Int, _ t: Double) -> [Double]? {
+        let T: Double = 2 * .pi * t
+        switch k {
+        case 0: return Loop.at(8 * t)
+        case wild.count: let v = Loop.turn(8 * t, [1, 0, 0, 0]); return [v[1], v[2], v[3], v[0]]   // 極めぐり：8 つの極を順に踏む、曲がり方がどこも同じ曲線
+        case 1:                                                          // 大円から 20° はなれた所が アナ極に来るように、W-Y の面で 20° 回す
+            let a = 0.35, v = torusPoint(a, T, 7 * T), c: Double = cos(a), s: Double = sin(a)
+            return [v[0], v[1] * c - v[3] * s, v[2], v[1] * s + v[3] * c]
+        case 2, 3, 4: return knots[k - 2].at(T)
+        case 5:                                                          // 太さは アナ極（t ＝ 0）とカタ極（t ＝ 1/16）でちょうど 0、反対側で 90° を少しこえる
+            let h: Double = .pi / 16, a: Double = .pi / 4 * (1 - cos(T - h) / cos(h))
+            return torusPoint(a, 8 * T, 11 * T)
+        default: return nil
+        }
+    }
+    /// カタ極を通る所（1 周を 1 として）
+    static func wildKata(_ k: Int) -> Double { k == 1 ? 0.5 : k == 5 ? 1.0 / 16 : knots[k - 2].kata / (2 * .pi) }
+    /// 技の道の点の t：アナ → カタ、カタ → アナ をそれぞれ等分（カタ極がちょうど点になるように）
+    static func wildTs(_ k: Int) -> [Double] {
+        if k == 0 { return (0..<64).map { Double($0) / 64 } }
+        if k == wild.count { return (0..<8).map { Double($0) / 8 } }
+        let n = [0, 56, 48, 60, 64, 64][k], kt: Double = wildKata(k)
+        let nk = max(1, Int((Double(n) * kt).rounded()))
+        return (0..<n).map { i in
+            if i == nk { return kt }
+            return i < nk ? kt * Double(i) / Double(nk) : kt + (1 - kt) * Double(i - nk) / Double(n - nk)
+        }
+    }
+    /// 技の道の点（最大 64 点）。名前のある点だけチェックポイント（チャイムが鳴る）。間の点は「寄り道」
+    static func wildPoints(_ k: Int) -> [RoutePoint] {
+        var pts: [RoutePoint] = []
+        if k == 0 {                                                      // 極（8 つごと）と、宙返りのてっぺん（極と極のまん中）に名前
+            let order = [0, 2, 4, 6, 1, 3, 5, 7]
+            for (i, t) in wildTs(0).enumerated() {
+                let po = poles[order[i / 8]]
+                if i % 8 == 0 { pts.append(RoutePoint(p: po.1, name: po.0)); continue }
+                pts.append(RoutePoint(p: wildCurve(0, t) ?? po.1, name: i % 8 == 4 ? "宙返り " + nums[i / 8] : Renderer.detourName))
+            }
+            return pts
+        }
+        if k == wild.count { return Renderer.tourPoints(show: false) }   // 極めぐり（極を踏む）
+        let ts = wildTs(k), n = ts.count, parts = [1, 7, 3, 4, 5, 8][k], word = ["", "ひねり ", "葉 ", "葉 ", "葉 ", "ドーナツ "][k]
+        let nk = ts.firstIndex(of: wildKata(k)) ?? 0                     // カタ極の点の番号
+        let marks = Set((1..<parts).map { Int((Double(n) * Double($0) / Double(parts)).rounded()) })
+        var c = 0
+        for i in 0..<n {
+            guard let p = wildCurve(k, ts[i]) else { continue }
+            var name = Renderer.detourName
+            if i == 0 { name = "アナ極" } else if i == nk { name = "カタ極" }
+            else if marks.contains(i) { name = word + nums[c]; c += 1 }
+            pts.append(RoutePoint(p: i == 0 ? poles[0].1 : i == nk ? poles[1].1 : p, name: name))
+        }
+        return pts
+    }
+    /// 道の点が、式のある道（技の 6 本と極めぐり）とぴったり同じなら、その番号と各点の t。途中の点から始まる並び（「歩く」で今いる所から）でもよい。
+    ///   点を足したり消したりした道は nil（ふつうの素通りで結ぶ）
+    static func wildMatch(_ P: [V4]) -> (k: Int, ts: [Double])? {
+        func a4(_ a: [Double]) -> V4 { V4(a[0], a[1], a[2], a[3]) }
+        for k in 0...wild.count {
+            let W: [V4] = wildPoints(k).map { a4($0.p) }, n = W.count
+            guard n == P.count, let o = W.firstIndex(where: { simd_length($0 - P[0]) < 1e-6 }) else { continue }
+            var same = true
+            for i in 0..<n { let d: V4 = W[(i + o) % n] - P[i]; if simd_length(d) > 1e-6 { same = false; break } }
+            guard same else { continue }
+            let ts: [Double] = wildTs(k), tail: [Double] = ts[..<o].map { $0 + 1.0 }
+            return (k, Array(ts[o...]) + tail)
+        }
+        return nil
+    }
+    @discardableResult func addWild(_ k: Int) -> CustomRoute {
+        let name = Self.wild[k].0
+        var rt = CustomRoute(name: name, pts: Self.wildPoints(k), flow: true)
+        if let i = routes.firstIndex(where: { $0.name == name }) { rt.id = routes[i].id; routes[i] = rt } else { routes.append(rt) }
+        sel = rt.id
+        return rt
+    }
     /// アナからの向き：方位 0 ＝東（+x）、90 ＝北（+y）、仰角 90 ＝天（+z）、−90 ＝地（−z）。アナ極の体の向きと同じ決まり（度）
     static func dirPoint(az: Double, el: Double) -> [Double] {
         let a = az * .pi / 180, e = el * .pi / 180
@@ -587,6 +752,42 @@ extension Renderer {
             return vn(slerp(d, e, t))
         }
     }
+    /// 点の間がだいたい同じで、きつい角もない道（極めぐりのショー・小円など）：曲がり方もとぎれずにつながる曲線（3 次スプライン）で、全部の点を通って閉じる。
+    ///   点の間がばらばらの道・急な角のある道は nil（ふくらみすぎないように、これまでの曲線で結ぶ）
+    private static func evenSpline(_ P: [V4]) -> (TurnTable, [Double], [V4])? {
+        let n = P.count; guard n >= 6 else { return nil }
+        func ang(_ a: V4, _ b: V4) -> Double { acos(clamp1(dot4(a, b))) }
+        let h: [Double] = (0..<n).map { ang(P[$0], P[($0 + 1) % n]) }
+        guard let lo = h.min(), let hi = h.max(), lo > 0.05, hi < 1.7, hi / lo < 1.6 else { return nil }
+        for i in 0..<n {
+            let a: V4 = P[i] - P[(i + n - 1) % n], b: V4 = P[(i + 1) % n] - P[i]
+            if dot4(nrm(a), nrm(b)) < cos(1.75) { return nil }
+        }
+        var m = [V4](repeating: V4(0, 0, 0, 0), count: n)                 // 各点での速さの向き（隣との釣り合いの式を、くり返して解く）
+        for _ in 0..<80 {
+            for i in 0..<n {
+                let j = (i + n - 1) % n, k = (i + 1) % n, a: Double = 1 / h[j], b: Double = 1 / h[i]
+                let d0: V4 = (P[i] - P[j]) * (3 * a * a), d1: V4 = (P[k] - P[i]) * (3 * b * b)
+                let rhs: V4 = d0 + d1 - m[j] * a - m[k] * b
+                m[i] = rhs / (2 * (a + b))
+            }
+        }
+        var pts: [Vn] = [vn(P[0])], idx: [Int] = []
+        for i in 0..<n {
+            let k = (i + 1) % n, N = max(24, Int(h[i] / 0.003))
+            for q in 1...N {
+                let t: Double = Double(q) / Double(N), t2: Double = t * t, t3: Double = t2 * t
+                let a: V4 = P[i] * (2 * t3 - 3 * t2 + 1) + P[k] * (3 * t2 - 2 * t3)
+                let b: V4 = m[i] * (h[i] * (t3 - 2 * t2 + t)) + m[k] * (h[i] * (t3 - t2))
+                pts.append(vn(q == N ? P[k] : nrm(a + b)))
+            }
+            idx.append(pts.count - 1)
+        }
+        let tb = TurnGeo.table(pts)
+        return (tb, idx.map { tb.cum[$0] }, (0..<n).map { nrm(m[$0] - P[$0] * dot4(m[$0], P[$0])) })
+    }
+    /// 確かめ用：false にすると、技の道も点をつないだ曲線で歩く（直す前とくらべる）
+    static var flowByCurve = true
     /// 素通りの曲線を作って歩き始める：各点の向き＝来る向きと出る向きの平均（ちょうど反対側の点は、もう一方の向きのまま）
     private func startFlow() {
         let P = cr.pts, n = P.count
@@ -600,6 +801,21 @@ extension Renderer {
             for i in 1...k { let s = 2 * Double.pi * Double(i) / Double(k); pts.append(vn(cosSin(P[0], t0, s))) }
             cr.flow = TurnGeo.table(pts); cr.flowMarks = [d, 2 * Double.pi]
             T = [t0, nrm(P[0] * -sin(d) + t0 * cos(d))]
+        } else if Renderer.flowByCurve, let wm = RouteStore.wildMatch(P) {
+            // 技の道：点をつながず、式の曲線そのものを細かくたどる（点のつなぎ目で曲がり方がゆれない）
+            func c4(_ t: Double) -> V4 { nrm(v4(RouteStore.wildCurve(wm.k, t) ?? [0, 0, 0, 1])) }
+            var pts: [Vn] = [vn(P[0])], idx: [Int] = []
+            for i in 0..<n {
+                let a: Double = wm.ts[i], b: Double = i + 1 < n ? wm.ts[i + 1] : wm.ts[0] + 1
+                let m = max(24, Int(acos(clamp1(dot4(P[i], P[(i + 1) % n]))) / 0.003))
+                for j in 1...m { pts.append(vn(c4(a + (b - a) * Double(j) / Double(m)))) }
+                idx.append(pts.count - 1)
+                T.append(tang(P[i], c4(a + 1e-5) - c4(a - 1e-5)))
+            }
+            let tb = TurnGeo.table(pts)
+            cr.flow = tb; cr.flowMarks = idx.map { tb.cum[$0] }
+        } else if Renderer.flowByCurve, cr.lapBreaks.isEmpty, let sp = Self.evenSpline(P) {
+            cr.flow = sp.0; cr.flowMarks = sp.1; T = sp.2
         } else {
             for i in 0..<n {
                 // 点の向き：来る向き b と出る向き o を、となりの区間の長さで重みをつけて平均（短い区間の向きを重く＝短い区間で急に曲がらない。長さで重みのキャットマル・ロム曲線と同じ考え）
@@ -964,7 +1180,7 @@ struct CustomRoutePanel: View {
 
     // ---- 今の道 ----
     /// 今の道の種類（「道をえらぶ」のボタンを光らせる・今の道の欄に出すものを決める）
-    enum Kind: Equatable { case none, roaming, spiral, ring, half, tour, cube, cell24, circle(Int), fullSet, temari, kiku(Int), random, roam, ride, saved }
+    enum Kind: Equatable { case none, roaming, spiral, ring, half, tour, cube, cell24, circle(Int), fullSet, temari, kiku(Int), wild(Int), random, roam, ride, saved }
     func kind(_ r: Renderer) -> Kind {
         if r.roaming { return .roaming }
         if r.pathMode == .none, let g = r.gcRide, g.locate(r.cam.w.p).off < 0.02 { return .ride }
@@ -984,6 +1200,7 @@ struct CustomRoutePanel: View {
             if let k = RouteStore.circles.firstIndex(where: { "大円 " + $0.0 == name }) { return .circle(k) }
             if name == "大円フルセット" { return .fullSet }
             if name == "てまり" { return .temari }
+            if let k = RouteStore.wild.firstIndex(where: { $0.0 == name }) { return .wild(k) }
             if name.hasPrefix("菊 "), let n = Int(name.dropFirst(2)) { return .kiku(n) }
             if name.hasPrefix("ランダム ") { return .random }
             return .saved
@@ -1009,6 +1226,7 @@ struct CustomRoutePanel: View {
         case .fullSet: return "大円フルセット"
         case .temari: return "てまり（アナとカタを通る大円 10 本）"
         case .kiku(let n): return "菊 \(n)（8 極めぐりを 1 周ごとに \(120 / max(1, n))° 回す）"
+        case .wild(let i): return RouteStore.wild[i].0
         case .roam: return "飛び回る"
         case .ride: return (r.gcRide?.isGreat ?? true) ? "大円（まっすぐ走る）" : String(format: "小円 ×%.2f", r.gcRide?.rho ?? 1)
         case .random, .saved: return r.lastRoute?.name ?? (r.pathMode == .custom ? r.cr.title : "自分の道")
@@ -1078,6 +1296,12 @@ struct CustomRoutePanel: View {
             Text(k == .roam ? "歩きながら少し先の点をその場で選んで、なめらかに飛び回る（曲がりの大きさは 道の設定 で）"
                  : "下の「道をえらぶ」から選ぶか、「大円・小円を作る」で作る")
                 .font(.caption).foregroundStyle(Space.slate).fixedSize(horizontal: false, vertical: true)
+        case .wild(5):
+            if let st = HyperLabRenderer.liveMain?.st {
+                Toggle("🍩 ドーナツを見せる", isOn: Binding(get: { st.donutOn }, set: { st.donutOn = $0; st.bump(); model.changed() })).hlToggle()
+                    .help("乗っているドーナツを、空間の中の光る網（金 ＝ W-X の輪に沿う糸、水色 ＝ Y-Z の輪に沿う糸）と、左上のドーナツ窓で見せる")
+            }
+            pointList(r)
         default:
             pointList(r)
         }
@@ -1162,6 +1386,12 @@ struct CustomRoutePanel: View {
                 chip("踏む ◎", k == .tour && ts == 1) { startTour(r, 1) }
                 chip("ショー", k == .tour && ts == 2) { startTour(r, 2) }
                 chip("半周 180° ◎", k == .half) { r.startPath(.half) }
+            }
+            presetRow("技", "曲芸のように飛ぶ道（ひねる・結ぶ・裏返す）。どれも なめらかな 1 本の道で、ずっと回り続ける") {
+                ForEach(RouteStore.wild.indices, id: \.self) { i in
+                    chip(RouteStore.wild[i].0, k == .wild(i)) { let rt = store.addWild(i); r.resetOnRoute(rt); r.startCustom(rt) }
+                        .help(RouteStore.wild[i].1)
+                }
             }
             presetRow("大円", "座標軸 2 本の面の大円（4 つの極を踏む ◎）。押すと輪の上の ① から歩く。同じ名前の地図でまん丸") {
                 ForEach(RouteStore.circles.indices, id: \.self) { i in

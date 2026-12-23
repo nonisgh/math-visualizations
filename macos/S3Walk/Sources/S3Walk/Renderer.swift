@@ -290,6 +290,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var coastOn = false, meriK = 0.0, topK = 1.6                       // ジェットコースター・直線と曲がり角のメリハリ（0 で一定）・直線の上限
     private(set) var coastM = 1.0, coastA = 0.0, kapS = 0.0            // 速さの倍率（全体の平均が 1）・加速・道の曲がり具合
     private var shapeM = 1.0, shapeAvg = 1.0, planT = 9.0, lastF: V4?
+    /// 決めた速さで歩いた時に、1 秒に進む角度（ラジアン）
+    var cruiseRate: Double { 0.9 * set.spd * set.cruise / set.moveR }
     var autoSpeed = 1.0; private(set) var rewinding = false, rewindSpeed = 0.0
     private var walkingWas = false, padThrottle = 0.0
     /// A・B の踏み込み（0〜1）：スティックを倒すように、押すとだんだん入り、離すとだんだん抜ける（ボタンで一瞬カクつかないように）
@@ -747,6 +749,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     static let starList = Renderer.makeStars(Renderer.starN)          // 星の並び（S³ の決まった点。目印を星に置く時にも使う）
     lazy var starBuf: MTLBuffer? = { let s = Renderer.starList; return device.makeBuffer(bytes: s, length: MemoryLayout<StarGPU>.stride * s.count) }()
+    /// さんぽの星の shader（超球のダイブに「さんぽと同じ星」を描く時に使う）
+    func starFunctions() -> (MTLFunction?, MTLFunction?) { (library.makeFunction(name: "vstar"), library.makeFunction(name: "fstar")) }
     func starPipeline(_ fmt: MTLPixelFormat, split: Bool = false) -> MTLRenderPipelineState {
         if !split, let p = starPipes[fmt] { return p }
         if split, let p = starPipeMRT { return p }

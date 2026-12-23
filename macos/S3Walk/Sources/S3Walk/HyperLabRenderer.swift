@@ -32,6 +32,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     // 動画の書き出し（記録 → 書き出し）で、記録した時刻・拍・細かさで描き直すための差しかえ。nil ならふだんどおり
     var clockOverride: Double? = nil, domOverride: Double? = nil, renderKOverride: Double? = nil
     var nowT: Double { clockOverride ?? CACurrentMediaTime() }
+
     var rK: Double { renderKOverride ?? HyperLabState.renderK * Self.capK(overview) }
     /// 地図は小さい窓なので、中の大きさを大きな画面の 2 倍（画素は 4 倍）に（小さくしすぎると引きのばしても細かさが戻らない）
     static func capK(_ ov: Bool) -> Double { ov ? min(1, m1Cap * 2) : m1Cap }
@@ -40,8 +41,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// M1 モードの自動：1 コマの GPU（M1 のつもりの時は M1 の見積もり）が 28 ms をこえたら 1 段粗く、22 ms より軽ければ 1 段細かく（30 fps に 2 割の余裕。ファンのない M1 Air 向け）。
     ///   いちばん粗くて 2K（窓の横 2048 画素）、いちばん細かくて画面そのまま。始めは 2K から
     static var m1Auto = 0.0
+    /// 今 30 ぴったりで出しているか（スイッチ、またはねらいに届かない時の自動）
+    static var lockNow = false
     /// M1 モード：小さく描いた絵を MetalFX（Apple のゲーム向けの引きのばし）で画面の大きさへ。画面そのものはいつもの細かさ。S3_FX0：使わない（くらべる用）
     static var fxOff = ProcessInfo.processInfo.environment["S3_FX0"] != nil
+    /// 右の窓のマルチサンプルの数（2026-12-17 に 4 → 2。4K で 2〜3 割軽く、変わるのはふちのギザギザ消しだけ。S3_MSAA=4 で前の 4 倍）
+    static var msN = Int(ProcessInfo.processInfo.environment["S3_MSAA"] ?? "") ?? 2
     static var fxNow: Bool { m1ModeNow && !fxOff && m1Cap < 0.999 }
     var fxMS: MTLTexture?, fxDep: MTLTexture?, fxIn: MTLTexture?, fxMir: MTLTexture?, fxOut: MTLTexture?, fxScaler: AnyObject?, fxKey = ""
     /// いま画面に出ている、右の超球の画面（記録はこの画面から取る）
@@ -77,7 +82,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 右：層ごとの範囲（殻の面・その層の線）。ウェブ版（three.js）と同じく、層の順に「面 → 線」と描く
     var ranges: [(g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)] = []   // c：殻の中心、e：殻の上の 1 点（どちらも S³ の半径を 1 とした 4D の点）
     /// 右：元の 4D の点・層の色・つなぎ方（三角形と線の番号）。層数・半球が変わった時だけ作る
-    var rBase: MTLBuffer?, rCol: MTLBuffer?, rIdx: MTLBuffer?, rMesh = 48, rSub = 4, rBaseW: MTLBuffer?, rIdxW: MTLBuffer?, rMeshW = 48
+    var rBase: MTLBuffer?, rCol: MTLBuffer?, rIdx: MTLBuffer?, rMesh = 48, rSub = 4, rBaseW: MTLBuffer?, rIdxW: MTLBuffer?, rMeshW = 48, rLineK = 1
     var rPipe: MTLRenderPipelineState!, dsPipe: MTLRenderPipelineState!, mirPipe: MTLRenderPipelineState!, mirTex: MTLTexture?
     var polyArmSeen = 0
     weak var paneView: MTKView?                                       // 画面（ナイフの点の座標を、画面の大きさで写す）
@@ -88,6 +93,9 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var wirePipeC: MTLRenderPipelineState!
     var wirePipeAddC: MTLRenderPipelineState!
     var hcachePipe: MTLComputePipelineState?
+    var flowPipe: MTLComputePipelineState?, flowStarPipe: MTLComputePipelineState?   // 風景花火
+    static var panoLineOld = false, panoLineK = 1.0, flowNearW: Float = 0.12                  // 検査で見くらべる：写真の線の太さを前のままに・体のそばをすかす広さ（ラジアン）
+    var flowPool: [Int: MTLBuffer] = [:], flowDone: [Int: MTLBuffer] = [:], flowT: Double? = nil
     /// 網目の点の答えを入れる入れ物（1 回の描く中で uniform がちがう時は別の入れ物。3 つまで、それより多い時は前の描き方）。
     ///   前は描くたびに 3 組を順に使い、殻ごとに全部の点を計算していて、オートカメラでメモリが 4.7 GB になり、かえって重くなった
     var wcPool: [MTLBuffer] = []
@@ -185,15 +193,293 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var fogPipe: MTLRenderPipelineState!                                // なめらかの「もやの玉」（1 枚の板の上で、画素ごとに視線の色を集める。fogf）
     var cometOverPipe: MTLRenderPipelineState!                          // 光の玉を、足し合わせでなく上にのせる（明るいもやの上でも白く飛ばず、色が出る）
     var cometPipe: MTLRenderPipelineState!
+    var cardPipe: MTLRenderPipelineState!, cardPend: FireShot? = nil     // 花火の「光のはがき」
+    var panoFullPipe: MTLRenderPipelineState!
+    var panoPipe: MTLRenderPipelineState!, panoCam: HyperLabRenderer?, panoShot: FireShot?, panoK = 0   // 360° の光のはがき：撮る係・撮っている途中の写真・次の面
+    var wideK = 0.0, fishT = -1.0, wideDegNow = 240.0, wideFish = SIMD4<Float>(0, 0, 0, 1)   // 超広角（魚眼）：入り具合・前のコマの時刻・今の画角・このコマの写し方
+    /// 札をその場で描く間（超広角では、あとから画面に貼る札の写し方が合わない）
+    var wideNow: Bool { side == .right && !overview && panoFace == nil && dvT > 0.8 && (st.wideOn || wideK > 1e-4) }
+    var panoFace: Int? = nil                                          // 撮る係だけ：今撮っている面（0〜5）。カメラを打ち上げた所に置いて、その面の向き・視野 90° にする
     var lbPipe: MTLRenderPipelineState!, labelTex: [String: MTLTexture] = [:]
+    var lbPipe1: MTLRenderPipelineState!                              // 札をあとから画面へ（なめらかさ 1 倍・奥行きなし）
+    /// 極・目印の札を、仕上げ（M1 モードの引きのばし・ダイブの鏡）のあとに、画面の本当の細かさで描く。labelDefer の間、札はここへためる
+    /// 走る間は画質を自動で（dynRes）：今下げているか・下げた時刻・前のコマの時刻・コマの間（ならした値）・遅い間の長さ・交差の印の時刻
+    var dynOn = false, dynT0 = 0.0, dynLast = 0.0, dynDt = 1.0 / 60, dynSlow = 0.0, dynSplitT = -1e9
+    /// 交差の間か・この交差で下げているか・この交差のいちばん遅い fps・ふだんの時に戻した時刻・ふだんの時に戻すまで待つ秒
+    var dynInCross = false, dynCrossLow = false, dynCrossMin = 999.0, dynBackAt = -1e9, dynBackWait = 3.0
+    /// 窓の並びごとに覚える：交差で下げる要るか・下げて余裕だった交差の数・何回余裕なら 100% を試すか（試して落ちたら 2 倍に）
+    static var dynNeed: [Int: (need: Bool, ok: Int, tryAt: Int)] = [:]
+    static var dynAny = false                                         // 表示用：どこかの大きな窓が今下げている
+    static let dynL = 0.75                                            // 下げた時に描く大きさ（縦横。塗る画素は約 56%）
+    /// 画面の外の網目を描かない（ダイブ）：殻ごとに 8×8 の区画に分けて、区画の見本の点（9 点、R 単位の 4D）と、面・線の並びを区画ごとの続き（始まり・数・区画）に分けたもの。
+    ///   毎コマ、画面に入る区画の続きだけを元の順番のまま詰め直して描く（重なる順番・色・線は元と同じ。画面の外を描かないだけ）
+    struct CullLayer { var pts: [SIMD4<Double>]; var face: [SIMD3<Int32>]; var wire: [SIMD3<Int32>] }
+    var cullL: [Int: CullLayer] = [:]                                 // 殻の面の始まり（ranges の g.lowerBound）→ 区画
+    var cullMap: [Int: (f: Int, fn: Int, w: Int, wn: Int)] = [:]      // このコマ：殻ごとの詰め直した面・線の場所と数
+    var cullBufs: [(f: MTLBuffer, w: MTLBuffer)] = [], cullSlot = 0, cullNow = false
+    /// 窓の並びが変わって大きな窓の真ん中が動いた時（地図を隠したフルサイズ ⇄ 右寄り）：見えていた位置から、新しい真ん中へすーっと動かす。
+    ///   layShift：画面の上でずらす量（NDC。0 で真ん中）。ばね（ゆっくり動き出して、ゆっくり止まる）。窓の真ん中の位置は、窓を作り直しても続くように static
+    static var layShift = 0.0, layV = 0.0, layMid: Double? = nil, layW = 1.0, layT = 0.0
+    /// ヌルヌル作戦：大きな窓が最後に描いた時刻・地図を描かせているか・今描かせている最中か・合図の番号・地図を交互に休ませるか
+    static var mainT = -9.0, mainLive = false, driving = false, driveTick = 0, mapStagger = false
+    /// 地図がダイブにゆずる：この時刻まで地図を 1 コマおきに・ゆずる長さ（すぐまた遅くなったら倍に）・最後にゆずり終えた時刻
+    static var yieldUntil = 0.0, yieldHold = 3.0, yieldEnd = -9.0
+    /// 記録：大きな窓の draw が 1 秒に呼ばれた回数・その窓のねらいの速さ・描かずに戻った回数
+    static var mainCalls = 0, mainPref = 0, mainSkips = 0, mainEven = 0
+    /// 大きな窓（ダイブ）の、画面とそろう速さのねらい（0：そろえていない）。地図はこれより速く描かない
+    static var mainEvenNow = 0
+    static let mapRs = NSHashTable<HyperLabRenderer>.weakObjects()   // 描かせる地図
+    static var jitLine = ""                                           // 記録：窓ごとのコマの間かくのゆれ（前の 1 秒）
+    weak var mapView: MTKView?
+    var mapSeenT = -9.0, drivenT = -9.0, driveIdx = 0
+    var stgDt = 1.0 / 60, stgSlow = 0.0, stgOnT = 0.0, stgWait = 4.0, stgOffT = -9.0
+    /// 大きな窓が描き終わった直後：同じ合図で地図を描かせる（地図のねらいの速さは守る）。間に合っていない時は、地図を 1 つおきに（2 枚なら交互に）休ませる
+    func mainAfter(_ view: MTKView) {
+        let now = CACurrentMediaTime(), dt = min(0.25, max(0, now - Self.mainT))
+        Self.mainT = now; Self.mainLive = st.diveFirst && !lowFPS
+        guard Self.mainLive else { Self.mapStagger = false; return }
+        let aim = Double(max(30, view.preferredFramesPerSecond))
+        stgDt += (dt - stgDt) * 0.1
+        stgSlow = stgDt > 1.12 / aim ? stgSlow + dt : 0
+        if !Self.mapStagger {
+            if stgSlow > 0.4 { stgWait = now - stgOffT < 2 ? min(40, stgWait * 2) : 4; Self.mapStagger = true; stgOnT = now }
+        } else if now - stgOnT > stgWait { Self.mapStagger = false; stgOffT = now; stgSlow = 0 }   // ときどき休みをやめて試す（すぐ遅くなったら、次に試すまでを 2 倍に）
+        Self.driveTick &+= 1
+        var i = 0
+        for r in Self.mapRs.allObjects {
+            guard r !== self, let v = r.mapView, v.window != nil, !v.isHidden, now - r.mapSeenT < 0.5 else { continue }
+            r.driveIdx = i; i += 1
+            if now - r.drivenT < 0.85 / Double(max(1, v.preferredFramesPerSecond)) { continue }
+            r.drivenT = now
+            Self.driving = true; v.draw(); Self.driving = false
+        }
+    }
+    /// 窓の大きさが変わった時刻・その後 1 秒のいちばん長いコマ（記録用）
+    static var laySizeT = -9.0, layGap = 0.0
+    func layTrack(_ view: MTKView) {
+        guard view.window != nil else { return }
+        let fr = view.convert(view.bounds, to: nil), mid = Double(fr.midX), w = Double(max(1, fr.width))
+        let now = CACurrentMediaTime(), gap = now - Self.layT, dt = min(0.034, max(0, gap)); Self.layT = now   // 重いコマが来ても、動きは 1 コマ分だけ進める（飛ばない）
+        if now - Self.laySizeT < 1 { Self.layGap = max(Self.layGap, gap) }
+        if abs(w - Self.layW) > 0.5 { Self.laySizeT = now }
+        if let m0 = Self.layMid, abs(mid - m0) > 0.01 {
+            // 今見えている真ん中（窓の座標）を、新しい窓の中でもそのままの所に。小さな動き（窓をつまんで広げる間）は ついていく
+            let pts = Self.layShift * Self.layW / 2 + (abs(mid - m0) > 12 ? m0 - mid : 0)
+            Self.layShift = max(-1.6, min(1.6, pts / (w / 2))); Self.layV *= Self.layW / w
+        }
+        Self.layMid = mid; Self.layW = w
+        let om = 5.0                                                   // ばねの強さ（約 1 秒で着く）
+        Self.layV += (-om * om * Self.layShift - 2 * om * Self.layV) * dt; Self.layShift += Self.layV * dt
+        if abs(Self.layShift) < 2e-4 && abs(Self.layV) < 2e-3 { Self.layShift = 0; Self.layV = 0 }
+    }
+    var layClip: simd_float4x4 { mainPane && Self.layShift != 0 ? coverClip(-Self.layShift) : matrix_identity_float4x4 }
+    /// ミニ地図：自分地図を隠した時に、大きな窓の右下へ重ねる小さな自分地図（mini は、その係の renderer。網目は M1 モードの地図と同じあらさ）
+    var mini = false, miniR: HyperLabRenderer?, miniR2: HyperLabRenderer?, miniGlass: InsetGlass?, miniShift = 0.0, miniA = 0.0, miniT = 0.0
+    func drawMini(_ cb: MTLCommandBuffer, _ dst: MTLTexture) {
+        // ダイブ中だけ。出すのはいちばん最後（ダイブに入り切って、真ん中へすーっと動き終わってから、すーっと出す）、しまうのはいちばん最初（出る合図ですぐ消す）
+        let now = HLClock.now(), dtm = min(0.05, max(0, now - miniT)); miniT = now
+        let want = mainPane && st.miniMap && st.hideNavi && st.walk && st.diveOn && dvT > 0.999 && abs(Self.layShift) < 0.02 && abs(Self.layV) < 0.05
+        miniA = want ? min(1, miniA + dtm / 0.35) : 0
+        guard miniA > 0 else { if dvT <= 0 { miniR = nil; miniR2 = nil }; return }
+        if miniR == nil, let m = HyperLabRenderer(side: .right, state: st, view: nil) { m.overview = true; m.mini = true; miniR = m }
+        // 2 つ目（下の地図）：「ミニ地図を 2 つ」で、下の地図の窓も隠している時だけ（同じ地図を 2 回描かない）
+        let two = st.miniTwo && st.hideOv
+        if two && miniR2 == nil, let m = HyperLabRenderer(side: .right, state: st, view: nil) { m.overview = true; m.ovMotion = true; m.mini = true; miniR2 = m }
+        if miniGlass == nil { miniGlass = InsetGlass(device) }
+        let W = dst.width, H = dst.height, s = Int(Double(min(W, H)) * 0.3), mg = max(8, W / 70), gap = max(6, s / 16)
+        let rs = max(64, Int(Double(s) * 0.7))                       // 解像度は低め（7 割で描いて広げる）
+        // 右のパネル（メニュー）を透かして重ねて開いている時は、パネルの左へよける（すーっと動かす）
+        let vw = Double(HyperLabState.rightViewSize.width), cover = vw > 1 ? min(0.8, Double(st.seeTrailW) / vw) : 0
+        miniShift += (cover - miniShift) * 0.2; if abs(cover - miniShift) < 1e-4 { miniShift = cover }
+        let ppt = Double(W) / max(1, Double(HyperLabState.rightViewSize.width))   // 画面の 1 点の画素
+        let x = st.miniTL ? mg : max(mg, W - s - mg - Int(miniShift * Double(W))), y = st.miniTL ? Int(118 * st.uiScale * ppt) : H - s - mg   // 左上は、走行中の座標の表示の下から
+        let a = miniA * miniA * (3 - 2 * miniA)
+        if let m = miniR { miniOne(cb, dst, m, x, y, s, rs, a, ppt) }                 // 自分地図（いつもの場所）
+        if two, let m2 = miniR2 {                                                       // 下の地図：縦に並べる（左上なら下、右下なら上）
+            let y2 = st.miniTL ? min(H - s - mg, y + s + gap) : max(mg, y - s - gap)
+            miniOne(cb, dst, m2, x, y2, s, rs, a, ppt)
+        }
+    }
+    /// ミニ地図を 1 つ：小さく描いて、枠なしのシースルーで重ね、札を読める大きさで重ねる
+    func miniOne(_ cb: MTLCommandBuffer, _ dst: MTLTexture, _ m: HyperLabRenderer, _ x: Int, _ y: Int, _ s: Int, _ rs: Int, _ a: Double, _ ppt: Double) {
+        let W = dst.width, H = dst.height
+        m.renderKOverride = 1
+        m.miniTags = []
+        guard let img = m.renderInsetTexture(cb, rs, rs) else { return }
+        // 枠なしのシースルー：球（いちばん外の球層）の中だけを映し、まわりはうっすら。球が絵のどこに映るかは、球の中心と、見かけの半径（asin(R ÷ きょり)）から
+        let c = m.lastMVP * SIMD4<Float>(0, 0, 0, 1), dw = max(1e-3, Double(c.w)), Rw = Self.R * Self.SCALE
+        let ang = asin(min(0.999, Rw / max(Rw * 1.001, dw))), rN = tan(ang) / tan(m.lastFov * .pi / 360)
+        let circ = SIMD4<Float>(Float(0.5 + 0.5 * Double(c.x) / dw), Float(0.5 - 0.5 * Double(c.y) / dw), Float(0.5 * rN), 0.22)
+        miniGlass?.draw(cb, img, into: dst, x: x, y: y, w: s, h: s, base: 0.12, alpha: Float(0.92 * a), circle: circ)
+        // 札（極の名前・軸の x y z w）：小さな絵の中で縮めるとつぶれるので、大きな窓の上に読める大きさで（極 13・軸 16 ポイントほど）。
+        //   軸の札は球の外へ押し出す（球の外、絵の外に出てもよい。大きな窓からは出さない）
+        guard !m.miniTags.isEmpty, let g = miniGlass else { return }
+        let S = Double(s), cx = Double(x) + Double(circ.x) * S, cy = Double(y) + Double(circ.y) * S, rr = Double(circ.z) * S
+        var it: [(MTLTexture, Int, Int, Int, Int)] = []
+        for t in m.miniTags {
+            let q = m.lastMVP * SIMD4<Float>(SIMD3<Float>(t.c), 1); guard q.w > 1e-4 else { continue }
+            var px = Double(x) + (0.5 + 0.5 * Double(q.x / q.w)) * S, py = Double(y) + (0.5 - 0.5 * Double(q.y / q.w)) * S
+            if t.axis {
+                let dx = px - cx, dy = py - cy, d = max(1e-6, (dx * dx + dy * dy).squareRoot()), want = max(d, rr * 1.1 + 9 * ppt * st.uiScale)
+                px = cx + dx / d * want; py = cy + dy / d * want
+            }
+            guard let tex = m.labelTexture(t.s, t.col, math: t.axis, serif: t.en) else { continue }
+            let h = (t.axis ? 16.0 : 13.0) * ppt * st.uiScale, w = h * Double(tex.width) / Double(max(1, tex.height))
+            let lx = max(2, min(Double(W) - w - 2, px - w / 2)), ly = max(2, min(Double(H) - h - 2, py - h / 2))
+            it.append((tex, Int(lx), Int(ly), Int(w), Int(h)))
+        }
+        g.labels(cb, dst, it, a: Float(a))
+    }
+    static let cullOff = ProcessInfo.processInfo.environment["S3_NOCULL"] != nil
+    static let cullLog = ProcessInfo.processInfo.environment["S3_CULL_LOG"] != nil
+    static var cullStat = (vis: 0, all: 0, fi: 0, fa: 0)
+    static let cullLog1 = ProcessInfo.processInfo.environment["S3_CULL_LOG"] == "2"   // 1 回ごとに出す（確かめの絵）
+    /// このコマの画面に入る区画を調べて、面・線の並びを詰め直す（GPU がまだ読んでいるかもしれないので 8 つを順に使う）
+    func cullPrep(_ u: HLUni, _ shR: Double) -> Bool {
+        guard !cullL.isEmpty, let ri = rIdx, let riw = rIdxW else { return false }
+        if cullBufs.count < 8 || cullBufs[0].f.length < ri.length || cullBufs[0].w.length < riw.length {
+            cullBufs = []
+            for _ in 0..<8 {
+                guard let f = device.makeBuffer(length: ri.length, options: .storageModeShared), let w = device.makeBuffer(length: riw.length, options: .storageModeShared) else { cullBufs = []; return false }
+                cullBufs.append((f, w))
+            }
+        }
+        cullSlot = (cullSlot + 1) % cullBufs.count
+        let fb = cullBufs[cullSlot].f.contents().assumingMemoryBound(to: UInt32.self), wb = cullBufs[cullSlot].w.contents().assumingMemoryBound(to: UInt32.self)
+        let fs = ri.contents().assumingMemoryBound(to: UInt32.self), ws = riw.contents().assumingMemoryBound(to: UInt32.self)
+        var fo = 0, wo = 0, nVis = 0, nAll = 0
+        let m: Float = 1.25                                           // 画面のふちの余白（太い線・照り返し・区画のふくらみの分）
+        let k = shR / Self.R, mvp = u.mvp, fish = u.fish.x > 0, eye3 = SIMD3<Float>(u.eye.x, u.eye.y, u.eye.z)
+        cullMap = [:]
+        var vis = [Bool](repeating: false, count: 64)
+        var P = [SIMD3<Float>](repeating: .zero, count: 9)
+        for (key, cl) in cullL {
+            for t in 0..<64 {
+                var back = 0, near = Float.infinity, lo = SIMD2<Float>(repeating: 9), hi = SIMD2<Float>(repeating: -9)
+                for s in 0..<9 {
+                    P[s] = SIMD3<Float>(walkPlace(cl.pts[t * 9 + s] * k).0)
+                    if fish {                                            // 超広角：見る向きからの角度で（区画のふくらみの分も入れて）
+                        let v: SIMD4<Float> = u.vw * SIMD4<Float>(P[s], 1), th = atan2(simd_length(SIMD2<Float>(v.x, v.y)), -v.z)
+                        near = min(near, simd_distance(P[s], eye3)); lo.x = min(lo.x, th); continue
+                    }
+                    let q = mvp * SIMD4<Float>(P[s], 1)
+                    near = min(near, q.w)
+                    if q.w <= 1e-3 { back += 1; continue }
+                    let n = SIMD2<Float>(q.x, q.y) / q.w; lo = simd_min(lo, n); hi = simd_max(hi, n)
+                }
+                // 区画の大きさより近い（ふくらみで画面に入るかもしれない）・カメラの後ろにまたがる時は、描く
+                let ext = max(simd_distance(P[0], P[8]), simd_distance(P[2], P[6]))
+                if fish { vis[t] = near < ext || lo.x < u.fishL.x + 0.6 * ext / max(near, 1e-3); if vis[t] { nVis += 1 }; nAll += 1; continue }
+                vis[t] = back < 9 && (back > 0 || near < ext || (lo.x < m && hi.x > -m && lo.y < m && hi.y > -m))
+                if vis[t] { nVis += 1 }; nAll += 1
+            }
+            let f0 = fo
+            for r in cl.face where vis[Int(r.z)] { memcpy(fb + fo, fs + Int(r.x), Int(r.y) * 4); fo += Int(r.y) }
+            let w0 = wo
+            for r in cl.wire where vis[Int(r.z)] { memcpy(wb + wo, ws + Int(r.x), Int(r.y) * 4); wo += Int(r.y) }
+            cullMap[key] = (f0, fo - f0, w0, wo - w0)
+        }
+        if Self.cullLog {
+            Self.cullStat.vis += nVis; Self.cullStat.all += nAll; Self.cullStat.fi += fo; Self.cullStat.fa += ri.length / 4
+            if Self.cullStat.all >= (Self.cullLog1 ? 1 : 64 * 21 * 60) { let c = Self.cullStat; print(String(format: "画面の外を描かない：区画 %.0f%%・面の点 %.0f%% を描く", 100 * Double(c.vis) / Double(c.all), 100 * Double(c.fi) / Double(max(1, c.fa)))); Self.cullStat = (0, 0, 0, 0) }
+        }
+        return true
+    }
+    /// MetalFX で引きのばすか（M1 モード、または走る間の自動で下げている時）
+    var fxHere: Bool { Self.fxNow || (dynOn && mainPane && !Self.fxOff) }
+    /// 走る間は画質を自動で：走っている（彗星の速さ 0.08 より上）間だけ。余裕がある時はいつも 100%（スマートに切りかえる）。
+    ///   通過する前（極に近づいている間）は画質優先：下げない。
+    ///   交差（突っ込む瞬間＝極から 23° 〜 通過して遠ざかる間〜その 4 秒あと）はレート優先：窓の並び（地図の数・球層）ごとに、要るかを覚えておく。
+    ///     はじめは 地図 2 枚なら下げる、1 枚以下なら 100% のまま。100% で fps が ねらいの 9 割を 0.2 秒切ったら、すぐ下げて「要る」と覚える。
+    ///     下げた交差で fps がずっと ねらいの 95% 以上なら、3 回ごとに 1 回 100% を試す（試して落ちたら、次に試すまでの回数を 2 倍に。最大 24 回）。
+    ///   ふだん：fps が ねらいの 9 割を 0.5 秒切ったら下げて、3 秒で戻してみる（戻してすぐ落ちたら、待つ時間を 2 倍に。最大 30 秒）
+    func dynStep() {
+        let now = CACurrentMediaTime()
+        // アナ・カタの極までの角度と、遠ざかっているか（地図を隠していても分かるように、ここで測る）
+        if let w = (wsrc)?(), simd_length(w.pos) > 0.5 {
+            let p = simd_normalize(w.pos), ap = abs(p), ak = (0..<4).max { ap[$0] < ap[$1] } ?? 3, wd = ak == 3 ? acos(min(1, ap[ak])) : 9.0
+            if abs(wd - st.wBallD) > 1e-5 { st.wBallOut = wd > st.wBallD }; st.wBallD = wd
+        }
+        guard mainPane, st.dynRes, !st.m1Mode, st.walk, st.cometSpd > 0.08 else { dynOn = false; dynSlow = 0; dynInCross = false; dynLast = now; return }
+        let dt = min(0.25, max(0, now - dynLast)); dynLast = now
+        dynDt += (dt - dynDt) * 0.15
+        let aim = Double(max(30, moveFPS)), fpsNow = 1 / max(1e-3, dynDt)
+        dynSlow = fpsNow < aim * 0.9 ? dynSlow + dt : 0
+        let maps = (st.hideNavi ? 0 : 1) + (st.hideOv ? 0 : 1), key = maps * 1000 + st.layers
+        var nd = Self.dynNeed[key] ?? (need: maps >= 2, ok: 0, tryAt: 3)
+        let wd = st.wBallD, approach = wd < 0.75 && !st.wBallOut && wd >= 0.4
+        if wd < 0.4 || (st.wBallOut && wd < 0.75) { dynSplitT = now }
+        let inCross = now - dynSplitT < 4
+        if inCross && !dynInCross { dynInCross = true; dynCrossMin = 999; dynCrossLow = nd.need }
+        if !inCross && dynInCross {
+            dynInCross = false
+            if dynCrossLow && dynCrossMin >= aim * 0.95 && nd.need { nd.ok += 1; if nd.ok >= nd.tryAt { nd.need = false; nd.ok = 0 } }
+            Self.dynNeed[key] = nd
+        }
+        if inCross {
+            dynCrossMin = min(dynCrossMin, fpsNow)
+            if !dynCrossLow && dynSlow > 0.2 { dynCrossLow = true; if !nd.need { nd.need = true; nd.ok = 0; nd.tryAt = min(24, nd.tryAt * 2) }; Self.dynNeed[key] = nd }
+            if dynCrossLow { if !dynOn { dynOn = true; dynT0 = now } } else { dynOn = false }
+            return
+        }
+        if approach { dynOn = false; dynSlow = 0; return }
+        if dynOn {
+            if now - dynT0 > dynBackWait { dynOn = false; dynBackAt = now; dynSlow = 0 }
+        } else if dynSlow > 0.5 {
+            dynBackWait = now - dynBackAt < 2 ? min(30, dynBackWait * 2) : 3
+            dynOn = true; dynT0 = now
+        }
+    }
+    /// ダイブ画面の札のフェードイン：入り切った時刻（−1 はまだ）
+    var labelInT = -1.0
+    var labelDefer = false, labelLater: [(tex: MTLTexture, q: [HLLabelVert], u: HLUni, lift: Bool)] = []   // lift：星の真上へ、画面の上で持ち上げる
     /// 左：2 倍の大きさで描くための絵（変わった時だけ作る）
     var ssTex: (ms: MTLTexture, dep: MTLTexture, hi: MTLTexture)?
     var builtKey = "", lastT = CACurrentMediaTime(), fpsN = 0, fpsT = CACurrentMediaTime()
     var fpsSkip = 0.0
     var fpsLast = CACurrentMediaTime()
+    /// 届かない時は 30 でそろえる（可変の画面で、34 fps を切った時。余裕が戻ったら上げてみる）
+    var isMapPane: Bool { overview || mapOnly }
+    /// 画面に本当に出た時刻（受け持ちの窓だけ。1 秒ごとに数えて捨てる）
+    static var paneAim: [String: Int] = [:]
+    /// 地図優先（ノーマルモード）：地図が 40 fps に届かない間は、本編（大きな窓）の上限をこの値まで下げて、GPU を地図にゆずる（30 より下げない）。999 はしばらない
+    static var mainCap = 999
+    /// 本編の窓の名前：ダイブ中は「右・ダイブ（鏡）」、それ以外は「右の超球」
+    func diveNowName() -> String { st.diveT > 0 ? "右・ダイブ（鏡）" : "右の超球" }                          // 窓ごとの、今ねらっている速さ（右下の「今/最大」の最大）
+    static var presT: [String: [Double]] = [:]                       // 窓ごとの、画面に本当に出た時刻（1 秒ごとに数えて捨てる）
+    static let presLock = NSLock()
+    /// 30 でそろえる（可変の画面）：1 コマをこの時間より短く出さない（0 ならふつう）
+    var presMin = 0.0
+    /// 可変の画面で本物の 60：描く合図は画面の刻みごと（144 Hz なら 6.94 ms）にもらい、16.7 ms の予定（gateDue）にいちばん近い刻みでだけ描く
+    var vrrGate = false, gateDue = 0.0
+    func presentTracked(_ cb: MTLCommandBuffer, _ dr: MTLDrawable) {
+        #if targetEnvironment(simulator)
+        cb.present(dr)                                                // シミュレータには「出た時刻」と「最小の間」がない
+        #else
+        let pn = paneName
+        dr.addPresentedHandler { d in
+            guard d.presentedTime > 0 else { return }
+            Self.presLock.lock(); Self.presT[pn, default: []].append(d.presentedTime); Self.presLock.unlock()
+        }
+        if presMin > 0 { cb.present(dr, afterMinimumDuration: presMin) } else { cb.present(dr) }
+        #endif
+    }
     let m1b = M1Burn()                                                // M1 のつもりのおもり（この画面のぶん）
     /// コマ数を動きに合わせる：見た目に関わる値の組（前のコマと同じなら「止まっている」）・止まっている時間・画面のいちばん速いコマ数
     var lastSig: [Double] = [], stillT = 0.0, lowFPS = false, maxFPS = 60, moveFPS = 60
+    /// 画面とそろう速さ（ダイブ）：使うか・今の段・遅い回数・最後に段を変えた時刻・最後に上げた時刻・次に上げてよいまでの待ち
+    var evenOn = false, evenAim = 0, evenSlow = 0, evenT = 0.0, evenUpT = -9.0, evenWait = 4.0
+    /// そろう速さの段（速い順）：可変は 60・48・40・36・30、固定は画面の速さを割り切れる 30〜72
+    static func evenRates(hz: Int, vrr: Bool, top: Int = 60) -> [Int] {
+        // 上限はふつう 60（地図ありの 3 画面）。フルサイズ（地図なし）の時だけ 72 まで（144 Hz の 72）。
+        //   固定の画面は「画面 n 回に 1 コマ」の段（144 Hz：72・48・36、120 Hz：60・40・30、95 Hz：47・31）。95 Hz は割り切れないので、画面の速さ ÷ n の切り捨て
+        //   可変の画面も同じ段：描く合図は可変の画面でも画面のいちばん速い刻み（144 Hz なら 6.94 ms）で来るので、60 は 13.9 ms と 20.8 ms がまざってガタつく
+        //   （記録：可変で 30 をねらうと、いつも 34.7 ms ＝刻み 5 つ。2026-12-20）。刻みで割り切れる段なら、固定の画面と同じようにそろう
+        var r = (1...8).map { hz / $0 }.filter { $0 >= 30 && $0 <= top }
+        // 可変の画面は、刻みで割り切れなくても 60 を（描く合図は刻みごとにもらい、16.7 ms の予定にいちばん近い刻みで描いて、出す間の下限で 60 ぴったりに。vrrGate）
+        if vrr && hz > 60 && hz % 60 != 0 && top >= 60 { r.append(60); r.sort(by: >) }
+        return r.isEmpty ? [min(top, hz)] : r
+    }
     var pN = 0, pT = 0.0, slowS = 0, fastS = 0          // 実際のコマ数を数える（1 秒ごと）・遅い／速い秒が続いた数
     /// 上げ下げのゆれ止め：最後に下げた時刻・最後に上げた時刻・次に上げてよいまでの待ち（上げてすぐ遅くなったら倍に、最大 60 秒）
     var downT = 0.0, upT = 0.0, upWait = 3.0
@@ -218,13 +504,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     #endif
     static func evenDown(hz: Int, cur: Int) -> Int? {
         let lv = hz / max(1, cur), next = hz / (lv + 1)
-        return (lv == 1 || next >= 40) ? next : nil
+        return (lv == 1 || next >= 29) ? next : nil
     }
     /// 描く画素の数を画質に合わせる（画面の細かさ × renderK）。画面には拡大して出す
     static func fit(_ view: MTKView, extra: Double = 1, m1: Bool = false, ov: Bool = false) {
         #if os(macOS)
         let bs = view.window?.backingScaleFactor ?? 2
-        if m1 { let ww = (view.window?.frame.width ?? 0) * bs, lo = ww > 2048 ? 2048 / ww : 1; m1Cap = m1ModeNow ? max(lo, min(1, m1Auto)) : 1 }
+        if m1 { let ww = (view.window?.frame.width ?? 0) * bs, lo = ww > 1536 ? 1536 / ww : 1; m1Cap = m1ModeNow ? max(lo, min(1, m1Auto)) : 1 }
         #else
         let bs = view.window?.screen.scale ?? UIScreen.main.scale
         #endif
@@ -246,9 +532,19 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static var labelShared: [String: MTLTexture] = [:]
     static var cpCache: [String: MTLComputePipelineState] = [:]
     static var libCache: [UInt64: MTLLibrary] = [:], pipeCache: [String: MTLRenderPipelineState] = [:], ringMeshCache: [UInt64: (MTLBuffer, Int)] = [:]
-    init?(side: Side, state: HyperLabState, view: MTKView?) {
-        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { return nil }
+    /// この描き手のマルチサンプルの数（ふつう msN。地図は M1 モードでない時 4：細い線が多いので、前の見え方のまま）
+    let msHere: Int
+    /// 地図：M1 モードを切りかえてマルチサンプルの数が変わる時に、描き手を作り直してもらう
+    var wantRemake: (() -> Void)?
+    /// 地図の窓に使うマルチサンプルの数
+    static func mapMS(_ st: HyperLabState) -> Int { st.m1Mode ? msN : 4 }
+    /// M1 モードの描き方をこの窓で使うか（M1 モード、または「地図だけ M1」の地図）
+    var m1Here: Bool { st.m1Mode || (overview && st.mapM1) }
+    init?(side: Side, state: HyperLabState, view: MTKView?, ms: Int? = nil) {
+        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { return nil }   // 列は窓ごと（1 列にすると GPU が窓の仕事を重ねて進められず、地図 7 → 18 ms・ダイブ 30 fps に落ちた。2026-12-20）
         self.side = side; st = state; device = d; queue = q
+        let want = ms ?? Self.msN                                     // 使えない数（シミュレータの 2 など）は、使える数へ（4、だめなら 1）
+        msHere = d.supportsTextureSampleCount(want) ? want : (want > 1 && d.supportsTextureSampleCount(4) ? 4 : 1)
         super.init()
         if let view {
             paneView = view
@@ -256,7 +552,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if view.device !== d { view.device = d }
             if view.colorPixelFormat != .bgra8Unorm { view.colorPixelFormat = .bgra8Unorm }
             // 左は自分で 2 倍の大きさに描いて縮めるので、画面そのものは 1 点・奥行きなし。右は画面に 4 倍のなめらかさ（マルチサンプル）で
-            let dsf: MTLPixelFormat = side == .left ? .invalid : .depth32Float, sc = side == .left ? 1 : 4
+            let dsf: MTLPixelFormat = side == .left ? .invalid : .depth32Float, sc = side == .left ? 1 : msHere
             if view.depthStencilPixelFormat != dsf { view.depthStencilPixelFormat = dsf }
             if view.sampleCount != sc { view.sampleCount = sc }
             view.clearColor = MTLClearColor(red: 3 / 255, green: 7 / 255, blue: 18 / 255, alpha: 1)
@@ -275,7 +571,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let lib: MTLLibrary
         if let l = Self.libCache[dk] { lib = l } else { lib = try! d.makeLibrary(source: hlShader, options: nil); Self.libCache[dk] = lib }
         func cached(_ key: String, _ make: () -> MTLRenderPipelineState) -> MTLRenderPipelineState {
-            let k = "\(dk) " + key
+            let k = "\(dk) \(msHere) " + key
             if let p = Self.pipeCache[k] { return p }
             let p = make(); Self.pipeCache[k] = p; return p
         }
@@ -285,7 +581,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         func pipeMake(_ blend: Bool, _ vf: String, _ ff: String, add: Bool) -> MTLRenderPipelineState {
             let p = MTLRenderPipelineDescriptor()
             p.vertexFunction = lib.makeFunction(name: vf); p.fragmentFunction = lib.makeFunction(name: ff)
-            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = 4
+            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = msHere
             if blend {
                 let c = p.colorAttachments[0]!; c.isBlendingEnabled = true
                 c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -300,7 +596,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         opaquePipe = pipe(false); alphaPipe = pipe(true); rPipe = pipe(true, "hrv"); rPipeF = cached("fusePM") {
             let p = MTLRenderPipelineDescriptor()                        // 線を面の中で：色に濃さを掛けて返すので、src は 1 倍
             p.vertexFunction = lib.makeFunction(name: "hrvF"); p.fragmentFunction = lib.makeFunction(name: "hlfF")
-            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = 4
+            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = msHere
             let c = p.colorAttachments[0]!; c.isBlendingEnabled = true
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
@@ -314,6 +610,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if let p = Self.cpCache[k] { hcachePipe = p }
             else if let f = lib.makeFunction(name: "hcache"), let p = try? d.makeComputePipelineState(function: f) { hcachePipe = p; Self.cpCache[k] = p }
         }
+        for nm in ["flowk", "flowsk"] {
+            let k = "\(dk) \(nm)"
+            if Self.cpCache[k] == nil, let f = lib.makeFunction(name: nm), let p = try? d.makeComputePipelineState(function: f) { Self.cpCache[k] = p }
+            if nm == "flowk" { flowPipe = Self.cpCache[k] } else { flowStarPipe = Self.cpCache[k] }
+        }
         // 輪の型（周 160 × 管の周り 16 の三角形。cos u, sin u, cos v, sin v）
         if let m = Self.ringMeshCache[dk] { ringMesh = m.0; ringMeshCount = m.1 } else {
             var mesh: [SIMD4<Float>] = []; let sa = 160, sb = 16
@@ -323,7 +624,24 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             ringMesh = mesh.withUnsafeBytes { d.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
             if let b = ringMesh { Self.ringMeshCache[dk] = (b, ringMeshCount) }
         }
+        cardPipe = pipe(true, "cardv", "cardf")
+        panoPipe = pipe(true, "cardv", "panof")
+        panoFullPipe = pipe(true, "cardv", "panofull")
         rPipeAdd = pipe(true, "hrv", add: true); cometPipe = pipe(true, "cmv", "cmf", add: true); cometOverPipe = pipe(true, "cmv", "cmf"); fogPipe = pipe(true, "hlv", "fogf"); rigidPipe = pipe(true, "hlv", "solidf"); starPipe = pipe(true, "stv", "stf", add: true); bgPipe = pipe(false, "dsv", "cpf"); gskyPipe = pipe(true, "dsv", "gskyf")
+        skyStarPipe = cached("skyStar") {
+            let p = MTLRenderPipelineDescriptor(); p.vertexFunction = lib.makeFunction(name: "hlSkyStarV"); p.fragmentFunction = lib.makeFunction(name: "hlSkyStarF")
+            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = msHere
+            let c = p.colorAttachments[0]!; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            return try! d.makeRenderPipelineState(descriptor: p)
+        }
+        skyHazePipe = cached("skyBand") {
+            let p = MTLRenderPipelineDescriptor(); p.vertexFunction = lib.makeFunction(name: "skyBandV"); p.fragmentFunction = lib.makeFunction(name: "skyBandF")
+            p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = msHere
+            let c = p.colorAttachments[0]!; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            return try! d.makeRenderPipelineState(descriptor: p)
+        }
         bgMakePipe = cached("bgMake") {
             let bp = MTLRenderPipelineDescriptor(); bp.vertexFunction = lib.makeFunction(name: "bgv"); bp.fragmentFunction = lib.makeFunction(name: "bgf")
             bp.colorAttachments[0].pixelFormat = .bgra8Unorm; return try! d.makeRenderPipelineState(descriptor: bp)
@@ -338,7 +656,14 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         lbPipe = cached("lb") {
             let lp = MTLRenderPipelineDescriptor(); lp.vertexFunction = lib.makeFunction(name: "lbv"); lp.fragmentFunction = lib.makeFunction(name: "lbf")
-            lp.colorAttachments[0].pixelFormat = .bgra8Unorm; lp.depthAttachmentPixelFormat = .depth32Float; lp.rasterSampleCount = 4
+            lp.colorAttachments[0].pixelFormat = .bgra8Unorm; lp.depthAttachmentPixelFormat = .depth32Float; lp.rasterSampleCount = msHere
+            let lc = lp.colorAttachments[0]!; lc.isBlendingEnabled = true; lc.sourceRGBBlendFactor = .one; lc.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            lc.sourceAlphaBlendFactor = .one; lc.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try! d.makeRenderPipelineState(descriptor: lp)
+        }
+        lbPipe1 = cached("lb1") {
+            let lp = MTLRenderPipelineDescriptor(); lp.vertexFunction = lib.makeFunction(name: "lbv"); lp.fragmentFunction = lib.makeFunction(name: "lbfA")
+            lp.colorAttachments[0].pixelFormat = .bgra8Unorm
             let lc = lp.colorAttachments[0]!; lc.isBlendingEnabled = true; lc.sourceRGBBlendFactor = .one; lc.destinationRGBBlendFactor = .oneMinusSourceAlpha
             lc.sourceAlphaBlendFactor = .one; lc.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             return try! d.makeRenderPipelineState(descriptor: lp)
@@ -379,13 +704,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         return wsum > 1e-12 ? sum / Float(wsum) : rain(p.w)
     }
     /// 層：北・南それぞれ n 枚（緯度 θ のリング＝半径 R sin θ・高さ ±R cos θ）。南の赤道は北と重なるので 1 枚だけ
-    func layerList(_ nIn: Int? = nil) -> [(r: Double, w: Double, col: SIMD3<Float>)] {
+    ///   pick：選んだ球層だけ（「えらんだ球層だけ」の時）。色の表に使う所は全部のまま（番号がずれないように）
+    func layerList(_ nIn: Int? = nil, pick: Bool = false) -> [(r: Double, w: Double, col: SIMD3<Float>)] {
         let n = max(2, nIn ?? st.layers), R = Self.R
         var out: [(Double, Double, SIMD3<Float>)] = []
         for south in [false, true] {
             if (st.hemi == 1 && south) || (st.hemi == 2 && !south) { continue }
             for i in 0..<n {
                 if south && i == n - 1 && st.hemi == 0 { continue }
+                if pick && !st.shellShown(i, south, n) { continue }
                 let th = Self.MIN_THETA + Double(i) / Double(n - 1) * (Double.pi / 2 - Self.MIN_THETA)
                 out.append((R * sin(th), (south ? -1 : 1) * R * cos(th), Self.layerColor(i, n, south)))
             }
@@ -395,8 +722,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
 
     /// 球層の組：レインボーは w の 1 組。4 方向・軸の色は x・y・z・w の 4 組（左は z を落とした x・y・z(w) の 3 組）。
     ///   k は囲む軸（0 x・1 y・2 z・3 w）。軸の色：その軸の色で、赤道に近い層ほど明るく
-    func shellFams(left: Bool) -> [(k: Int, list: [(r: Double, w: Double, col: SIMD3<Float>)])] {
-        let m = st.shellModeNow, L = layerList()
+    func shellFams(left: Bool, pick: Bool = false) -> [(k: Int, list: [(r: Double, w: Double, col: SIMD3<Float>)])] {
+        let m = st.shellModeNow, L = layerList(pick: pick)
         guard (m == 1 || m == 2) && st.coordModel != 6 else { return [(3, L)] }   // なめらか：w の 1 組だけ（4 組を重ねると、ずれた殻の輪郭が見える）
         return (left ? [3, 0, 1] : [3, 0, 1, 2]).map { k in
             (k, m == 1 ? L : L.map { e in
@@ -508,7 +835,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     ///   その厚みの向き（3D）＝ 捨てる向きを層の 3 次元へ写した g の像。そこから見ると、全部の輪が同時に正円になる。左のカメラをそこへなめらかに向ける
     var roundT = -1.0
     func roundViewStep() {
-        let now = ProcessInfo.processInfo.systemUptime, dt = roundT < 0 ? 1.0 / 60 : min(0.1, now - roundT); roundT = now
+        let now = HLClock.now(), dt = roundT < 0 ? 1.0 / 60 : min(0.1, now - roundT); roundT = now
         guard st.roundFollow else { return }                               // ふつうのドラッグで回した後は追いかけない（かたまりの回転は、正円の向きから見ると打ち消されて見えなくなるので）
         func xyz(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(v.x, v.y, v.z) }
         let (_, _, hh) = f3()
@@ -776,7 +1103,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             }
         }
         if lzw == 5 {                                                    // 4D 変身：ふだんは 3D の球（x・y・w）、⇧ の間は右の超球と同じ見え方へ変身。輪は球殻の輪郭（2.5 次元）
-            for (r, w, col) in shellFams(left: true)[0].list {
+            for (r, w, col) in shellFams(left: true, pick: true)[0].list {
                 let Cm: SIMD4<Double> = st.rot4(SIMD4<Double>(0, 0, 0, w / R)), fz: Double = self.d5F(Cm)
                 let cBase: SIMD3<Double> = self.d5(Cm), sC: Double = R * fz, sR: Double = r * fz
                 let C: SIMD3<Double> = cBase * sC
@@ -883,10 +1210,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if !st.axes { addLine(M * SIMD3(0, 0, -R * 1.25), M * SIMD3(0, 0, R * 1.25), SIMD4(0.38, 0.65, 0.98, 0.55)) }
             return
         }
-        for (k, list) in shellFams(left: true) where k != 3 {          // x・y の軸のまわりの輪（Z-W は w の組だけに効かせる）
+        for (k, list) in shellFams(left: true, pick: true) where k != 3 {          // x・y の軸のまわりの輪（Z-W は w の組だけに効かせる）
             for (r, w, col) in list { rings.append(HLRing(a: SIMD4(Float(r), Float(w), Float(tube), k == 0 ? 1 : 2), c: SIMD4(col, 1))) }
         }
-        let wList = shellFams(left: true)[0].list
+        let wList = shellFams(left: true, pick: true)[0].list
         if lzw == 4 || lzw == 6 {                                        // 矢印の傾き：輪の束と同じ向き（目に合わせて 0 へ）
             let k = st.zwEyeNow(), th = atan2(sn, cs)
             zwArrowT = (lzw == 6 ? (st.zwAxis == 2 ? -st.zwSign : st.zwSign) * th : st.zwAxis == 2 ? -th : th) * k   // 両方（新）は z を出す向きの ± で回る向きも変わる
@@ -1056,6 +1383,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// 上の地図（車のナビ）：自分がいつも真ん中で、背景が動く。自分のいる所を 4 次元の手前（w）へ、進む向きを画面の上（y）へ、右を右（x）へ写す。
     ///   ダイブの間だけ。曲がる時に背景がぱっと回らないよう、向きは少しならす
     var naviM: simd_double4x4? = nil, naviR = SIMD4<Double>(0, 0, 0, 0), naviF = SIMD4<Double>(0, 0, 0, 0), naviU = SIMD4<Double>(0, 0, 0, 0), naviLast = -9.0, naviBall = 0.0, naviHole = 0.0, splitVel = 0.0
+    var naviFlash = 0.0                                              // 自分地図：アナ・カタとすれちがう瞬間の線の光（0〜1）
     func xf(_ v0: SIMD4<Double>) -> SIMD4<Double> {
         if let m = naviM ?? ovM { return m * v0 }
         var v = v0
@@ -1070,14 +1398,27 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         tris = []; glass = []; lines = []; ranges = []; rColW = nil
         if st.lonOn { buildRightLon(); return }                         // 経度面（β）は別に作る（緯度の殻の作り方は通らない）
         let smooth = st.coordModel == 6                                  // なめらか：殻を増やして 1 枚ずつ薄く（layersNow）
-        let fams = smooth ? [(k: 3, list: layerList(st.layersNow))] : shellFams(left: false)
+        let fams = smooth ? [(k: 3, list: layerList(st.layersNow))] : shellFams(left: false, pick: true)
+        // 極のまわりの玉：まだ殻の組がない軸（レインボーなら x・y・z）の極のまわりに、アナ星の殻と同じ作りの小さな殻を 1 枚ずつ（極から少しの角度の点の集まり。
+        //   本物の S³ の殻なので、4D の遠近・ダイブ・地図・切り口も殻と同じにかかる）。色はバッチ（極の札）と同じ
+        var famsAll = fams
+        if st.poleBalls && !smooth {
+            let have = Set(fams.map { $0.k }), th = Self.MIN_THETA * max(0.2, st.poleBallK), R = Self.R
+            for k in 0..<3 where !have.contains(k) {
+                let ip = 2 + 2 * k
+                famsAll.append((k: k, list: [(r: R * sin(th), w: R * cos(th), col: poleColor(ip)), (r: R * sin(th), w: -R * cos(th), col: poleColor(ip + 1))]))
+            }
+        }
+        // 1 枚も選んでいない時：入れ物（点の表）だけ 1 枚ぶん作って、描く範囲は空にする
+        let hideAll = famsAll.allSatisfy { $0.list.isEmpty }
+        if hideAll { famsAll = [(k: 3, list: [(r: Self.R, w: 0, col: SIMD3<Float>(0, 0, 0))])] }
         let n = smooth ? st.layersNow : max(2, st.layers), MESH0 = n > 61 ? 12 : n > 31 ? 16 : 24
         // 網目の線はウェブ版と同じ本数（MESH0）。面と線の曲がりは 2 倍に細かく（輪郭がカクカク・ギザギザしないよう）。4 方向・軸の色は殻が 4 倍なので 2 倍まで
         //   M1 モードの地図：曲がりの細かさを半分に（網目の線の本数はそのまま。線の点と面の数が減る）
         let SUB0 = (fams.count > 1 ? 2 : 4) * (heavyHere ? 2 : 1)
-        let SUB = overview && st.m1Mode ? max(1, SUB0 / 2) : SUB0, M = MESH0 * SUB, M1 = M + 1, per = M1 * M1   // 光を頂点で計算するので、網目は 4 倍に細かく（照り返しがなめらか）
+        let SUB = overview && (m1Here || mini) ? max(1, SUB0 / 2) : SUB0, M = MESH0 * SUB, M1 = M + 1, per = M1 * M1   // 光を頂点で計算するので、網目は 4 倍に細かく（照り返しがなめらか）
         rMesh = M; rSub = SUB
-        let L = fams.flatMap { $0.list }, layerK = fams.flatMap { f in f.list.map { _ in f.k } }
+        let L = famsAll.flatMap { $0.list }, layerK = famsAll.flatMap { f in f.list.map { _ in f.k } }
         // 元の 4D の点（網目の並びは three.js の SphereGeometry と同じ：極が上下＝y、地球儀のように緯線が横に並ぶ。ウェブ版と同じ見た目）
         // 設定（@Published）は 頂点の輪の外で 1 度だけ読む：頂点ごとに読むと 1 回 約 1 µs かかり、50 万頂点で 0.5 秒
         //   （新しい窓の最初の 1 コマ＝ダイブの出入りで固まっていた）。sin・cos も輪の外で表にする（同じ式・同じ順のかけ算なので、値は 1 ビットも変わらない）
@@ -1086,7 +1427,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             var base = [SIMD4<Float>](); base.reserveCapacity(L.count * (M + 1) * (M + 1))
             let cph: [Double] = (0...M).map { cos(Double($0) / Double(M) * 2 * .pi) }
             let sph: [Double] = (0...M).map { sin(Double($0) / Double(M) * 2 * .pi) }
-            for (k, list) in fams { for (r, w, _) in list { for i in 0...M {
+            for (k, list) in famsAll { for (r, w, _) in list { for i in 0...M {
                 let th = Double(i) / Double(M) * .pi, sT = sin(th), cT = cos(th)
                 let fy = Float(r * cT), fw = Float(w)
                 for j in 0...M {
@@ -1101,40 +1442,83 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         let base = points(M)
         // 網目の線は面の 2 倍に細かく（ダイブで寄ると線の折れ目が見える。面はなめらかなので細かくしない）。地図は小さく、ヘビーは面ごと細かいので、そのまま
         //   M1 モード：大きな画面も線の曲がりは面と同じ細かさ（線の本数・並び・色はそのまま。面はそのままなので光の照り返しは変わらない）
-        let WK = overview || heavyHere || st.m1Mode ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
-        let baseW = WK == 1 ? base : points(WM)
+        // 地図の線をあらく（ノーマルモードの地図だけ）：線の曲がりのつなぎを半分に。線の本数・並び・色、面のこまかさはそのまま
+        let mh = overview && !m1Here && st.mapWireHalf && M % 2 == 0 && SUB % 2 == 0
+        let WK = overview || heavyHere || m1Here || (st.wireHalfNow && side == .right) ? 1 : 2, WM = mh ? M / 2 : M * WK, W1 = WM + 1, WS = mh ? SUB / 2 : SUB * WK
+        let baseW = WM == M ? base : points(WM)
         rMeshW = WM
+        // ダイブの線を半分：線の本数も 1 本おきに（緯線・経線・斜めの升を 2 倍の大きさで。織物の見た目はそのまま、目が縦横 2 倍）
+        let LS = WS * ((st.wireHalfNow || st.m1Mode) && side == .right && (WM / WS) % 2 == 0 && (overview || !st.wireLOD) ? 2 : 1); rLineK = LS / WS   // 地図も同じ（そろえる）。M1 モードはいつも半分。遠くだけ半分の時のダイブは全部の本数（描く時に遠くを間引く）
         // つなぎ方：層ごとに「三角形」→「線（緯線・経線・升目の斜め）」。three.js の網目は三角形の辺を全部描くので、升目ごとに (i, j) → (i+1, j+1) の斜めが入る（織物のような見た目）
         // ポリゴンカットは網目を全部作って、シェーダーが殻の経度で画素ごとに切る（物体に固定と同じ。真ん中は押した時の手前の経度）
         var idx = [UInt32](), idxW = [UInt32]()
+        var cullTmp: [Int: CullLayer] = [:]
+        let nMain = fams.reduce(0) { $0 + $1.list.count }                 // ここから先は極のまわりの玉
         for li in 0..<L.count {
             let o = UInt32(li * per), g0 = idx.count
-            for i in 0..<M { for j in 0..<M {
-                let k = UInt32(i * M1 + j) + o, d = UInt32(M1)
-                idx += [k, k + d, k + d + 1, k, k + d + 1, k + 1]
+            // 極のまわりの玉は小さいので、面も線の曲がりも 1 つおきの点だけでつなぐ（点・三角が 1/4。網目の線の本数と並びはそのまま）。
+            //   点の並び（per）は殻と同じなので、シェーダーの升の数え方・光の向き（となりの点）はそのまま使える
+            let ball = li >= nMain, fs = ball && M % 2 == 0 ? 2 : 1, ws = ball && WM % 2 == 0 && LS % 2 == 0 ? 2 : 1
+            for i in stride(from: 0, to: M, by: fs) { for j in stride(from: 0, to: M, by: fs) {
+                let k = UInt32(i * M1 + j) + o, d = UInt32(M1 * fs), f = UInt32(fs)
+                idx += [k, k + d, k + d + f, k, k + d + f, k + f]
             } }
-            let oW = UInt32(li * W1 * W1), l0 = idxW.count
-            for i in stride(from: 0, through: WM, by: WS) { for j in 0..<WM { let k = UInt32(i * W1 + j) + oW; idxW += [k, k + 1] } }
-            for j in stride(from: 0, to: WM, by: WS) { for i in 0..<WM { let k = UInt32(i * W1 + j) + oW; idxW += [k, k + UInt32(W1)] } }
-            for i in stride(from: 0, to: WM, by: WS) { for j in stride(from: 0, to: WM, by: WS) { for s in 0..<WS {
-                let k = UInt32((i + s) * W1 + j + s) + oW; idxW += [k, k + UInt32(W1) + 1]
+            let oW = UInt32(li * W1 * W1), l0 = idxW.count, wsU = UInt32(ws)
+            for i in stride(from: 0, through: WM, by: LS) { for j in stride(from: 0, to: WM, by: ws) { let k = UInt32(i * W1 + j) + oW; idxW += [k, k + wsU] } }
+            for j in stride(from: 0, to: WM, by: LS) { for i in stride(from: 0, to: WM, by: ws) { let k = UInt32(i * W1 + j) + oW; idxW += [k, k + UInt32(W1) * wsU] } }
+            for i in stride(from: 0, to: WM, by: LS) { for j in stride(from: 0, to: WM, by: LS) { for s in stride(from: 0, to: LS, by: ws) {
+                let k = UInt32((i + s) * W1 + j + s) + oW; idxW += [k, k + (UInt32(W1) + 1) * wsU]
             } } }
             var ax = SIMD4<Double>(repeating: 0), ex = SIMD4<Double>(repeating: 0); ax[layerK[li]] = 1; ex[layerK[li] == 0 ? 1 : 0] = 1
             ranges.append((g0..<idx.count, l0..<idxW.count, ax * (L[li].w / Self.R), ax * (L[li].w / Self.R) + ex * (L[li].r / Self.R)))
+            // 画面の外の網目を描かない（ダイブ）の用意：区画 8×8 の見本の点（角・辺のまん中・まん中）と、面・線の続き
+            do {
+                let cr = L[li].r, cw = L[li].w, kk = layerK[li]
+                var pts = [SIMD4<Double>](); pts.reserveCapacity(64 * 9)
+                for bi in 0..<8 { for bj in 0..<8 { for a in 0...2 { for b in 0...2 {
+                    let th = (Double(bi) + Double(a) / 2) / 8 * .pi, ph = (Double(bj) + Double(b) / 2) / 8 * 2 * .pi
+                    var v = SIMD4<Double>(-cr * sin(th) * cos(ph), cr * cos(th), cr * sin(th) * sin(ph), cw)
+                    if poleZ { v = SIMD4<Double>(v.x, -v.z, v.y, v.w) }
+                    if kk != 3 { let t = v[kk]; v[kk] = v[3]; v[3] = t }
+                    pts.append(v)
+                } } } }
+                var fr = [SIMD3<Int32>]()
+                if fs == 1 {
+                    for i in 0..<M { let ti = i * 8 / M; for bj in 0..<8 { let j0 = bj * M / 8, j1 = (bj + 1) * M / 8; if j1 > j0 { fr.append(SIMD3<Int32>(Int32(g0 + (i * M + j0) * 6), Int32((j1 - j0) * 6), Int32(ti * 8 + bj))) } } }
+                } else {                                                    // 玉（1 つおき）：あらい升の並びで区画ごとにまとめる
+                    let Mc = M / fs
+                    for ic in 0..<Mc { let ti = ic * fs * 8 / M; for jc in 0..<Mc {
+                        let t = Int32(ti * 8 + jc * fs * 8 / M), st0 = Int32(g0 + (ic * Mc + jc) * 6)
+                        if let last = fr.last, last.z == t, last.x + last.y == st0 { fr[fr.count - 1].y += 6 } else { fr.append(SIMD3<Int32>(st0, 6, t)) }
+                    } }
+                }
+                var wrn = [SIMD3<Int32>](), p = l0
+                while p + 1 < idxW.count {
+                    let loc = Int(idxW[p] - oW), t = min(7, (loc / W1) * 8 / WM) * 8 + min(7, (loc % W1) * 8 / WM)
+                    if let last = wrn.last, Int(last.z) == t, Int(last.x + last.y) == p { wrn[wrn.count - 1].y += 2 } else { wrn.append(SIMD3<Int32>(Int32(p), 2, Int32(t))) }
+                    p += 2
+                }
+                cullTmp[g0] = CullLayer(pts: pts, face: fr, wire: wrn)
+            }
         }
-        let thin: Float = fams.count > 1 ? (st.shellModeNow == 1 ? 0.45 : 0.6) : 1   // 4 組重なるので 1 枚ずつ薄く（白っぽく埋まらないように）
+        // 4 組重なるので 1 枚ずつ薄く（白っぽく埋まらないように）。えらんだ球層だけの時は、少ないほど ふつうの濃さへ戻す（淡くて見えなくならないように）
+        let few: Float = st.pickNow && !smooth ? max(0, 1 - Float(fams[0].list.count) / Float(max(1, st.pickCount))) : 0
+        let thin0: Float = fams.count > 1 ? (st.shellModeNow == 1 ? 0.45 : 0.6) : 1, thin: Float = thin0 + (1 - thin0) * few
         // 4 方向レインボー：極に近い殻（赤・紫など）ほど濃く、赤道に近い殻ほど薄く。描く順も、極に近い殻をあとに（上に重ねる）。
         //   真ん中の緑・水色に埋もれず、極の色が前に浮き出る（殻の形と場所はそのまま）
         func poleK(_ w: Double) -> Double { smoothstep(0.1, 0.9, abs(w) / Self.R) }
         let four = fams.count > 1 && st.shellModeNow == 1
         // 赤の殻（アナ星の入っている殻とその外）だけ濃く：外の橙・黄の殻が重なっても、赤が赤く見えるように
-        let cols = L.map { SIMD4<Float>($0.col, four ? thin * Float(0.2 + 1.7 * poleK($0.w)) : thin * (fams.count != 1 || smooth ? 1 : $0.w / Self.R > 0.97 ? 2.4 : $0.w / Self.R > 0.9 ? 1.5 : 1)) }
+        func fourK(_ w: Double) -> Float { let k = Float(0.2 + 1.7 * poleK(w)); return k + (max(1, k) - k) * few }
+        let cols = L.map { SIMD4<Float>($0.col, four ? thin * fourK($0.w) : thin * (fams.count != 1 || smooth ? 1 : $0.w / Self.R > 0.97 ? 2.4 : $0.w / Self.R > 0.9 ? 1.5 : 1)) }
         if four { ranges = ranges.indices.sorted { poleK(L[$0].w) < poleK(L[$1].w) }.map { ranges[$0] } }
         rBase = base.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rCol = cols.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max(16, $0.count), options: .storageModeShared) }
-        rIdx = idx.isEmpty ? nil : idx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        rBaseW = WK == 1 ? rBase : baseW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        cullL = [:]; rIdx = idx.isEmpty ? nil : idx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        rBaseW = WM == M ? rBase : baseW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rIdxW = idxW.isEmpty ? nil : idxW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        cullL = cullTmp
+        if hideAll { ranges = []; cullL = [:] }
     }
     /// 座標の面（β。ウェブ版の 3D モデルと同じ）：緯度（w 一定の殻）・経度（アナ極・カタ極を通る大きな球面。a・z・w の張る球面を φ ＝ 0〜180° に並べる。
     ///   1 枚が反対向きの経度面 2 枚ぶん）・円錐（xyz での極角 θ が一定の面。アナ・カタを通る）を、選んだ組み合わせで。
@@ -1151,7 +1535,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             return SIMD3<Float>(Float(r + m), Float(g + m), Float(b + m))
         }
         if cm == 2 || cm == 4 {                                          // 緯度：今の殻と同じ形・色
-            for (r, w, col) in wl {
+            let wp = (shellFams(left: false, pick: true).first { $0.k == 3 }?.list) ?? wl
+            for (r, w, col) in wp {
                 let a: Float = w / R > 0.97 ? 2.4 : w / R > 0.9 ? 1.5 : 1
                 surfs.append(({ th, ph in SIMD4(-r * sin(th) * cos(ph), r * cos(th), r * sin(th) * sin(ph), w) }, SIMD4(col, a),
                               SIMD4(0, 0, 0, w / R), SIMD4(r / R, 0, 0, w / R)))
@@ -1191,9 +1576,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         }
         let base = points(M)
         //   M1 モード：大きな画面も線の曲がりは面と同じ細かさ（線の本数・並び・色はそのまま。面はそのままなので光の照り返しは変わらない）
-        let WK = overview || heavyHere || st.m1Mode ? 1 : 2, WM = M * WK, W1 = WM + 1, WS = SUB * WK
-        let baseW = WK == 1 ? base : points(WM)
+        // 地図の線をあらく（ノーマルモードの地図だけ）：線の曲がりのつなぎを半分に。線の本数・並び・色、面のこまかさはそのまま
+        let mh = overview && !m1Here && st.mapWireHalf && M % 2 == 0 && SUB % 2 == 0
+        let WK = overview || heavyHere || m1Here || (st.wireHalfNow && side == .right) ? 1 : 2, WM = mh ? M / 2 : M * WK, W1 = WM + 1, WS = mh ? SUB / 2 : SUB * WK
+        let baseW = WM == M ? base : points(WM)
         rMeshW = WM
+        // ダイブの線を半分：線の本数も 1 本おきに（緯線・経線・斜めの升を 2 倍の大きさで。織物の見た目はそのまま、目が縦横 2 倍）
+        let LS = WS * ((st.wireHalfNow || st.m1Mode) && side == .right && (WM / WS) % 2 == 0 && (overview || !st.wireLOD) ? 2 : 1); rLineK = LS / WS   // 地図も同じ（そろえる）。M1 モードはいつも半分。遠くだけ半分の時のダイブは全部の本数（描く時に遠くを間引く）
         var idx = [UInt32](), idxW = [UInt32]()
         for k in 0..<T {
             let o = UInt32(k * per), g0 = idx.count
@@ -1202,15 +1591,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 idx += [q, q + d, q + d + 1, q, q + d + 1, q + 1]
             } }
             let oW = UInt32(k * W1 * W1), l0 = idxW.count
-            for i in stride(from: 0, through: WM, by: WS) { for j in 0..<WM { let q = UInt32(i * W1 + j) + oW; idxW += [q, q + 1] } }
-            for j in stride(from: 0, to: WM, by: WS) { for i in 0..<WM { let q = UInt32(i * W1 + j) + oW; idxW += [q, q + UInt32(W1)] } }
+            for i in stride(from: 0, through: WM, by: LS) { for j in 0..<WM { let q = UInt32(i * W1 + j) + oW; idxW += [q, q + 1] } }
+            for j in stride(from: 0, to: WM, by: LS) { for i in 0..<WM { let q = UInt32(i * W1 + j) + oW; idxW += [q, q + UInt32(W1)] } }
             ranges.append((g0..<idx.count, l0..<idxW.count, surfs[k].c, surfs[k].e))
         }
         let cols = surfs.map { $0.col }
         rBase = base.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rCol = cols.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max(16, $0.count), options: .storageModeShared) }
-        rIdx = idx.isEmpty ? nil : idx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        rBaseW = WK == 1 ? rBase : baseW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        cullL = [:]; rIdx = idx.isEmpty ? nil : idx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        rBaseW = WM == M ? rBase : baseW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rIdxW = idxW.isEmpty ? nil : idxW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
     }
     /// 正 120 胞体：1200 本の辺を S³ の上の大円の弧として（8 つに区切って）。網目と同じシェーダーで描くので、4D 回転・遠近・ダイブもそのまま。
@@ -1294,7 +1683,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         ranges = [(0..<fidx.count, 0..<idxW.count, SIMD4<Double>(repeating: 0), SIMD4<Double>(1, 0, 0, 0))]
         rBase = fpts.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rCol = fcols.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max(16, $0.count), options: .storageModeShared) }
-        rIdx = fidx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        cullL = [:]; rIdx = fidx.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rBaseW = pts.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         rColW = cols.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max(16, $0.count), options: .storageModeShared) }
         rIdxW = idxW.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
@@ -1378,6 +1767,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var sndPass = PolePass(), sndLayer: Int? = nil, sndSwing = 0.0, sndPos: SIMD4<Double>?, sndSpeed = 0.0, sndFwd: SIMD4<Double>?, sndTurn = 0.0, sndPulseT = ProcessInfo.processInfo.systemUptime
     /// オートカメラ：ゆっくり周りを漂う（40 秒・27 秒の波）＋曲がる時は外側へ回り込む（曲がる道すじと尾が見えるように）。ズーム中だけ
     var acFwd: SIMD4<Double>?, acTurn = 0.0, acTurnU = 0.0, acVert = 0.0
+    /// ショーカメラ C（広角）の揺れ止め：きつい曲がりが続く道（バレルロール・宙返り）の時だけ、自動で効く（0〜1）。
+    ///   steadyKap：進んだ道のりでならした曲がりの強さ（1 ÷ 半径。大円は 0）、steadyRate：向きが変わる速さ（ラジアン／秒）、steadyL：ならした向きの 1 段目
+    var steadyK = 0.0, steadyKap = 0.0, steadyRate = 0.0, steadyPos: SIMD4<Double>?, steadyL: SIMD4<Double>?, lagPos: SIMD4<Double>?
+    static var steadyOff = false                                        // 確かめ用：揺れ止めなしとくらべる
     /// 彗星の速さ（S³ の上で 1 秒に進む角度をならして、0〜1 に）
     var csPos: SIMD4<Double>?
     /// 空気とコースター：毎コマ、彗星の今の速さと曲がり方を風にして解き、音とカメラへ渡す
@@ -1387,6 +1780,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     ///   （ターンを後ろから見せる。曲がり終えて 1 秒は続ける）。まっすぐな所は 4.5 秒ごとに：斜め右上（傾ける）→ 右の真横 → 真上の近く → 斜め左上（傾ける）→ 左の真横 → 高く引いた全体 → 低い斜め後ろ → 後ろ。
     ///   返り値は、オートカメラの左右・見下ろしの目標（三人称の基本の角度からのずれ）と、距離の倍率
     var showIdx = 0, showT = 0.0, showHold = 0.0, showDistT = 1.0, showRollT = 0.0, showFrameT = SIMD2<Double>(0, 0)
+    /// ショーカメラ C（広角ダイナミック）：今の動き・その経過・次までの長さ・ぐるっと回る角度・回る向き
+    var wideIdx = -1, wideT = 0.0, wideLen = 8.0, wideOrbit = 0.0, wideSg = 1.0
+    /// ショーカメラ C：交差の中か・最近使った動き・回る速さ・距離と見下ろしのゆらぎ
+    var widePoleIn = false, wideHist: [Int] = [], wideSpd = 0.08, wideJd = 1.0, wideJp = 1.0
     // 演出 AI の覚え：先回りしている構図・そのカーブの種類・抜けてから戻るまで・最近使った構図
     var sdV = 0.0, sfV = SIMD2<Double>(0, 0)                       // 視点のばねの速さ（距離・彗星の置き場所）
     var camQ = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), camW = SIMD3<Double>(0, 0, 0)   // 四元数のカメラ：今の向きと、回る速さ（角速度）
@@ -1423,8 +1820,18 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static var keepK: Double? = nil                           // プロキシの前の細かさ
     var ownerForTest: Bool { ownerRole }   // 全体像を 3D の球の場所に出している時は、全体像が受け持つ
     func draw(in view: MTKView) {
+        if overview, let w = wantRemake, Self.mapMS(st) != msHere { wantRemake = nil; w(); return }   // 地図：M1 モードの切りかえでマルチサンプルの数が変わった
+        if vrrGate {                                                     // 可変の画面で本物の 60：予定より半刻み以上早い合図は描かない
+            let now = CACurrentMediaTime(), half = 0.5 / Double(max(60, maxFPS)), per = 1.0 / 60
+            if now < gateDue - half { return }
+            gateDue = now - gateDue > per ? now + per : gateDue + per
+        }
+        if mainPane { layTrack(view); Self.mainCalls += 1; Self.mainPref = view.preferredFramesPerSecond; Self.mainEven = evenOn ? evenAim : 0 }
+        // ヌルヌル作戦：地図は自分の合図では描かない（大きな窓が描き終わった直後に描かせる）
+        if overview && !mini && !mapOnly && !Self.driving && Self.mainLive && CACurrentMediaTime() - Self.mainT < 0.25 { mapView = view; mapSeenT = CACurrentMediaTime(); Self.mapRs.add(self); return }
         let t0 = CACurrentMediaTime()
         drawBody(in: view)
+        if mainPane { mainAfter(view) }
         if HyperLabState.swapLogOn {
             let kind = mapOnly ? "地図窓" : overview ? (ovMotion ? "下の地図" : "自分地図") : diveWipe ? (wipeFirst ? "1人称" : "ダイブ画面") : side == .left ? "左の球" : "右の超球"
             HyperLabState.swapNote("描く" + kind, since: t0)
@@ -1432,13 +1839,20 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if Self.labelN > 0 { HyperLabState.swapNotes.append(String(format: "文字の絵 %d 個 %.0f", Self.labelN, Self.labelMs)); Self.labelN = 0; Self.labelMs = 0 }
         }
     }
+    static var fireTagT = -9.0
+    static var lodPlain = false                                         // 検査で見くらべる：遠くの線を半分にした時の、明るさのおぎないなし（前の描き方）
     func drawBody(in view: MTKView) {
         let t0 = CACurrentMediaTime()
         // 一時停止：自動の動きは進めず、絵が変わる時（ダイブ・手で回した・大きさ・パネルよけ）だけ描く。ほかは前の絵のまま
         let paused = HyperLabState.pauseNow && !VideoExport.shared.rendering
         if paused {
+            if !mapOnly {                                                // 花火：止めたあとに打ち上げた分は飛ばす。札はいつもの係が休んでいるので、ここで書きかえる
+                st.tickFirePaused()
+                st.tickRide()
+                if t0 - Self.fireTagT >= 0.1 { Self.fireTagT = t0; st.pushFireTag() }
+            }
             let sg = [Double(st.version), st.diveT, Double(view.drawableSize.width), Double(view.drawableSize.height), st.paneDive ? 1 : 0, st.paneCover, st.diveOn ? 1 : 0, st.rightCover, coverK]
-            let busy = st.diveT != (st.diveOn ? 1 : 0) || st.paneBusy || abs(coverK - (mainPane ? max(0, min(0.6, st.rightCover)) : 0)) > 1e-4
+            let busy = st.diveT != (st.diveOn ? 1 : 0) || st.paneBusy || (wideNow && abs(wideK - (st.wideOn ? 1 : 0)) > 1e-4) || abs(coverK - (mainPane ? max(0, min(0.6, st.rightCover)) : 0)) > 1e-4
             if sg == pauseSig && !busy { lastT = t0; return }
             pauseSig = sg
         }
@@ -1497,13 +1911,61 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 fpsN = 0; fpsT = now; fpsSkip = 0
                 Self.m1ModeNow = st.m1Mode; Self.flushPaneLog(fps: f)
                 let m1 = HyperLabState.m1On, m1G = M1Burn.total() * Double(HyperLabState.m1K), mem = Self.footprintGB()
+                Self.presLock.lock(); let pall = Self.presT; Self.presT = [:]; Self.presLock.unlock()
+                // 記録：窓ごとのコマの間かく（画面に出た時刻の差）の平均・ゆれ（標準偏差）・つっかえ（ふつうの 1.5 倍より長い間）
+                Self.jitLine = pall.sorted { $0.key < $1.key }.compactMap { (pn, pt) -> String? in
+                    guard pt.count >= 4 else { return nil }
+                    let d = (1..<pt.count).map { pt[$0] - pt[$0 - 1] }, mean = d.reduce(0, +) / Double(d.count)
+                    let sd = sqrt(d.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(d.count)), med = d.sorted()[d.count / 2]
+                    return String(format: "%@ %.1f ms ±%.1f・つっかえ %d", pn, mean * 1000, sd * 1000, d.filter { $0 > med * 1.5 }.count)
+                }.joined(separator: "｜") + (Self.mapStagger ? "【地図を交互に】" : "")
+                    + String(format: "｜大きな窓：呼ばれた %d 回・ねらい %d・動き %d%@", Self.mainCalls, Self.mainPref, Self.mainEven, CACurrentMediaTime() < Self.yieldUntil ? "【地図がゆずる】" : "")
+                Self.mainCalls = 0
+                // 画面に出た速さ：大きな窓（右・ダイブ・左の球）と地図を分けて、それぞれいちばん遅い窓（止まって 1 秒 10 コマに落とした窓は、ほかに窓があれば数えない）
+                var real = "", big = (n: "", fps: 1e9, gap: 0.0), mp = (n: "", fps: 1e9, gap: 0.0)
+                for (pn, pt) in pall where pt.count >= 2 {
+                    var gm = 0.0; for i in 1..<pt.count { gm = max(gm, pt[i] - pt[i - 1]) }
+                    let pf = Double(pt.count - 1) / max(0.001, pt.last! - pt.first!)
+                    let isMap = pn.contains("地図")
+                    if isMap { if pf < mp.fps && (pf >= 20 || mp.fps >= 1e8) { mp = (pn, pf, gm) } }
+                    else if pf < big.fps && (pf >= 20 || big.fps >= 1e8) { big = (pn, pf, gm) }
+                }
+                if big.fps < 1e8 { real += String(format: "\n画面に出た：%@ %.0f fps（いちばん長い間 %.0f ms）", big.n, big.fps, big.gap * 1000) }
+                if mp.fps < 1e8 { real += String(format: big.fps < 1e8 ? "｜地図 %.0f fps" : "\n画面に出た：地図 %.0f fps", mp.fps) }
+                // 右下の 2 行：本編（ダイブ中はダイブ、それ以外は 4D 球）と地図の「今/最大」。今は直前 1 秒の平均（画面に出た枚数）、最大は その窓のねらい
+                Self.presLock.lock(); let aims = Self.paneAim; Self.presLock.unlock()
+                func rate(_ names: [String]) -> (now: Double, aim: Int, gap: Double)? {
+                    var best: (now: Double, aim: Int, gap: Double)?
+                    for pn in names { guard let pt = pall[pn], pt.count >= 2 else { continue }
+                        var gm = 0.0; for i in 1..<pt.count { gm = max(gm, pt[i] - pt[i - 1]) }
+                        let pf = Double(pt.count - 1) / max(0.001, pt.last! - pt.first!), a = aims[pn] ?? aim
+                        if best == nil || pf < best!.now { best = (pf, a, gm) } }
+                    return best
+                }
+                let mainR = rate([diveNowName()]), mapR = rate(["自分地図", "下の地図", "地図の写し"])
+                var perTxt = ""
+                if let m = mainR { perTxt = String(format: "本編 %.0f/%d", m.now, m.aim) }
+                if let m = mapR { perTxt += (perTxt.isEmpty ? "" : "・") + String(format: "地図 %.0f/%d", m.now, m.aim) }
+                let gapMs = (mainR?.gap ?? mapR?.gap ?? 0) * 1000
+                // 地図優先（ノーマルモード・少しだけ）：地図が 30（ねらいが低ければ その値）に届かず、本編が 40 より速い時は、本編の上限を 1 秒ごとに 4 ずつ下げる（40 まで）。
+                //   地図に余裕が戻ったら 5 ずつ戻す
+                if !st.m1Mode, let mp = mapR {
+                    let want = Double(min(30, mp.aim)), mn = mainR?.now ?? 0
+                    if mp.now < want - 2 && mn > 41 { Self.mainCap = max(40, min(Self.mainCap, Int(mn.rounded())) - 4) }
+                    else if mp.now >= want + 4 && Self.mainCap < 999 { Self.mainCap += 5; if Self.mainCap >= maxFPS { Self.mainCap = 999 } }
+                } else { Self.mainCap = 999 }
                 if st.m1Mode {                                                // M1 モード：中の大きさを 30 fps に合わせて自動で
                     let g = m1 ? m1G : st.gpuL + st.gpuR
-                    if g > 28 { Self.m1Auto = Self.m1Cap * 0.9 } else if g > 0 && g < 22 && Self.m1Cap < 1 { Self.m1Auto = min(1, Self.m1Cap / 0.9) }
+                    let lk = Self.lockNow, gAll = m1 ? g : max(g, Self.gpuBusy / Double(max(1, f)))
+                    let gHi = lk ? 28.5 : 28, gLo = lk ? 21.0 : 22   // 30 ぴったりの時は、35〜40 fps ぶんの力で描く（窓ぜんぶで 1 コマ 28.5 ms まで）
+                    if gAll > gHi || (f > 0 && f < 29 && !lowFPS && aim >= 29) { Self.m1Auto = Self.m1Cap * 0.9 } else if gAll > 0 && gAll < gLo && Self.m1Cap < 1 { Self.m1Auto = min(1, Self.m1Cap / 0.9) }
                 } else { Self.m1Auto = 0 }
+                let ownN = paneName                                           // 1 行めの fps は、この窓（持ち主）の数
+                let dynTag = Self.dynAny ? "・走る間 75%" : ""                   // 走る間の自動で、大きな窓を下げている間
                 DispatchQueue.main.async { [st] in
-                    st.stats.text = m1 ? String(format: "M1 のつもり %d fps・画質 %.0f%%\nGPU %.1f ms（×4）・メモリ %.1f GB", f, HyperLabState.renderK * Self.m1Cap * 100, m1G, mem)
-                        : String(format: "%d fps（ねらい %d%@）・画質 %.0f%%\nGPU %.1f＋%.1f ms", f, aim, vtag, HyperLabState.renderK * 100, st.gpuL, st.gpuR)
+                    st.stats.text = m1 ? String(format: "M1 のつもり %d fps・画質 %.0f%%\nGPU %.1f ms（×4）・メモリ %.1f GB", f, HyperLabState.renderK * Self.m1Cap * 100, m1G, mem) + real
+                        : perTxt.isEmpty ? String(format: "%@ %d fps（ねらい %d%@）・画質 %.0f%%%@\nGPU %.1f＋%.1f ms", ownN, f, aim, vtag, HyperLabState.renderK * 100, dynTag, st.gpuL, st.gpuR) + real
+                        : String(format: "%@ fps%@\nGPU %.1f＋%.1f ms・最長 %.0f ms・画質 %.0f%%%@", perTxt, vtag.isEmpty ? "" : "（可変）", st.gpuL, st.gpuR, gapMs, HyperLabState.renderK * 100, dynTag) + real
                 }
             }
         }
@@ -1525,14 +1987,22 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let sameSize = view.drawableSize == mapSize
             if sameSize { mapOdd.toggle() } else { mapOdd = false }
             if HyperLabState.mapSkipNow(on: st.mapHalf, heavy: now < HyperLabState.mapHalfUntil, calm: mapCalm, odd: mapOdd, since: now - mapDrawT) { return }
+            // 見せ場の優先（ノーマルモード）：赤玉・紫玉の交差（上の地図が大きくなる間）は、下の地図を 1 コマおきにして、ダイブ画面と自分地図を毎コマに
+            if st.mapYield && now < Self.yieldUntil && !mini && mapOdd != ovMotion && now - mapDrawT < 0.1 { return }   // ダイブにゆずる（自分地図と下の地図はかわりばんこ）
+            if Self.driving && Self.mapStagger { if (Self.driveTick + driveIdx) % 2 == 1 { return } }   // ヌルヌル作戦：間に合わない間は、地図を交互に休ませる（動きの計算は済ませてから）
+            else if ovMotion && !st.m1Mode && st.hlPrio && st.splitP > 0 && mapOdd && now - mapDrawT < 0.1 { return }
             mapDrawT = now; mapSize = view.drawableSize
         }
         if side == .left {
             guard let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
-            renderLeft(cb, into: dr.texture); timeGPU(cb); cb.present(dr); cb.commit(); m1Ballast(); return
+            renderLeft(cb, into: dr.texture); timeGPU(cb); presentTracked(cb, dr); cb.commit(); m1Ballast(); return
         }
         guard let rpd = view.currentRenderPassDescriptor, let dr = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
-        if Self.fxNow && fxDraw(cb, rpd, dr.texture) {
+        dynStep(); if mainPane { Self.dynAny = dynOn }
+        if st.dynRes && mainPane && !dynOn && !Self.fxNow && CACurrentMediaTime() - Self.laySizeT > 1.2 { fxPrep(dr.texture.width, dr.texture.height) }   // 走る間の自動：引きのばしの用意を先に（下げる瞬間に作るとガクッとなる）。窓の大きさが変わった直後は作らない（重い）
+        labelLater.removeAll(); labelDefer = (fxHere || dvT > 0) && !wideNow
+        defer { labelDefer = false }
+        if fxHere && fxDraw(cb, rpd, dr.texture) {
         } else if dvT > 0 {
             // ダイブの間：マルチサンプルの絵を別の絵（mirTex）にまとめてから、鏡を広げて画面へ
             let W = dr.texture.width, H = dr.texture.height
@@ -1544,12 +2014,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             rpd.colorAttachments[0].resolveTexture = mt
             guard let e = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
             encodeWith(cb, e, view.drawableSize); e.endEncoding()
+            cardGrab(cb, mt)
             mirrorPass(cb, mt, dr.texture)
         } else {
             mirTex = nil
             guard let e = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
             encodeWith(cb, e, view.drawableSize); e.endEncoding()
         }
+        drawLabelsLater(cb, dr.texture, fade: true)
+        drawMini(cb, dr.texture)
         resolvePass(cb, view, dr.texture)
         if mainPane && st.paneBusy && HyperLabState.swapLogOn {   // 確かめ用：シースルーを描いたか（描けない時はその理由）を、寄りの記録へ
             var why = st.paneSeeA <= 0 ? "濃さ0" : Self.seeView == nil ? "窓なし" : (Self.seeView?.bounds.width ?? 0) <= 1 ? "幅0" : "描く"
@@ -1571,7 +2044,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if ev.drawableSize != want { ev.drawableSize = want }
             if let ed = (ev.layer as? CAMetalLayer)?.nextDrawable(), seeRender(cb, ed.texture, Int(want.width), Int(want.height), rw: Double(view.bounds.width), rh: Double(view.bounds.height), lw: Double(bw), gap: Self.seeGap, b: st.paneSeeB) { cb.present(ed) }
         }
-        timeGPU(cb); cb.present(dr); cb.commit(); m1Ballast()
+        if mainPane { panoStep(cb) }                                     // 360° の光のはがき：打ち上げの後の 6 コマで、まわりを 1 面ずつ撮る
+        timeGPU(cb); presentTracked(cb, dr); cb.commit(); m1Ballast()
         if !overview && !diveWipe && side == .right && !mapOnly { Self.liveMain = self; Self.liveRightW = Double(view.bounds.width) }   // 右の画面の幅（点）：書き出しの文字を画面と同じ割合にする
         if (VideoExport.shared.recording || VideoExport.shared.keepLast || VideoExport.shared.armed) && !overview && !diveWipe && !mapOnly, let f = recordFrame() { VideoExport.shared.capture(f) }   // 記録している間・直前 1 分を覚える間：この画面の動きを 1 コマずつ覚える（描き直すのは止めたあと）
     }
@@ -1590,7 +2064,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var exBall: HyperLabRenderer?
     /// 書き出し：さんぽの景色を、記録したさんぽのカメラで w×h に描いた絵（さんぽの窓と同じ描き方。カメラは描く間だけ借りて戻す）
     var exWalkTex: MTLTexture?
-    var liveT = 0.0
+    var liveT = 0.0, angT = 0.0
     /// 角度の読みを 0.5 秒ごとに（変わった時だけ。表示を変えるたびに窓の並べ直しが走るので、少なめに）
     var coordT = 0.0, coordP: SIMD4<Double>?, coordSpd = 0.0
     var livePass = PassCaption()
@@ -1613,6 +2087,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             } else { coordP = nil }
             coordT = now
             if cs != st.live.coords { st.live.coords = cs }
+            st.pushFireTag()                                               // 花火の札
             // 色の配合の札（なめらか）：自分のいる所を 0.005 きざみで（変わった時だけ書きかえる）
             if st.coordModel == 6 && st.mixOn && st.walk, let w = (wsrc)?() {
                 let q = SIMD4<Double>((w.pos.x * 200).rounded() / 200, (w.pos.y * 200).rounded() / 200, (w.pos.z * 200).rounded() / 200, (w.pos.w * 200).rounded() / 200)
@@ -1632,7 +2107,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         // 左下の向きの札：つまみの帯が出ている間は毎コマ、ふだんは半秒ごと
         //   6 つ：W-X・W-Y・W-Z・X-Y と、3D のカメラの Y-Z（縦）・X-Z（横）
         let angNow: [Double] = [st.wxDeg, st.wyDeg, st.wzDeg, st.yaw * 180 / .pi, HyperLabState.norm(st.viewPitch) * 180 / .pi, HyperLabState.norm(st.viewYaw) * 180 / .pi]
-        if (st.live.angOpen || st.live.angPanel > 0) && angNow != st.live.ang { st.live.ang = angNow }   // 左下のつまみの帯・設定の「4D の向き」が出ている間は毎コマ
+        if st.live.angOpen && angNow != st.live.ang { st.live.ang = angNow }   // 左下のつまみの帯が出ている間は毎コマ
+        else if st.live.angPanel > 0 && now - angT >= 0.1 && angNow != st.live.ang { angT = now; st.live.ang = angNow }   // 設定の「4D の向き」は 1 秒に 10 回（毎コマだとパネル全体の並べ直しが毎コマ走ってカクつく）   // 左下のつまみの帯・設定の「4D の向き」が出ている間は毎コマ
         var contM = 0
         for k in 0..<6 where st.contOn[k] { contM |= 1 << k }
         if contM != st.live.contMask { st.live.contMask = contM }
@@ -1702,6 +2178,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if s.groundOn, let src = wsrc { let w = src(); sig += [w.vL.x, w.vL.y, w.vL.z, w.vL.w, w.vU.x, w.vU.y, w.vU.z, w.vU.w] }   // 4D の地上：その場で向きを変えた時も描き直す
         if owner { HyperLabState.planWanted = s.walk && s.planOn; HyperLabState.railWanted = s.walk && s.railOn }
         if s.raceOn { sig.append(s.raceT) }                             // 芯の近道レースの間は描き続ける
+        if s.fireOn { sig.append(CACurrentMediaTime()) }                  // 花火の間も描き続ける（止まっている時も彗星は飛ぶ）
         if s.drillOn || s.drillK > 0 || s.runOn || s.tunnelNow || (s.chaosOn && (s.worldR < 0.9995 || s.expandOn || s.fillOn || s.rOnly)) { sig.append(CACurrentMediaTime()) }   // ドリル・内核の演出（ゆらぐ・脈打つ）の間は描き続ける
         if flashing || s.paneBusy || s.diveT != (s.diveOn ? 1 : 0) || (side == .right && (diveWipe || s.lightWrap || s.diveT > 0.05)) || (side == .left && s.lightGhost && s.walk) || (s.walk && [1, 3, 4].contains(s.cursor)) || (HyperLabState.planWanted && HyperLabState.planActive) { sig.append(CACurrentMediaTime()) }   // 光の彗星を出している間も（すじが流れる）   // 光っている間・寄っている間（星がまたたく）は、止まっていても描き続ける                 // 当たった瞬間の光の間は、止まっていても描き続ける
         if s.unwarpT < 1 { sig.append(CACurrentMediaTime()) }   // ⇧ クリックで丸い球へもどる間も 描き続ける
@@ -1725,22 +2202,72 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   画質を決めるのは左の画面だけ（同じ窓の両方が同じ値を使う）
         // 超球だけ（さんぽの窓は止める）の時は静かに：動かす時も画面の速さを割り切れる 60 以上のいちばん遅い速さまで（144Hz → 72、120Hz → 60）。ファンを回さない
         //   上限はいつも 60 くらい（画面の速さを割り切れる 60 以上のいちばん遅い速さ：120Hz → 60、144Hz → 72）。それ以上は見た目がほとんど変わらず、熱くなるだけ
-        var top = Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 60)
+        // 固定の画面：画面の速さの約数（hz ÷ 1・2・3…、30 以上）の中で自動に上げ下げ。上は画面の速さいっぱいまで（144Hz：144・72・48・36、95Hz：95・47・31、60Hz：60・30）。
+        //   可変の画面：ねらい 60 のリアルタイム
+        // フル／ハーフ（rateHalf）：画面の速さいっぱい（144Hz → 144）か、その半分（144Hz → 72、60Hz → 30）。可変の画面も同じ上限でリアルタイム
+        let rateTop = max(30, s.rateHalf ? maxFPS / 2 : maxFPS)
+        var top = vrr ? Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: rateTop) : rateTop
         if s.walk && [1, 3, 4].contains(s.cursor) && s.cometSpd < 0.03 && s.diveT == 0 { top = min(top, Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 60)) }   // 彗星が止まっている時は 60 まで（なめらかなまま、少し静かに）
         if quiet { top = min(top, Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 45)) }
+        if !s.m1Mode && !isMapPane && Self.mainCap < top { top = max(40, Self.mainCap) }   // 地図優先：本編は地図に GPU をゆずる
+        let lock30 = s.m1Mode && s.lock30
+        // ノーマルモード・固定の画面：いつも画面の速さいっぱいをねらって、間に合わなければそのまま次の入れかえで出す（約数の段に下げない。間は少しゆれる）。
+        //   M1 モードは今まで通り約数でそろえる。「足りない」を決めるのは 60 まで（144Hz で 144 に届かないだけで、ほかを下げないように）
+        let fullRate = !s.m1Mode && !vrr
+        let judge = fullRate ? min(moveFPS, Self.aimFPS(hz: maxFPS, vrr: false, lo: vrrLo, want: 60)) : moveFPS
+        // 可変の画面は しばらずリアルタイム（描けたらすぐ出す）。30 ぴったりは「30 でそろえる」スイッチの時だけ（大きな窓だけ。地図はしばらない）。
+        //   固定の画面は、画面の速さを割り切れる速さでそろえる（60Hz：60 → 30）
+        // 画面とそろう速さ（ふつうのモードのダイブ・144 Hz や可変の画面）：大きな窓だけ、届く段でそろえる
+        let evenWas = evenOn
+        evenOn = !s.m1Mode && s.diveEven && mainPane && s.diveT > 0.5 && (vrr || maxFPS > 75) && !HyperLabState.hyperIdle
+        let evTop = s.hideNavi && s.hideOv ? 72 : 60                       // フルサイズ（地図なし）だけ 72 まで
+        if evenOn && !evenWas { evenAim = Self.evenRates(hz: maxFPS, vrr: vrr, top: evTop).first ?? 60; evenSlow = 0; evenT = CACurrentMediaTime() }
+        if evenOn, let f = Self.evenRates(hz: maxFPS, vrr: vrr, top: evTop).first, evenAim > f { evenAim = f }   // 地図を出したら、すぐ上限まで下げる
+        let stepNow = lock30 && !isMapPane ? 30 : (evenOn ? evenAim : 0)
+        if stepNow > 0 { top = vrr ? stepNow : min(top, Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: stepNow)) }
+        // 144 Hz・可変の画面のダイブ：地図はダイブ画面のねらいより速く描かない（地図が 80 コマ近く回って、ダイブ画面が 1 秒に 20 回しか呼ばれなかった。2026-12-20）。
+        //   60 Hz の画面で、画面が地図を 60 でおさえていたのと同じ形に
+        if mainPane { Self.mainEvenNow = evenOn ? evenAim : 0 }
+        if isMapPane && !s.m1Mode && Self.mainEvenNow > 0 { top = min(top, vrr ? Self.mainEvenNow : Self.aimFPS(hz: maxFPS, vrr: false, lo: vrrLo, want: Self.mainEvenNow)) }
+        // 可変の画面で本物の 60（ダイブ画面のねらいが 60 の時。地図もそろえる）：合図は刻みごと、描くのは 16.7 ms おき、出す間の下限 16.7 ms
+        vrrGate = vrr && maxFPS > 60 && maxFPS % 60 != 0 && !lowFPS && !HyperLabState.hyperIdle && !VideoExport.shared.rendering
+            && (mainPane ? (evenOn && evenAim == 60) : (isMapPane && !s.m1Mode && Self.mainEvenNow == 60))
+        Self.lockNow = lock30
+        presMin = stepNow > 0 && vrr && !lowFPS && !HyperLabState.hyperIdle ? 1 / Double(stepNow) - 0.0005 : 0   // 可変の画面は、出す間の下限でぴったりに   // 可変の画面は、出す間の下限で 33.3 ms ぴったりに   // 可変の画面は、出す間の下限で 33.3 ms にそろえる（固定の画面は画面の切りかわりでそろう）
+        if vrrGate { presMin = 1.0 / 60 - 0.0005 }
         if HyperLabState.hyperIdle { top = Self.aimFPS(hz: maxFPS, vrr: vrr, lo: vrrLo, want: 15) }   // 前の窓だけ描く：さんぽの窓が前の間は画面オフ（計算だけゆっくり続ける）
-        if wasIdle && !HyperLabState.hyperIdle { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }   // 超球の窓が前に戻ったら、すぐ元のなめらかさに
+        if wasIdle && !HyperLabState.hyperIdle { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS } }   // 超球の窓が前に戻ったら、すぐ元のなめらかさに
         wasIdle = HyperLabState.hyperIdle
-        if moveFPS > top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }
-        if vrr && moveFPS != top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = moveFPS } }   // 可変の画面：段は使わず、いつもねらいの速さ（届かない分は画面が合わせる）
-        if owner { HyperLabState.paneEvenFPS = moveFPS }                // 景色の窓も同じそろう速さで
+        if moveFPS > top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS } }
+        if (vrr || fullRate) && moveFPS != top { moveFPS = top; if !lowFPS { view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS } }
+        if !lowFPS && !HyperLabState.hyperIdle && view.preferredFramesPerSecond != (vrrGate ? maxFPS : moveFPS) && vrr { view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS }   // 本物の 60 の入り切り   // 可変の画面：段は使わず、いつもねらいの速さ（届かない分は画面が合わせる）
+        if owner { HyperLabState.paneEvenFPS = moveFPS }
+        let aimHere = lowFPS ? Self.idleFPS : moveFPS, pnHere = paneName
+        if Self.paneAim[pnHere] != aimHere { Self.presLock.lock(); Self.paneAim[pnHere] = aimHere; Self.presLock.unlock() }                // 景色の窓も同じそろう速さで
         if !lowFPS {
             pN += 1; pT += dt
             // 0.5 秒ごとに数える（ダイブは 3 秒ほどなので、画質はすぐ下げる。上げるのはゆっくり＝ 2.5 秒続けて余裕がある時）
             if pT >= 0.5 {
                 let got = Double(pN) / pT; pN = 0; pT = 0
-                if owner && got < Double(moveFPS) * 0.9 { HyperLabState.mapHalfUntil = CACurrentMediaTime() + 30 }   // 届かない間は、地図を 1 コマおきに
-                if got < Double(moveFPS) * (vrr ? 0.82 : 0.92) { slowS += 1; fastS = 0 } else if got > Double(moveFPS) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
+                if owner && got < Double(judge) * 0.9 { HyperLabState.mapHalfUntil = CACurrentMediaTime() + 30 }   // 届かない間は、地図を 1 コマおきに
+                // 画面とそろう速さ：届かない（0.5 秒 × 2 回）なら 1 段下げ、余裕が続けば 1 段上げてみる（上げてすぐ遅くなったら、次に上げるまでを倍に）
+                if evenOn {
+                    let n0 = CACurrentMediaTime(), rates = Self.evenRates(hz: maxFPS, vrr: vrr, top: st.hideNavi && st.hideOv ? 72 : 60)
+                    evenSlow = got < Double(evenAim) * 0.93 ? evenSlow + 1 : 0
+                    if evenSlow >= 2, let dn = rates.first(where: { $0 < evenAim }) {
+                        if n0 - evenUpT < 3 { evenWait = min(40, evenWait * 2) } else if n0 - evenT > 30 { evenWait = 4 }
+                        evenAim = dn; evenSlow = 0; evenT = n0
+                    } else if got >= Double(evenAim) * 0.97 && n0 - evenT > evenWait, let up = rates.last(where: { $0 > evenAim }) {
+                        evenAim = up; evenT = n0; evenUpT = n0
+                    }
+                }
+                // 地図がダイブにゆずる：ダイブ画面（大きな窓）がねらいに届かない間は、地図を交互に 1 コマおきに
+                if mainPane && st.mapYield && st.diveT > 0.5 && got < Double(judge) * 0.9 {
+                    let n0 = CACurrentMediaTime()
+                    if n0 >= Self.yieldUntil { Self.yieldHold = n0 - Self.yieldEnd < 2 ? min(30, Self.yieldHold * 2) : 3 }
+                    Self.yieldUntil = max(Self.yieldUntil, n0 + Self.yieldHold); Self.yieldEnd = Self.yieldUntil
+                }
+                if got < Double(judge) * (vrr ? 0.82 : 0.92) { slowS += 1; fastS = 0 } else if got > Double(judge) * 0.94 { fastS += 1; slowS = 0 } else { slowS = 0; fastS = 0 }
                 let lv = maxFPS / max(1, moveFPS), auto = s.quality == 0 && owner
                 let autoFill = owner && s.fillAuto && (s.fillOn || s.expandOn)   // 内側の球層の自動（VBR）
                 // さんぽの景色の画面（ワイプ・ダイブで重ねる景色）の細かさの自動：景色が動きながら描かれている間だけ
@@ -1759,12 +2286,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         let ns = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: 1, slow: true)
                         HyperLabState.sceneK = ns.k; HyperLabState.sceneCap = ns.cap; HyperLabState.sceneCapT = nowS
                     }
-                    else if !vrr, let dn = Self.evenDown(hz: maxFPS, cur: moveFPS) { moveFPS = dn; view.preferredFramesPerSecond = moveFPS }
+                    else if !vrr && !fullRate, let dn = Self.evenDown(hz: maxFPS, cur: moveFPS) { moveFPS = dn; view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS }
                     else if auto && !s.heavy && HyperLabState.renderK > 0.76 { HyperLabState.renderK = max(0.75, HyperLabState.renderK - 0.125) }
                 } else if fastS >= 2 && (s.diveT == 0 || s.diveT == 1) && nowS - downT > upWait {     // 余裕が 1 秒続いたら戻す（画質を先に、次にコマ数）
                     fastS = 0
                     if auto && HyperLabState.renderK < kMax - 0.001 { HyperLabState.renderK = min(kMax, HyperLabState.renderK + 0.125); upT = nowS }
-                    else if lv > 1 && maxFPS / (lv - 1) <= top { moveFPS = maxFPS / (lv - 1); view.preferredFramesPerSecond = moveFPS; upT = nowS }
+                    else if lv > 1 && maxFPS / (lv - 1) <= top { moveFPS = maxFPS / (lv - 1); view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS; upT = nowS }
                     // 景色の細かさは、超球の画質とコマ数が戻ってから少しずつ（下げた時の値の少し下まで。30 秒たったら、また 1 まで試す）
                     else if sceneOn && HyperLabState.sceneK < min(1, nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap) - 0.001 {
                         HyperLabState.sceneK = HyperLabState.sceneKStep(HyperLabState.sceneK, cap: nowS - HyperLabState.sceneCapT > 30 ? 1 : HyperLabState.sceneCap, slow: false).k
@@ -1776,7 +2303,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         } else { pN = 0; pT = 0; slowS = 0; fastS = 0 }
         if moved || !s.adaptive || s.shotOn {                          // 視点切りかえは止まっている間もコマ数を落とさない（次の切りかえが遅れないように）
             lastSig = sig; stillT = 0
-            if lowFPS { lowFPS = false; view.preferredFramesPerSecond = moveFPS }
+            if lowFPS { lowFPS = false; view.preferredFramesPerSecond = vrrGate ? maxFPS : moveFPS }
         } else {
             stillT += dt
             if !lowFPS && stillT > Self.idleAfter { lowFPS = true; view.preferredFramesPerSecond = Self.idleFPS }
@@ -1793,7 +2320,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             #endif
             func tex(_ f: MTLPixelFormat, ms: Bool) -> MTLTexture? {
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: W, height: H, mipmapped: false)
-                if ms { d.textureType = .type2DMultisample; d.sampleCount = 4; d.usage = [.renderTarget]; d.storageMode = memless ? .memoryless : .private }
+                if ms { d.textureType = .type2DMultisample; d.sampleCount = msHere; d.usage = [.renderTarget]; d.storageMode = memless ? .memoryless : .private }
                 else { d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private }
                 return device.makeTexture(descriptor: d)
             }
@@ -1834,15 +2361,17 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             st.planeN = simd_normalize(Bv)                                // 平面のポリゴンカット：手前を向いた平面（そのあとは超球の座標に固定）
         }
         let key0 = side == .left ? (st.lzw == 6 ? String(format: "zd%.4f,%.4f,%.4f,", st.zwDir.x, st.zwDir.y, st.zwDir.z) : "") + (st.p3 || st.lzw == 5 ? String(format: "lc%.4f,%.4f,", st.lViewYaw, st.lViewPitch) : "") + (st.p3 ? String(format: "p3%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", st.p3Cam().0, st.p3Cam().1, st.pitch, st.roll, st.yaw, st.h3Q().vector.x, st.h3Q().vector.y, st.h3Q().vector.z, st.h3Q().vector.w) : "") + (st.p3 && st.extraR != matrix_identity_double4x4 ? String(format: "eR%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,", st.extraR[0][1], st.extraR[0][2], st.extraR[0][3], st.extraR[1][2], st.extraR[1][3], st.extraR[2][3]) : "") + (st.lzw == 6 ? "zs\(st.zwSign)," : "") + (st.lzw == 7 ? String(format: "ax%.4f,%.5f,%.5f,%.5f,", st.axViewNow(), st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 && st.zwBack == 2 ? String(format: "sil%.4f,%.4f,%.5f,%.5f,%.5f,", st.lViewYaw, st.lViewPitch, st.pitch, st.roll, st.yaw) : "") + (st.lzw == 4 || st.lzw == 6 ? String(format: "eye%.4f,%d,%.4f,", st.zwEyeNow(), st.zwAxis, st.zwPsi) + (st.lzw == 6 && st.zwEyeNow() > 0 ? "\(st.pitch),\(st.roll),\(st.yaw),\(st.camW),\(st.zwFace)," : "") : st.lzw == 5 ? String(format: "4d%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,", st.pitch, st.roll, st.yaw, st.zwEyeNow(), st.d5Yaw, st.d5Pitch, st.camW, st.d5CamK(), st.extraR[0][0] + st.extraR[1][2], st.extraR[2][3] + st.extraR[0][1], st.extraR[3][0] + st.extraR[1][3], st.extraR[2][0] + st.extraR[3][2]) : "") + "\(st.zw),\(st.layers),\(st.hemi),\(st.lzw),\(st.axes),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "") : "\(heavyHere),\(st.c120Ring),\(st.layers),\(st.hemi),\(st.shellModeNow)" + (st.lonOn ? ",lon\(st.coordModel)" : st.coordModel == 6 ? ",sm" : "")
-        let key = (st.gridPoleZ ? "pz," : "") + (side == .right && st.m1Mode ? "m1," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
-        if builtKey != key {
-            builtKey = key
+        let key = (side == .right && st.poleBalls ? String(format: "pb%.3f,", st.poleBallK) : "") + (st.gridPoleZ ? "pz," : "") + (side == .right && m1Here ? "m1," : "") + (side == .right && (st.wireHalfNow || st.m1Mode) ? (st.wireLOD ? "dwl," : "dw,") : "") + (side == .right && overview && st.mapWireHalf ? "mh," : "") + (side == .left && st.p3 ? String(format: "lp%.4f,", st.lPerspK()) : "") + (side == .left && st.lzw == 8 && st.outlineRound ? "oR," : "") + (side == .left && st.p3 && st.hintFixed ? "hF," : "") + key0   // 輪郭の外側を円に：切りかえたら作り直す
+        let keyP: String = st.pickNow ? st.pickKey + key : key
+        if builtKey != keyP {
+            builtKey = keyP
             let tBuild = CACurrentMediaTime()
             defer { HyperLabState.swapNote("形づくり", since: tBuild, over: 0.004) }
             if side == .left { buildLeft() } else { buildRight() }
             func buf(_ a: [HLVert]) -> MTLBuffer? { a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) } }
             triBuf = buf(tris); glassBuf = buf(glass); lineBuf = buf(lines); rotLineBuf = buf(rotLines); rotGlowBuf = buf(rotGlow)
         }
+        lastSz = sz
         let asp = seeAsp ?? Float(sz.width / max(1, sz.height))          // シースルーは右の窓と同じ写し方で、その隣を描く
         var u = HLUni()
         // ダイブ（右）：超球の向き・4D のカメラ・視野を、景色と同じへ。左右を鏡に（景色の右・上・前と、画面の右・上・奥をそろえるため。超球の外の姿はほぼ左右対称）
@@ -1850,19 +2379,37 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if side == .right && dvFade > 0.995 { return }              // 景色に入りきった：上に重ねた景色で隠れるので、超球は描かない（軽く）
         if drawTunnel(e, sz, asp) { return }                         // トンネル（超球ラン・トンネルで見るドリル）：自分を通る 4D の断面だけを描く
         if side == .right && dvT > 0 {
-            let (_, e2) = Self.diveEase(dvT), cv = coverNow(), f0 = Self.fitFov(Self.rightFov, asp * Float(1 - cv)), fov = f0 + (Float(diveFov) - f0) * Float(e2)   // 終わりは景色と同じ視野
-            u.mvp = seeClip * coverClip(cv * (1 - e2)) * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
+            let (_, e2) = Self.diveEase(dvT), cv = coverNow(), f0 = Self.fitFov(Self.rightFov, asp * Float(1 - cv)), fv1 = f0 + (Float(diveFov) - f0) * Float(e2)   // 終わりは景色と同じ視野
+            let fov = panoFace != nil ? 90 : fv1 + (Self.fitFov(80, asp * Float(1 - cv)) - fv1) * Float(mapLikeK * mapLikeK * (3 - 2 * mapLikeK) * e2)   // ショーカメラ D（ズーム）は広角（80°）
+            u.mvp = layClip * seeClip * coverClip(cv * (1 - e2)) * Self.persp(fov, asp) * view3()             // 鏡は描いたあとで（mirf。なめらかに広げる）
             lastFov = Double(fov); lastAsp = Double(asp)
-        } else { let cv = coverNow(), fv0 = Self.fitFov(side == .right ? Self.rightFov : 45, asp * Float(1 - cv)), fv = fv0 + (max(fv0, Self.sliceInFov) - fv0) * Float(sliceInNow); u.mvp = seeClip * coverClip(cv) * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
+            var jt = matrix_identity_float4x4
+            if HLClock.jitterPx != .zero { jt.columns.3 = SIMD4<Float>(HLClock.jitterPx.x * 2 / Float(max(1, lastSz.width)), -HLClock.jitterPx.y * 2 / Float(max(1, lastSz.height)), 0, 1) }
+            wideStep(&u, asp, Float(fov), jt * layClip * seeClip)
+        } else { let cv = coverNow(), fv0 = Self.fitFov(side == .right ? Self.rightFov : 45, asp * Float(1 - cv)), fv = fv0 + (max(fv0, Self.sliceInFov) - fv0) * Float(sliceInNow); u.mvp = layClip * seeClip * coverClip(cv) * Self.persp(fv, asp) * view3(); lastFov = Double(fv); lastAsp = Double(asp) }
+        flowT = side == .right && panoFace == nil ? st.flowAngle : nil         // 風景花火（ダイブでも、外から見る時も）
+        if let t = flowT {
+            u.fishL.z = 1
+            if dvT > 0, let w = esrc?().pos { u.me = SIMD4<Float>(simd_normalize(w)); u.fishL.z = 1 + Float(Self.sm01(abs(sin(t)) / 0.2) * Self.diveEase(dvT).1) }
+            u.fishL.w = Self.flowNearW
+        }
+        if HLClock.jitterPx != .zero {                                   // 書き出しで重ねる 1 枚：画面の上で 1 画素より小さくずらす
+            var T = matrix_identity_float4x4
+            T.columns.3 = SIMD4<Float>(HLClock.jitterPx.x * 2 / Float(max(1, lastSz.width)), -HLClock.jitterPx.y * 2 / Float(max(1, lastSz.height)), 0, 1)
+            u.mvp = T * u.mvp
+        }
+        if mini { lastMVP = u.mvp }
         if side == .left { let m = leftRot(); u.model = simd_float4x4(SIMD4<Float>(SIMD3<Float>(m.columns.0), 0), SIMD4<Float>(SIMD3<Float>(m.columns.1), 0), SIMD4<Float>(SIMD3<Float>(m.columns.2), 0), SIMD4(0, 0, 0, 1)) }
         // 照り返しライト（visual-fx の shineRig と同じ置き方）：主光は カメラから見て左 30°・上 33°、逆光は 右うしろ 168°・上 23°。カメラについて回る
         let (eye, R, Up, B) = camBasis()
+        let (lR, lU, lB) = panoFace == nil ? (R, Up, B) : { let f = FireShot.face(5); return (f.r, f.u, f.b) }()   // 360° の写真：光はどの面も同じ向きから（つなぎ目で明るさがとばない）
         func dir(_ az: Double, _ el: Double) -> SIMD4<Float> {
             let a = az * .pi / 180, l = el * .pi / 180
-            return SIMD4(SIMD3<Float>(simd_normalize(R * (sin(a) * cos(l)) + Up * sin(l) + B * (cos(a) * cos(l)))), 0)
+            return SIMD4(SIMD3<Float>(simd_normalize(lR * (sin(a) * cos(l)) + lU * sin(l) + lB * (cos(a) * cos(l)))), 0)
         }
+        if panoFace != nil { u.fishL.y = 1 }
         u.eye = SIMD4(SIMD3<Float>(eye), 1); u.key = dir(-30, 33); u.rim = dir(168, 23)
-        u.camR = SIMD4(SIMD3<Float>(R), 0); u.camU = SIMD4(SIMD3<Float>(Up), Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 1000)))   // camU.w：時間（秒。宇宙の布リボンの照り返しの またたき）
+        u.camR = SIMD4(SIMD3<Float>(R), 0); u.camU = SIMD4(SIMD3<Float>(Up), Float(HLClock.now().truncatingRemainder(dividingBy: 1000)))   // camU.w：時間（秒。宇宙の布リボンの照り返しの またたき）
         if side == .right && !overview && !diveWipe && dvT == 0 { knifeMVP = u.mvp; knifeStep(u.mvp, knifeSizeOverride ?? paneView?.bounds.size ?? .zero) }   // ナイフ：切り欠きを動かす（このあとの切り方に入る）
         u.g = SIMD4(Float(max(0, st.gloss)), st.glare && st.gloss > 0 ? 1 : 0, 1, 0)
         if side == .right && (st.glareAuto || (!overview && dvT == 0)) { let k = tickGlint(eye, R, Up, { let k = dir(-30, 33); return SIMD3<Double>(Double(k.x), Double(k.y), Double(k.z)) }()); u.g.x *= k; u.g.y *= k; u.eye.w = k }   // 固定の光はそのまま k 倍（eye.w）
@@ -1884,10 +2431,11 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         //   描き終わったら 元の値へ戻す（ほかの窓・パネルは 宇宙の設定そのままを見る）
         st.spaceNow = spaceBase || (st.diveSpace && ((overview && st.diveSpaceMap) || (side == .right && dvT > 0)))
         defer { st.spaceNow = spaceBase }
-        if st.spaceNow, let bg = spaceBackground(sz) {
+        if st.spaceNow, panoFace == nil, let bg = spaceBackground(sz) {   // 360° の写真には、画面に固定の背景を入れない（面ごとに同じ絵がくり返すので）
             e.setRenderPipelineState(bgPipe); e.setDepthStencilState(depthAlways); e.setFragmentTexture(bg, index: 0)
             e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
+        drawSanpoSky(e, late: false)                                      // さんぽと同じ星の空（実験）：殻より奥に
         if groundNow && groundK > 0.001, let w = wk, simd_length(w.vL) > 0.5 {   // 4D の地上：空（地平線ぎわの薄明かり）と地面の空気
             var hy = groundHorizon(w, u.mvp), gk = SIMD4<Float>(Float(groundK), st.spaceNow ? 1 : 0, 0, 0)
             e.setRenderPipelineState(gskyPipe); e.setDepthStencilState(depthAlways)
@@ -1912,15 +2460,20 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         if side == .right {
             // 右：層の順に「殻の面（奥行きは書かない）→ その層の線（奥行きを書く）」。ウェブ版（three.js の透明な物の描く順）と同じ。
             //   線が奥行きを書くので、あとの層の面に線が埋もれない。4D の回転・遠近は GPU で（回す行列だけ渡す）
-            guard let rb = rBase, let rc = rCol, let ri = rIdx, let rbw = rBaseW, let riw = rIdxW else { return }
+            guard let rb0 = rBase, let rc = rCol, let ri = rIdx, let rbw0 = rBaseW, let riw = rIdxW else { return }
+            let rb = flowed(rb0, 0, mesh: rMesh), rbw = rbw0 === rb0 ? rb : flowed(rbw0, 1, mesh: rMeshW)   // 風景花火：点の表ごと飛ばす
             let n = st.layersNow, dens = Float(min(1, 12 / Double(n)))
             let md = st.coordModel == 6 ? 2 : st.mode                     // なめらか（境目なし）：網目の線は出さない（半透明と同じ）
             let solidA: Float = md == 1 ? 0 : (md == 2 ? min(0.85, 0.22 * 1.5 * dens) : 0.22 * dens)
             let wireA: Float = md == 2 ? 0 : min(0.95, 0.22 * (md == 1 ? 3.5 : 2.8) * dens)
+            // 遠くだけ線を半分（ダイブ画面・右の超球。M1 モードも）：1 本おきの線を、自分からのきょり 0.3R〜0.6R でうすくして、その先は描かない（線の帯は頂点で、M1 の面の中の線は画素で）
+            let R3l = Float(Self.R * Self.SCALE), lodOn = st.wireLOD && (st.wireHalfNow || st.m1Mode) && !overview && side == .right && rLineK == 1
+            // w：自分地図で、アナ・カタとすれちがう瞬間の線の光（0〜1。アナ・カタのまわりの線だけ、少し明るく・少し太く）
+            var lodV = SIMD4<Float>(lodOn ? (Self.lodPlain ? 2 : 1) : 0, 0.3 * R3l, 0.6 * R3l, overview && !ovMotion ? Float(naviFlash) : 0)
             let m = effM
             do {                                                         // 切り口をまっすぐ：ばっさりで x′・y′・z′ を切る時だけ（w′ は もともと本物の丸い切り口）
                 let on = side == .right && !overview && dvT == 0 && st.cutOn && st.cutKind == 2 && st.cut4Keep == 1 && st.cutFlat && st.cut4Axis < 3
-                let now = CACurrentMediaTime(), dt = flatTime > 0 ? min(0.1, now - flatTime) : 0.1; flatTime = now
+                let now = HLClock.now(), dt = flatTime > 0 ? min(0.1, now - flatTime) : 0.1; flatTime = now
                 if on { flatAx = st.cut4Axis; flatC = st.cutPos * Self.R }
                 // 0.97：ほんの少しだけふくらみを残す（切り口の球は平らにすると 手前の半分と奥の半分が同じ平面に重なって ちらちらする。3% のふくらみで 4D の目に近い半分が前に）
                 let tgt = on ? 0.97 : 0.0
@@ -1937,7 +2490,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             hg.r = SIMD4(Float(Self.R), Float(rMesh), 0, 0); hl.r = SIMD4(Float(Self.R), Float(rMeshW), 0, 0)
             hzK = 0
             if groundNow, let w = wsrc?() { hzPos = w.pos }
-            if side == .right && !overview && dvT > 0 && (Self.hzForce || (HyperLabState.walkRendererGet?()?.set.horizon ?? false)), let w = wsrc?() {
+            if side == .right && !overview && dvT > 0 && (Self.hzForce || (HyperLabState.walkRendererGet?()?.set.horizon ?? false)), let w = esrc?() {
                 hzK = Self.diveEase(dvT).1; hzPos = w.pos
             }
             hg.bc = SIMD4(Float(hzK), groundNow ? Float(groundK) : 0, Float(Self.groundH), 0); hg.hp = SIMD4<Float>(hzPos); hg.gf = SIMD4<Float>(gF); hg.tr = SIMD4<Float>(effTr)
@@ -1945,7 +2498,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             hg.fl = SIMD4(Float(flatK), Float(flatAx), Float(flatC), 0); hl.fl = hg.fl
             if groundNow { let k = Float(1 - groundK); hg.e.x *= k; hg.e.y *= k; hl.e.x *= k; hl.e.y *= k }   // 4D の地上：4D の奥行きのかすみ・ぼかしは使わない（奥行きの向きがちがう）
             // 自分のいる所の近くの殻・網目を濃く（さんぽの跡を出している時。4 方向・4 軸は強め、ほかは控えめ）
-            if st.walk, let w = wsrc?() {
+            if st.walk, let w = esrc?() {
                 let k: Float = (st.shellModeNow == 1 || st.shellModeNow == 2) ? 1 : 0.6
                 hg.s = SIMD4<Float>(w.pos); hg.t.x = k; hl.s = hg.s; hl.t.x = k
                 // ヘッドライト（ダイブの景色の時だけ）：彗星から遠い殻・網目ほど暗く（遠くは闇に溶ける）
@@ -1978,7 +2531,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             hg.e = SIMD4(st.depth4 == 1 || st.depth4 == 3 ? dk : 0, st.depth4 >= 2 ? dk : 0, 0, Float(max(naviBall, ovBall))); hl.e = hg.e
             hg.d.w = 3; hl.d.w = 3
             if naviHole > 0.001 { hg.n = SIMD4(SIMD3<Float>(simd_normalize(eye)), Float(naviHole)); hl.n = hg.n }
-            hg.ey.w = Float(rSub); hl.ey.w = Float(rSub * rMeshW / rMesh)   // 線で囲まれた升の大きさ（細かい網目の何個ぶんか）
+            hg.ey.w = Float(rSub); hl.ey.w = Float(rSub * rMeshW / rMesh * rLineK)   // 線で囲まれた升の大きさ（細かい網目の何個ぶんか）
             if overview {                                                     // 地図の殻の立体感：光は画面の上・少し左・少し手前から
                 let (_, Rv, Uv, Bv) = camBasis(); let l0: SIMD3<Double> = Uv * 0.85 - Rv * 0.35, l: SIMD3<Double> = simd_normalize(l0 + Bv * 0.4)
                 hg.v = SIMD4(1, Float(l.x), Float(l.y), Float(l.z)); hl.v = hg.v
@@ -1992,7 +2545,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 hg.ey.x = Float(eye.x); hg.ey.y = Float(eye.y); hg.ey.z = Float(eye.z); hl.ey.x = hg.ey.x; hl.ey.y = hg.ey.y; hl.ey.z = hg.ey.z
                 hg.fd = SIMD4(0.75 * dz, 0.5 * R3, 1.6 * R3, 1); hl.fd = hg.fd
             }
-            if st.coordModel == 5 { hl.fd.x = 0; hl.n.w = 0; hl.r.z = 0.9; if dvT > 0 || overview { hl.q.y = min(0.95, hl.q.y * 2.2) } }                 // 正 120 胞体：辺を細かく区切った短い線なので、ダイブ・地図の「遠くを消す・短い線を薄く・自分のまわりの穴」はかけない（全部消えてしまう）
+            if st.coordModel == 5 { hl.fd.x = 0; hl.n.w = 0; hl.r.z = 0.9; if dvT > 0 || overview { hl.q.y = min(0.95, hl.q.y * 2.2) } }
+            if rLineK == 2 { hl.q.y = min(0.95, hl.q.y * 1.35) }               // 線を半分：線が減って暗くならないよう、1 本ずつを少し濃く                 // 正 120 胞体：辺を細かく区切った短い線なので、ダイブ・地図の「遠くを消す・短い線を薄く・自分のまわりの穴」はかけない（全部消えてしまう）
+            if !overview && side == .right && dvT > 0 && st.coordModel != 6 && st.diveShellK > 1 {   // ダイブの球殻の明るさ：色を明るく、面もほんの少し濃く
+                let k = 1 + Float(st.diveShellK - 1) * Float(Self.diveEase(dvT).1)
+                hg.q.x *= k; hl.q.x *= k; hg.q.y = min(0.95, hg.q.y * (1 + 0.4 * (k - 1)))
+            }
             if st.coordModel == 5 && !overview && dvT > 0 && st.walk {         // ダイブ中の部屋の色：自分のまわりの部屋の壁ほど濃く（S³ の上で 0.15〜0.6）、遠くの部屋は淡く
                 let dz = Float(Self.diveEase(dvT).1), k = Float(st.roomTint)
                 hg.t.x = 2.5 * k * dz + hg.t.x * (1 - dz); hg.q.y *= 1 - 0.55 * dz
@@ -2002,6 +2560,8 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if heavyHere { ug.hv = SIMD4(1, hg.t.z, hg.r.z, 0) }
             if st.coordModel == 6 { ug.g.x *= 0.18; ug.g.y *= 0.18 }       // なめらか：殻ごとのてかりが点々と並ばないように（切り口の球のてかりはそのまま）
             if ovMotion && st.ovView == 3 { ug.g.x = 0; ug.g.y = 0; ug.eye.w = 0 }   // W 消失地図：照り返しを足さず、殻のそのままの色で
+            // 線を半分の時のダイブ画面：線が減った分、殻を少し立体的に（映り込み＝ふちほど強い光沢を 1.8 倍、てかりを 1.35 倍。光は点ごとの計算なので重さはほぼ同じ）
+            if !overview && dvT > 0 && (st.wireHalfNow || st.m1Mode) && side == .right { let k = Float(Self.diveEase(dvT).1); ug.g.x *= 1 + 0.8 * k; ug.eye.w *= 1 + 0.35 * k }
             if !overview && dvT > 0 { ug.hv.w = 0.6 * Float(Self.diveEase(dvT).1); let nr: Double = Self.R * Self.SCALE * effCamW / max(effClamp, effCamW - Self.R); ug.sd.z = Self.nearFade * Float(min(1, Self.diveEase(dvT).1 * 2.5) * nr * dvThird) }
             var ul = u; ul.g.z = 0; ul.sd.z = ug.sd.z
             if st.cutOn && st.cutKind == 0 && dvT == 0 {             // ダイブ中（ダイブ画面も）は切らない。ポリゴンカットは物体に固定と同じ殻の経度で、真ん中を押した時の手前の経度（cutPhi）に
@@ -2089,7 +2649,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if fogNow {
                 let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
                 let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
-                let vs: [HLVert] = quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
+                let vs: [HLVert] = wideFish.x > 0 ? wideShell(fEye) : quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
                 var uf = u; uf.model = matrix_identity_float4x4; uf.cut = .zero
                 if !overview { if fogBass || fogWedge { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }   // 地図は切らない
                 var hf = hg; hf.q.y = (sp ? 0.6 : 1) * demoK * (1 - 0.25 * Float(Self.diveEase(dvT).1))
@@ -2099,12 +2659,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
-                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: vs.count)
             }
             if rigidNow {
                 let (fEye, Rv, Uv, fBack) = camBasis(), hs = 8.0, fCtr = fEye - fBack
                 let quad: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
-                let vs: [HLVert] = quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
+                let vs: [HLVert] = wideFish.x > 0 ? wideShell(fEye) : quad.map { (x, y) in let p = fCtr + Rv * (x * hs) + Uv * (y * hs); return HLVert(p: SIMD4<Float>(Float(p.x), Float(p.y), Float(p.z), 1), n: SIMD4<Float>(0, 0, 1, 0), c: SIMD4<Float>(1, 1, 1, 1)) }
                 var uf = u; uf.model = matrix_identity_float4x4; uf.cut = .zero
                 if dvT == 0 { if fogBass || fogWedge { uf.cut = ug.cut } else if fogPlane { uf.cut = u.cut } }
                 var hf = hg; hf.q.y = demoK * rigidK; hf.sm = SIMD4(0, 0.55, 0.82, 0); hf.t = SIMD4(Self.rigidKappa, 0, 0, 0)
@@ -2112,7 +2672,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 vs.withUnsafeBytes { b in if let buf = device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared) { e.setVertexBuffer(buf, offset: 0, index: 0) } }
                 e.setVertexBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&uf, length: MemoryLayout<HLUni>.stride, index: 1)
                 e.setFragmentBytes(&hf, length: MemoryLayout<HLRight>.stride, index: 2)
-                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6)
+                e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: vs.count)
             }
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxes4(e, u) }   // 4D の地上では軸（超球の中心を通る）は出さない。切り口だけへ変わる途中で消す
             if bassari && st.sliceGapNow == 0 && !fogLate && !rigidFull && !st.cutFaceNone {                 // ばっさりの切り口の面（黒いつやつや）：殻より先に、奥行きを書いて（殻は奥行きを書かないので、面の奥の殻はかくれる）
@@ -2130,7 +2690,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             if !overview && dvT > 0 && st.wireAuto {
                 let W = Float(sz.width), H = Float(sz.height), dz = Float(Self.diveEase(dvT).1)
                 for k in 0..<2 {
-                    let P = wPlace(FIXED[k].c).0, q = u.mvp * SIMD4(SIMD3<Float>(P), 1), d = simd_length(P - eye)
+                    let P = wPlace(flowP(FIXED[k].c)).0, q = Self.clipOf(u, SIMD3<Float>(P)), d = simd_length(P - eye)
                     guard q.w > 1e-4 else { continue }
                     let far = Float(smoothstep(0.12, 0.5, d / (Self.R * Self.SCALE)))
                     let s = SIMD4((q.x / q.w * 0.5 + 0.5) * W, (0.5 - q.y / q.w * 0.5) * H, 0.17 * min(W, H), 0.85 * dz * far)
@@ -2158,7 +2718,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     e.setVertexBytes(&hg, length: MemoryLayout<HLRight>.stride, index: 2)
                     // M1 モード：線を面の中で描けるなら（ふつうの重ね方・網目の点と面の点が同じ・遠くを消す／穴／光の線でない時）、面と一緒に
                     fusedNow = false
-                    if Self.fuseWhy && st.m1Mode {
+                    if Self.fuseWhy && m1Here {
                         var w = [String]()
                         if rMeshW != rMesh { w.append("網目\(rMeshW)≠面\(rMesh)") }
                         if multiFam { w.append("4方向") }
@@ -2166,15 +2726,15 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         if !(wireA > 0 && !r.l.isEmpty && hl.q.y > 0) { w.append("線なし") }
                         if !w.isEmpty { Self.fuseNote(w.joined(separator: "・")) }
                     }
-                    if st.m1Mode && !Self.fuseOff && rMeshW == rMesh && !multiFam && hl.n.w <= 0
-                        && wireA > 0 && !r.l.isEmpty && hl.q.y > 0, let riw = rIdxW, let rbw = rBaseW {
+                    if m1Here && !Self.fuseOff && rMeshW == rMesh && !multiFam && hl.n.w <= 0
+                        && wireA > 0 && !r.l.isEmpty && hl.q.y > 0 {
                         hl.ms.x = shellK(r)
                         if let wc = wireCache(hl, ul, rbw, rColW ?? rc, riw, r.l) {
-                            var fk = SIMD4<Float>(Float(rSub), wk.z, hl.ms.x, sp || hl.r.z > 0 ? 2 : 1)   // w 2：光の線（足し合わせ）
+                            var fk = SIMD4<Float>(Float(rSub * rLineK), wk.z, hl.ms.x, sp || hl.r.z > 0 ? 2 : 1)   // w 2：光の線（足し合わせ）
                             var fk2 = SIMD4<Float>(wk.x, wk.y, hl.fd.x > 0 && hl.fd.w > 0.5 ? 1 : 0, hl.ey.w)   // 画面の大きさ・線の自動整理・升の大きさ
                             e.setRenderPipelineState(rPipeF)
-                            e.setVertexBuffer(wc, offset: 0, index: 6); e.setVertexBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk2, length: 16, index: 8)
-                            e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4)
+                            e.setVertexBuffer(wc, offset: 0, index: 6); e.setVertexBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk, length: 16, index: 7); e.setFragmentBytes(&fk2, length: 16, index: 8); e.setFragmentBytes(&lodV, length: 16, index: 9)
+                            if let c = cullNow ? cullMap[r.g.lowerBound] : nil { if c.fn > 0 { e.hlDrawIdx(type: .triangle, indexCount: c.fn, indexType: .uint32, indexBuffer: cullBufs[cullSlot].f, indexBufferOffset: c.f * 4) } } else { e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4) }
                             e.setRenderPipelineState(rPipe)
                             fusedNow = true
                             if Self.fuseWhy { Self.fuseNote("OK") }
@@ -2182,7 +2742,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                         }
                         if Self.fuseWhy { Self.fuseNote("点の答えを取っておけない") }
                     }
-                    e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4)
+                    if let c = cullNow ? cullMap[r.g.lowerBound] : nil { if c.fn > 0 { e.hlDrawIdx(type: .triangle, indexCount: c.fn, indexType: .uint32, indexBuffer: cullBufs[cullSlot].f, indexBufferOffset: c.f * 4) } } else { e.hlDrawIdx(type: .triangle, indexCount: r.g.count, indexType: .uint32, indexBuffer: ri, indexBufferOffset: r.g.lowerBound * 4) }
                 }
             }
             func drawWires(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) {
@@ -2198,10 +2758,12 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                     e.setRenderPipelineState(sp || hl.r.z > 0 ? (wc != nil ? wirePipeAddC : wirePipeAdd) : (wc != nil ? wirePipeC : wirePipe))   // 4 方向レインボーも光の線（暗い紫が黒い線に沈まない）
                     e.setVertexBytes(&ul, length: MemoryLayout<HLUni>.stride, index: 1); e.setFragmentBytes(&ul, length: MemoryLayout<HLUni>.stride, index: 1)
                     e.setVertexBytes(&hl, length: MemoryLayout<HLRight>.stride, index: 2)
-                    e.setVertexBuffer(rbw, offset: 0, index: 0); e.setVertexBuffer(riw, offset: r.l.lowerBound * 4, index: 4); e.setVertexBytes(&wk, length: 16, index: 5)
+                    e.setVertexBytes(&lodV, length: 16, index: 9)
+                    let cwm = cullNow ? cullMap[r.g.lowerBound] : nil, wn = (cwm?.wn ?? r.l.count) / 2   // 画面の外の網目を描かない（ダイブ）
+                    e.setVertexBuffer(rbw, offset: 0, index: 0); if let c = cwm { e.setVertexBuffer(cullBufs[cullSlot].w, offset: c.w * 4, index: 4) } else { e.setVertexBuffer(riw, offset: r.l.lowerBound * 4, index: 4) }; e.setVertexBytes(&wk, length: 16, index: 5)
                     if let wc { e.setVertexBuffer(wc, offset: 0, index: 3) } else if let cw = rColW { e.setVertexBuffer(cw, offset: 0, index: 3) }
-                    if wc != nil && Self.wireStrip { e.hlDraw(type: .triangleStrip, vertexStart: 100, vertexCount: 4, instanceCount: r.l.count / 2) }   // 線 1 本を 4 つの点の帯で（6 つの点の三角形 2 枚と同じ形）
-                    else { e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: r.l.count / 2) }
+                    if wn == 0 {} else if wc != nil && Self.wireStrip { e.hlDraw(type: .triangleStrip, vertexStart: 100, vertexCount: 4, instanceCount: wn) }   // 線 1 本を 4 つの点の帯で（6 つの点の三角形 2 枚と同じ形）
+                    else { e.hlDraw(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: wn) }
                     e.setRenderPipelineState(rPipe); e.setVertexBuffer(rb, offset: 0, index: 0)
                     if rColW != nil || wc != nil { e.setVertexBuffer(rc, offset: 0, index: 3) }
                 }
@@ -2232,12 +2794,21 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let full = sh.r > 0.999 || fillShells.count == 1 || (inWorld && !st.fillOn && abs(sh.r - wr) < 1e-9), shellRanges = full ? ranges : thinRanges
             // 内核の演出：殻の本当の半径（今いる世界の殻は、ダイブで広げていても今の R）が小さいほど強く
             let rTrue = abs(sh.r - wr) < 1e-9 ? st.worldR : sh.r, ck = side == .right && !overview && st.chaosOn ? pow(max(0, 1 - rTrue), 0.8) : 0
+            cullNow = side == .right && !overview && dvT > 0 && !Self.cullOff && ck == 0 && st.faceMorph == 0 && fillShells.count == 1 && flowT == nil && cullPrep(ug, sh.r)   // 画面の外の網目を描かない（ダイブ）
             hg.cz = SIMD4(Float(ck), Float(nowT.truncatingRemainder(dividingBy: 1000)), Float(0.4 + 2.2 * ck), Float(0.035 * ck)); hl.cz = hg.cz
             hg.ms.w = Float(1 - sh.r); hl.ms.w = hg.ms.w; let thinBoost: Float = full ? 1 : Float(1 + 0.9 * (1 - thinF)); hg.q.y = fillG * sh.k * thinBoost; hl.q.y = full ? fillL * min(1, sh.k * 1.5) : 0
             if multiFam { for r in shellRanges { drawFaces(r) }; for r in shellRanges { drawWires(r) } }
             else {
                 // 半透明なので、重ねる順番がそのまま奥行きになる：カメラから面までがいちばん遠い殻から順に、面と線を重ねる（線は奥行きを書かない。書くと、あとの面が線の形に抜けて黒い線になる）
                 func gap(_ r: (g: Range<Int>, l: Range<Int>, c: SIMD4<Double>, e: SIMD4<Double>)) -> Double {
+                    if flowT != nil && !st.lonOn {                       // 風景花火：殻は丸いままではないので、26 の向きの点を飛ばして、目にいちばん近い所で比べる
+                        let rr = simd_length(r.e - r.c); var best = Double.infinity
+                        for i in -1...1 { for j in -1...1 { for k in -1...1 where i != 0 || j != 0 || k != 0 {
+                            let u = simd_normalize(SIMD3<Double>(Double(i), Double(j), Double(k))), q: SIMD4<Double> = r.c + SIMD4<Double>(u.x, u.y, u.z, 0) * rr
+                            best = min(best, simd_length(eye - walkPlace(flowP(q)).0))
+                        } } }
+                        return best
+                    }
                     let c = walkPlace(r.c).0, rho = simd_length(walkPlace(r.e).0 - c)
                     guard !st.lonOn && dvT == 0 && !overview else { return abs(simd_length(eye - c) - rho) }
                     // 緯度の殻（w 一定）は 4D で回すと、ふだんは玉ねぎ（入れ子の球）、アナ極の行った軸をこちらへ向けるとおせんべい（手前から奥へ並ぶ）になる。
@@ -2272,6 +2843,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 }
             }
             }
+            cullNow = false
             hg.ms.w = 0; hl.ms.w = 0; hg.q.y = fillG; hl.q.y = fillL; hg.cz = .zero; hl.cz = .zero
             // 分ける：くさびの 1 切れ（くさびの中）・ばっさりの反対の半分だけを、画面の上で外へずらしてもう一度描く。
             //   切るかどうかは元の場所で決める（ずらすのは画面に写す時だけ）ので、本体の切り口と分けた方の切り口はぴったり合う
@@ -2296,18 +2868,22 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
                 if let t = shift { us.mvp = u.mvp * simd_float4x4(columns: (SIMD4<Float>(1, 0, 0, 0), SIMD4<Float>(0, 1, 0, 0), SIMD4<Float>(0, 0, 1, 0), SIMD4<Float>(t, 1))); us.cut.z = -1; drawStars(e, us, hg) }
             } else if st.moonNow && dvT == 0 && !overview { var us = u; us.cut = ug.cut; us.cutN = ug.cutN; us.ellX = ug.ellX; us.ellY = ug.ellY; us.ellZ = ug.ellZ; drawStars(e, us, hg) }   // 三日月切り：星も照らされた所だけ
             else { drawStars(e, u, hg) }
+            drawSanpoSky(e, late: true)                                       // 星を正確な位置に（実験）：殻のあとから、通った殻の数だけ暗くして足す
             // 寄った時の星は、さんぽと同じ本物の星だけ（drawStars。天の川は、さんぽと同じ y・z の大きな円のまわりの星）
             drawLightWrap(e, u)
             drawKnife(e, u)
             drawDrill(e, u)
             drawRace(e, u)
-            drawSelfGlow(e, u)
+            drawDonut(e, u)
+            drawFire(e, u)
+            if panoFace == nil { drawSelfGlow(e, u) }
+            drawWideRings(e, u)
             if dvT == 0 && !overview && st.rot2On && st.rot2Rings && !st.demoOn { drawRot2Rings(e, u) }
             if dvT == 0 && !overview && st.expandOn { drawExpand(e, u) }
             // 軸の名前は極より先に：軸がこちらを向くと札が真ん中に来て、同じ所にいる極（W-Z 90° のアナ極など）を隠していた
             if (dvT == 0 || st.axesDive) && !groundNow && st.faceMorph < 0.5 { drawAxisLabels(e, u) }   // 4D の地上では軸の名前も出さない
             drawWalk(e, u); drawMarks(e, u)                               // ダイブの間も、跡をたどって背中へ寄る（玉は画面の上で大きくなりすぎないよう縮める）
-            if st.spaceNow && st.shellModeNow == 1 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
+            if st.spaceNow && st.shellModeNow == 1 && panoFace == nil && wideFish.x <= 0 { drawFlare(e, u) }   // 4 方向レインボー・宇宙：天の川の中心のレンズフレア
             return
         }
         if let b = glassBuf {
@@ -2393,6 +2969,26 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         return normal + (st.worldR - normal) * st.drillK
     }
     func wPlace(_ p: SIMD4<Double>) -> (SIMD3<Double>, Double) { walkPlace(p * walkK) }
+    /// 検査だけ：花火・彗星の頭を前の描き方（画面の上でいつも同じ大きさ）で
+    static var seeOld = false
+    /// 花火の玉の大きさの上限（seeK の cap）：「正確」では上限なし
+    var fireCap: Double { st.fireReal ? 1e9 : 5 }
+    /// 花火の 大きさの倍率・頭の光・尾の光。14 個が集まる所（打ち上げ・真裏）が真っ白にならないようにする（dK：ダイブ 1・地図や外から見る絵 0）。真裏の尾は明るいまま
+    ///   正確（real）：大きさは変えず、光だけを弱く（打ち上げでは頭と尾を同じだけ弱くして、玉が尾に負けないように）
+    ///   見やすく：地図では玉を 0.45 倍まで小さく。ダイブでは大きさはそのままで、頭の光を弱く
+    static func fireLook(_ t: Double, _ real: Bool, _ dK: Double) -> (Double, Float, Float) {
+        let away: Double = abs(sin(t)), far: Bool = cos(t) < 0, dim: Double = (far ? 0.5 : 0.7) * (1 - sm01(away / 0.5))
+        if real { let head = Float(1 - dim); return (1, head, far ? 1 : head) }
+        let g0: Double = 0.45 + 0.55 * sm01(away / 0.75)
+        return (g0 + (1 - g0) * dK, Float(1 - dim * dK), far ? 1 : Float(1 - 0.35 * dim * dK))
+    }
+    /// ダイブで、S³ の点 p（画面の 3D では c）にある小さな物の、画面の上の大きさ。90° 先（三人称で前を見た時）を 1 とした倍率で、球殻と同じ 4D の遠近。
+    ///   cap：すぐそばは本当は 30〜60 倍になって画面が真っ白になるので、ここへなめらかに頭打ち（遠い・近いの順番は変わらない）
+    func seeK(_ p: SIMD4<Double>, _ c: SIMD3<Double>, _ eye: SIMD3<Double>, cap: Double = 5) -> Double {
+        let v = effM * (p * Self.R) + effTr, s = effCamW / max(effClamp, effCamW - v.w)
+        let q: Double = 2.57 * s / max(1e-6, simd_length(eye - c))
+        return q / (1 + (q / cap) * (q / cap)).squareRoot()
+    }
     /// 投影（新）・輪郭：S³ の点（長さ 1）を左の球へ（半径 1 の大きさ。輪郭の外側を円にもどす outK はかけない）。
     ///   歩いた跡・極・円錐の線で同じ写し方：4D で回して捨てる軸の向きから影を落とし、その点の球殻（w の高さ）のずれ（演出）を足す
     /// 潰した時の遠近（玉ねぎ）の倍率：捨てた軸（ふだん z）の向きの深さ hid（左の球の大きさ R の単位）で camW／(camW − hid)。
@@ -2406,7 +3002,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     /// ダイブ画面のカメラが見ている向きを、S³ の上の向き（今いる所に接する 4D の向き）に直して覚える（S² のダイブの連動用）。
     ///   今いる所のまわりの写し方（wPlace）を 3 本の接する向きで調べて（ヤコビ行列）、カメラの前の向きをそれで割り戻す
     func updateDiveLook() {
-        guard dvT > 0.5, st.s2Map || st.s3Flat, let w = (wsrc)?() else { HyperLabState.diveLook4 = nil; HyperLabState.diveFrame4 = nil; return }
+        guard dvT > 0.5, st.s2Map || st.s3Flat, let w = (esrc)?() else { HyperLabState.diveLook4 = nil; HyperLabState.diveFrame4 = nil; return }
         let p = w.pos
         func tang(_ v: SIMD4<Double>) -> SIMD4<Double>? { let t = v - p * simd_dot(v, p), l = simd_length(t); return l > 1e-9 ? t / l : nil }
         guard let e1 = tang(w.fwd), let e2r = tang(w.vR) else { HyperLabState.diveLook4 = nil; return }
@@ -2537,9 +3133,32 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static let glintL1 = simd_normalize(SIMD3<Double>(5, 12, 8))
     /// 当たった瞬間（極・目印が「通った」になった時刻）：ピカッと光らせる。前のコマの「通った」を覚えて比べる（初めのコマは光らせない）
     /// 光っている間（1 秒）は描き続ける（当たった瞬間の記録は Journey.hitPulse）
-    var flashing: Bool { let now = ProcessInfo.processInfo.systemUptime; return Journey.hitPulse.contains { now - $0.t < 1.0 } }
+    var flashing: Bool { let now = HLClock.now(); return Journey.hitPulse.contains { now - $0.t < 1.0 && $0.t <= now } }
     // ---- ダイブ ----
     var effM = matrix_identity_double4x4, effCamW = 3.8, effClamp = 0.6, diveFov = 70.0
+    /// ショーカメラ D（超広角・自分地図と同じ）の効き（0〜1）と、向きをならす時刻
+    var mapLikeK = 0.0, mapLikeT = -1.0, mapLikeOn = false
+    var lastSz = CGSize(width: 1, height: 1)                          // 今描いている絵の大きさ（画素）
+    var skyHazePipe: MTLRenderPipelineState!, skyStarPipe: MTLRenderPipelineState!                           // さんぽと同じ空の天の川の淡い光
+    /// さんぽと同じ星（実験）：さんぽの星の shader を、超球の絵の形式（深さ・マルチサンプル）で。足し合わせ
+    lazy var sanpoStarPipe: MTLRenderPipelineState? = {
+        guard let r = HyperLabState.walkRendererGet?() else { return nil }
+        let (vf, ff) = r.starFunctions(); guard let vf, let ff else { return nil }
+        let p = MTLRenderPipelineDescriptor(); p.vertexFunction = vf; p.fragmentFunction = ff
+        p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.depthAttachmentPixelFormat = .depth32Float; p.rasterSampleCount = msHere
+        let c = p.colorAttachments[0]!; c.isBlendingEnabled = true; c.rgbBlendOperation = .add; c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+        c.alphaBlendOperation = .add; c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        return try? device.makeRenderPipelineState(descriptor: p)
+    }()
+    /// ショーカメラ D で引いた時、彗星・矢印の大きさを 3D のまま保つ倍率（ふだん 1。引いた分だけ小さく ＝ 画面では遠くの物として小さく見える）
+    var sizeK = 1.0
+    /// ショーカメラ D：球（S³ をいちばん外まで写した玉）が画面にぎりぎり入るカメラの距離
+    func zoomFitDist(_ fovDeg: Double) -> Double {
+        let cw = camWBase(), R = Self.R
+        var rb = 0.0
+        for i in 0...96 { let w = -1 + 2 * Double(i) / 96; rb = max(rb, R * Self.SCALE * (1 - w * w).squareRoot() * cw / max(0.6, cw - w * R)) }
+        return rb / sin(fovDeg * .pi / 360) * 1.03
+    }
     var p3Live = false, p3Serial = 0, p3Key = (-1, 0.0), p3F: P3Frame? = nil   // 投影（新）の点の写し方の、コマごとの覚え（p3Frame）
     var flatK = 0.0, flatAx = 0, flatC = 0.0, flatTime = 0.0          // 切り口をまっすぐ（ばっさり）：強さ（ふわっと 0→1）・刃の軸（x′ y′ z′）・刃の位置
     /// 地平球（さんぽの設定）：ダイブの間、自分から 90° より先を隠す強さ（寄るほど強く）と、そのコマの自分のいる所
@@ -2636,6 +3255,10 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     var marchGap = 0.0                                         // 寄った時の予定の道の矢印の間隔（S³ の道のり。ゆっくり合わせる）
     var railLast = 0                                           // 通った矢印の番号（線路の音）
     static var railGap = 0.0                                           // 今の矢印の間隔（決まった道から作る書き出しの音で使う）
+    /// ミニ地図の係：最後に描いた時のカメラの行列（球が絵のどこに映るかを出す）
+    var lastMVP = matrix_identity_float4x4
+    /// ミニ地図の係：小さな絵の中には描かずに取っておく札（文字・色・3D の場所・セリフ体か・軸の札か）。大きな窓の上に読める大きさで重ねる
+    var miniTags: [(s: String, col: SIMD3<Float>, c: SIMD3<Double>, en: Bool, axis: Bool)] = []
     var lastFov = 37.0, lastAsp = 1.0                          // 今の絵の縦の視野（度）と横÷縦（レンズフレアを画面の上に置くため）
     /// 確かめの絵用：歩いた跡の代わり（無ければアプリのもの）
     var walkOverride: (() -> HyperLabState.Walk)?
@@ -2645,6 +3268,17 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         guard HyperLabState.walkSource != nil else { return nil }
         return { [st] in st.walkFrame() ?? HyperLabState.Walk(trail: [], pos: SIMD4(0, 0, 0, 1)) }
     }
+    /// ダイブの目の持ち主：ふだんは彗星（自分）、花火に乗っている時は、その花火の場所と向き（道は空に）。外から見る窓・地図は、いつも彗星
+    var esrc: (() -> HyperLabState.Walk)? {
+        guard let src = wsrc else { return nil }
+        guard riding else { return src }
+        return { [st] in
+            var w = src(); guard let m = st.rideEye(w) else { return w }
+            w.pos = m.columns.0; w.vL = m.columns.1; w.vU = m.columns.2; w.vR = m.columns.3; w.fwd = w.vL; w.head = w.vL; w.plan = []
+            return w
+        }
+    }
+    var riding: Bool { side == .right && !overview && dvT > 0 && panoFace == nil && (st.rideTo != nil || st.rideFrom != nil || (st.rideReplay?.count ?? 0) >= 16) }
     /// 中から見る（断面プラネタリウム）の入り具合：切り口だけの立体の球の時だけ。0 外 … 1 真ん中（ゆっくり始まって ゆっくり止まる）
     var sliceInNow: Double {
         guard side == .right && !overview && !mapOnly && dvT == 0 && st.sliceSolidNow else { return 0 }
@@ -2667,6 +3301,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
         return (p, simd_normalize(f))
     }
     func camBasis() -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        if let k = panoFace { let f = FireShot.face(k); return (walkPlace(st.fireP).0, f.r, f.u, f.b) }   // 360° の光のはがきを撮る係
         let ovFixed = ovMotion || naviM != nil                           // 2 枚の地図は、右の超球の 3D の向きを使わない（地図ごとの「手で回した分」だけ）
         var yaw = side == .left ? st.lViewYaw : ovMotion ? ovViewYaw + ovSpin + st.ovDragYaw : ovFixed ? st.naviDragYaw : st.viewYaw, pit = side == .left ? st.lViewPitch : ovMotion ? max(-1.45, min(1.45, ovPitch + st.ovDragPitch)) : ovFixed ? st.naviDragPitch : st.viewPitch, dist = side == .left ? st.leftDist : st.viewDist
         if ovMotion { dist *= ovZoomK }
@@ -2676,20 +3311,31 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             // 一人称：見る向きは正面、背中へ寄る（近いほどゆっくり）。三人称：斜め後ろの少し上で止まって、自分（彗星）を追う
             // 三人称の斜め：鏡が広がるのに合わせて、真後ろを通って反対側へ回り込む（鏡と合わせて、見かけはずっと同じ側の斜め後ろ）
             let mw = smoothstep(0.52, 0.78, dvT), th = dvThird
-            let ty = th * st.chaseYawS * (1 - 2 * mw) * .pi / 180, tp = th * st.chasePitchS * .pi / 180, td = 0.02 + (st.chaseDistS - 0.02) * th
+            // 花火から彗星を見る時（wk）：花火のほぼ真後ろの少し上で構えて、オートカメラの回り込み・寄り引きは使わない（前に見える彗星が画面から出ない）
+            let wk = riding ? st.rideWatchK : 0, wf = 1 - wk, cy = max(-6, min(6, st.chaseYawS)), cp = max(-10, min(10, st.chasePitchS))
+            let ty = th * (st.chaseYawS + (cy - st.chaseYawS) * wk) * (1 - 2 * mw) * .pi / 180, tp = th * (st.chasePitchS + (cp - st.chasePitchS) * wk) * .pi / 180, td = 0.02 + (st.chaseDistS - 0.02) * th
             yaw += (ty - yaw) * e1; pit += (tp - pit) * e1; dist = td + (dist - td) * pow(1 - e2, 1.6)
             // オートカメラ（三人称の時だけ）とズーム中に回した分（自分のまわりを回る。離すと所定の角度へゆっくり戻る）
-            yaw += (st.autoYaw * dvThird) * e1; pit += st.autoPitch * dvThird * e1
+            yaw += (st.autoYaw * dvThird) * e1 * wf; pit += st.autoPitch * dvThird * e1 * wf
             // ときどき彗星が画面の手前へ迫る（カメラとの距離がぐっと縮まり、またゆっくり離れる。ゆっくりした 2 つの波が重なって強まる時だけ）
-            dist *= 1 - 0.42 * surgeK * dvThird * e1
-            dist *= 1 + (st.showDist - 1) * dvThird * e1                   // ショーカメラの寄り・引き
+            dist *= 1 - 0.42 * surgeK * dvThird * e1 * wf
+            dist *= 1 + (st.showDist - 1) * dvThird * e1 * wf                   // ショーカメラの寄り・引き
             yaw += st.diveYawOff * e1; pit = abs(st.viewPitch) > 1.5 ? pit + st.divePitchOff * e1 : max(-1.45, min(1.45, pit + st.divePitchOff * e1))
+            sizeK = 1
+            if mapLikeK > 0 {                                          // ショーカメラ D（ズーム）：自分地図と同じ向きのカメラへ（鏡の分、左右の回しは逆）。手で回した分も足す（離すと元へ）
+                let k = mapLikeK * mapLikeK * (3 - 2 * mapLikeK) * e2, d0 = dist
+                // 引き：左はしは自分の真上へ寄る（ふだんの追いかけの近さ）、右はしは球が画面にぎりぎり入る所。間は掛け算でなめらかに
+                let cv = coverNow(), fv = Double(Self.fitFov(80, Float(lastAsp * (1 - cv)))), dNear = max(0.12, 0.6 * d0), dFar = max(dNear, zoomFitDist(fv))
+                let dz = dNear * pow(dFar / dNear, max(0, min(1, st.showDT)))
+                yaw += (-st.naviDragYaw + st.autoYaw + st.diveYawOff - yaw) * k; pit += (max(-1.45, min(1.45, st.naviDragPitch + st.autoPitch + st.divePitchOff)) - pit) * k; dist += (dz - dist) * k   // ドラッグ（diveYawOff）は離すと戻る
+                sizeK = min(1, d0 / max(1e-6, dist))                   // 彗星・矢印は 3D の大きさのまま（引いた分だけ画面では小さく）
+            }
         }
         let inK = sliceInNow; if inK > 0 { dist += (0.002 - dist) * inK }   // 中から見る：カメラを球の真ん中へ（見る向きはそのまま。向こうの壁が空になる）
         var eye = SIMD3(sin(yaw) * cos(pit), sin(pit), cos(yaw) * cos(pit)) * dist
         let f = simd_normalize(-eye), up = SIMD3<Double>(0, cos(pit) < 0 ? -1 : 1, 0)   // 頭の上をこえている間（Y-Z の つまみ・連続回転）は「上」を逆に：こえる所で絵が飛ばない
         var r = simd_normalize(simd_cross(f, up)), uu = simd_cross(r, f)
-        let ez = side == .right && dvT > 0 ? Self.diveEase(dvT).0 : 0     // カメラのずらしや傾きは、ズームといっしょに 0 から始まり 0 で終わる（超球へ戻った瞬間に絵が飛ばない）
+        let ez = side == .right && dvT > 0 ? Self.diveEase(dvT).0 * (1 - mapLikeK) * (riding ? 1 - st.rideWatchK : 1) : 0     // カメラのずらしや傾きは、ズームといっしょに 0 から始まり 0 で終わる（超球へ戻った瞬間に絵が飛ばない）
         if side == .right && dvT > 0 && focusW > 0 {
             // 見せ場：行き先が画面の真ん中寄りに来るよう、カメラを行き先の側へずらす（彗星は反対側の空いた所へ。左右・上下どこでも）。
             //   行き先がちょうど彗星の真後ろに重なる時は、彗星を下へずらす
@@ -2703,12 +3349,13 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
             let t = CACurrentMediaTime()
             let turnK = smoothstep(0.06, 0.3, simd_length(leadOff)), spdK = 0.4 + 0.6 * st.cometSpd
             let burst = smoothstep(0.15, 0.6, (0.5 + 0.5 * sin(t * 0.9)) * (0.5 + 0.5 * sin(t * 0.37 + 1.3)) * 2)
-            let a = 0.03 * st.shakeK * dist * (turnK * spdK * (0.25 + 0.75 * burst) + 0.4 * st.cometSpd * st.cometSpd) * dvThird * ez
+            let calm = 1 - steadyK                                           // 揺れ止めが効いている間は、震えも止める
+            let a = 0.03 * st.shakeK * calm * dist * (turnK * spdK * (0.25 + 0.75 * burst) + 0.4 * st.cometSpd * st.cometSpd) * dvThird * ez
             if a > 1e-6 {
                 let jx = 0.6 * sin(t * 31) + 0.4 * sin(t * 47 + 1), jy = 0.6 * sin(t * 37 + 2) + 0.4 * sin(t * 53)
                 eye += (r * jx + uu * jy) * a
             }
-            eye += uu * (0.05 * st.shakeK * dist * st.airLift * st.cometSpd * dvThird * ez)   // 空気の渦の揺れ（音の息づかいと同じ揚力）
+            eye += uu * (0.05 * st.shakeK * calm * dist * st.airLift * st.cometSpd * dvThird * ez)   // 空気の渦の揺れ（音の息づかいと同じ揚力）
         }
         if side == .right && dvT > 0 && st.showFrame != .zero {
             // ショーカメラの構図：彗星を画面の左上・右上などへ（カメラの見る所を反対へずらす）
@@ -2745,7 +3392,7 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     func coverNow() -> Double {
         if seeAsp != nil { return mainPane ? coverK : 0 }               // シースルー：右の窓と同じずらし（このコマの値）のまま。なめらかに追う値は動かさない
         let want = mainPane ? max(0, min(0.6, st.rightCover)) : 0
-        let now = CACurrentMediaTime(), dt = min(0.1, max(0, now - coverT)); coverT = now
+        let now = HLClock.now(), dt = min(0.1, max(0, now - coverT)); coverT = now
         coverK += (want - coverK) * (1 - exp(-dt * 10)); if abs(want - coverK) < 1e-4 { coverK = want }
         return coverK
     }
@@ -2760,5 +3407,22 @@ final class HyperLabRenderer: NSObject, MTKViewDelegate {
     static func persp(_ fovDeg: Float, _ asp: Float) -> simd_float4x4 {
         let n: Float = 0.1, f: Float = 100, ys = 1 / tan(fovDeg * .pi / 360), xs = ys / asp
         return simd_float4x4(rows: [[xs, 0, 0, 0], [0, ys, 0, 0], [0, 0, f / (n - f), f * n / (n - f)], [0, 0, -1, 0]])
+    }
+}
+
+
+/// 絵の動き（切りかえのふわっ・ピカッ・またたき・大円の見せ方など）の時計。
+///   ふだんは本物の時計。動画を書き出す間だけ、書き出しの時計（1/60 秒ずつ、重ねるコマは さらに細かく）に差しかえる。
+///   書き出しはリアルタイムよりゆっくり描くので、本物の時計のままだと、その所だけ速く進んで、ちらつき・とびになっていた
+enum HLClock {
+    static var override: Double? = nil
+    static func now() -> Double { override ?? CACurrentMediaTime() }
+    /// 書き出しで 1 コマを重ねる時の、画面の上のずらし（画素）。同じ瞬間を少しずつずらして描いて平均する（線のギザギザ・チラチラだけ消えて、ブレない）
+    static var jitterPx = SIMD2<Float>(0, 0)
+    /// j 枚目のずらし（N 枚で 1 画素の中にちらばる。Halton 列）
+    static func jitter(_ j: Int, _ n: Int) -> SIMD2<Float> {
+        guard n > 1 else { return .zero }
+        func h(_ i: Int, _ b: Int) -> Float { var f: Float = 1, r: Float = 0, k = i; while k > 0 { f /= Float(b); r += f * Float(k % b); k /= b }; return r }
+        return SIMD2(h(j + 1, 2) - 0.5, h(j + 1, 3) - 0.5)
     }
 }

@@ -182,7 +182,7 @@ extension HyperLabRenderer {
     }
     func drawBeadHits(_ e: MTLRenderCommandEncoder, _ u0: HLUni, _ m: simd_double4x4, hits: [BeadHit], rr: Double, count: Int, center: SIMD3<Double>?, fade: Float, heat: Double, crisp crispIn: Bool, star: Bool = false, dirs: [SIMD3<Double>]? = nil, flats: [FlatFrame?]? = nil) {
         guard !hits.isEmpty else { return }
-        let tNow: Double = ProcessInfo.processInfo.systemUptime
+        let tNow: Double = HLClock.now()
         let (eye, Rv, Uv, _) = camBasis()
         let L4 = simd_normalize(SIMD4<Double>(0.45, 0.6, 0.35, 0.55))  // 4D の光の向き（見る向きの 4D で：右上・手前・w の＋の側から）
         let crisp = crispIn                                   // ビーズ：光る玉（ふちなし。リボンと同じ光・にじみ・光沢・遠近）。ホップ：ぼんやり光る星

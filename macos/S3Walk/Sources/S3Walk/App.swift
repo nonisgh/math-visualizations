@@ -21,6 +21,8 @@ struct Main {
         if args.contains("--bench4k") { Verify.bench(only4K: true); exit(0) }
         if args.contains("--bench") { Verify.bench(); exit(0) }
         if args.contains("--hlbench") { HLBench.run(); exit(0) }
+        if args.contains("--lookguard") { exit(LookGuard.run(save: args.contains("save"))) }   // 見た目の番人（ノーマルモードの絵をお手本とくらべる）
+        if args.contains("--glassproto") { GlassProto.run(); exit(0) }
         if args.contains("--webprobe") { if let d = MTLCreateSystemDefaultDevice(), let r = Renderer(device: d) { Verify.webprobe(r) }; exit(0) }
         if args.contains("--webcmp") { if let d = MTLCreateSystemDefaultDevice(), let r = Renderer(device: d) { exit(Verify.webcmp(r) ? 0 : 1) }; exit(1) }
         if let i = args.firstIndex(of: "--png"), i + 1 < args.count { Verify.png(args[i + 1]); exit(0) }
@@ -36,6 +38,8 @@ struct Main {
         if let i = args.firstIndex(of: "--ogpng"), i + 1 < args.count { OrigamiRenderer.png(args[i + 1]); exit(0) }
         if let i = args.firstIndex(of: "--superpng"), i + 1 < args.count { MainActor.assumeIsolated { HLSuperMap.png(args[i + 1]) }; exit(0) }
         if let i = args.firstIndex(of: "--sidepng"), i + 1 < args.count { MainActor.assumeIsolated { HyperLabView.sidePNG(args[i + 1]) }; exit(0) }
+        if let i = args.firstIndex(of: "--donutpng"), i + 1 < args.count { MainActor.assumeIsolated { HLDonutView.png(args[i + 1]) }; exit(0) }
+        if let i = args.firstIndex(of: "--firetagpng"), i + 1 < args.count { MainActor.assumeIsolated { HLFireLabel.png(args[i + 1]) }; exit(0) }
         if let i = args.firstIndex(of: "--s2png"), i + 1 < args.count { MainActor.assumeIsolated { HLS2Dive.png(args[i + 1]) }; exit(0) }
         if let i = args.firstIndex(of: "--s3png"), i + 1 < args.count { MainActor.assumeIsolated { HLS3Map.png(args[i + 1]) }; exit(0) }
         if args.contains("--exporttest") && args.contains("--arm") { let u = VideoExport.selfTestArm(); print(u.map { "できた：\($0.path)" } ?? "だめでした"); exit(u == nil ? 1 : 0) }
@@ -64,7 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)   // いつもダーク（景色の暗い空になじむように。メニュー・浮いた地図の窓も）
         NSApp.activate(ignoringOtherApps: true)
         openHyperFirst(0)
+        // 止められる時（kill・ログアウトなど）：超球の窓の設定を最後に覚えてから終わる（1 秒ごとの保存が間に合わず、押したスイッチが消えないように）
+        signal(SIGTERM, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        src.setEventHandler { HyperLabState.lastSaver?.saveIfChanged(); UserDefaults.standard.synchronize(); exit(0) }
+        src.resume(); termSrc = src
     }
+    func applicationWillTerminate(_ n: Notification) { HyperLabState.lastSaver?.saveIfChanged() }
+    private var termSrc: DispatchSourceSignal?
     /// 起動したら超球の窓を前に（さんぽの窓ができて、歩く仕組みがつながってから。さんぽの窓は後ろに残す）
     private func openHyperFirst(_ n: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
@@ -109,6 +120,8 @@ final class AppModel: ObservableObject {
     init() {
         guard let dev = MTLCreateSystemDefaultDevice(), let r = Renderer(device: dev) else { fatalError("Metal が使えない") }
         self.r = r
+        UIChurn.watch("さんぽ", objectWillChange); UIChurn.watch("左上の表示", hudState.objectWillChange); UIChurn.watch("ドック", dock.objectWillChange)
+        UIChurn.watch("道の保存", RouteStore.shared.objectWillChange); UIChurn.watch("スライダーの選択", SliderFocus.shared.objectWillChange)
         Store.restore(r)
         HyperLabState.walkSource = { [unowned r] in r.hyperWalk() }   // 超球の試作に、歩いた跡・今いる所・目印を
         HyperLabState.worldRSink = { [unowned r] v in r.set.stageR = v }   // 超球の窓で選んだ R の世界を、さんぽの宇宙の大きさに

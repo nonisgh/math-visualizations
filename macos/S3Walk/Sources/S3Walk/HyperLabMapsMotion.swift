@@ -94,16 +94,10 @@ extension HyperLabRenderer {
         // 手で回した分は、離して 0.8 秒たったら、なめらかに元へ戻す
         if !st.ovDragging && CACurrentMediaTime() - st.ovDragT > 0.8 { let k = 1 - exp(-dt * 1.6); st.ovDragYaw -= st.ovDragYaw * k; st.ovDragPitch -= st.ovDragPitch * k }
     }
-    func tickNavi() {
-        guard overview, !ovMotion, st.naviCenter, ovLive, let w = (wsrc)?(), simd_length(w.vL) > 0.5, simd_length(w.vR) > 0.5 else {
-            if overview && !ovMotion && naviM != nil { st.splitK = 0; st.splitP = 0; st.splitA.k = 0; splitVel = 0 }
-            if overview && !ovMotion { st.naviLive = false }
-            naviM = nil; naviBall = 0; naviHole = 0; return }
-        st.naviLive = true
-        let now = nowT, dt = max(0, min(0.1, now - naviLast)); naviLast = now
-        st.naviDragStep(dt, CACurrentMediaTime())                        // 手で回した分は、離すと ゆっくり元へ
+    /// 自分地図の向き：右・進む向き（画面の上）・奥・今いる所を、少しならして返す（ショーカメラ D でダイブの画面も同じ向きに）
+    func naviStep(_ w: HyperLabState.Walk, _ dt: Double, fresh: Bool) -> simd_double4x4 {
         let p = simd_normalize(w.pos), f0 = simd_length(w.fwd) > 0.5 ? w.fwd : w.vL
-        if naviM == nil { naviR = w.vR; naviF = f0; naviU = w.vU }
+        if fresh { naviR = w.vR; naviF = f0; naviU = w.vU }
         let k = 1 - exp(-dt * 3)
         // 地図の右は w の方向へそろえる（球面を回ると体の向きは少しずつ回ってたまるので、体の右のままだと、一番大きな球殻を走る線が斜めになる）。
         //   w に沿って上り下りする所と玉のそばは、w の方向が決まらないので体の右のまま。なめらかにつなぐ。左右は今の向きに近い方
@@ -119,12 +113,29 @@ extension HyperLabRenderer {
         naviF = clean(naviF, [p]); naviR = clean(naviR, [p, naviF]); naviU = clean(naviU, [p, naviF, naviR])
         // 右・上はそのままで、奥行きの向きを選ぶ：鏡写しにならないように（下の地図と同じ向きの世界になる）
         let m = simd_double4x4(rows: [naviR, naviF, naviU, p])
-        naviM = simd_determinant(m) < 0 ? simd_double4x4(rows: [naviR, naviF, -naviU, p]) : m
+        return simd_determinant(m) < 0 ? simd_double4x4(rows: [naviR, naviF, -naviU, p]) : m
+    }
+    func tickNavi() {
+        // ミニ地図の係は、仕切り・地図の生きているかの印を動かさない（隠した自分地図の分なので）
+        let keep = mini ? (st.splitK, st.splitP, st.splitA.k, st.naviLive) : nil
+        defer { if let k = keep { st.splitK = k.0; st.splitP = k.1; if st.splitA.k != k.2 { st.splitA.k = k.2 }; if st.naviLive != k.3 { st.naviLive = k.3 } } }
+        guard overview, !ovMotion, st.naviCenter, ovLive, let w = (wsrc)?(), simd_length(w.vL) > 0.5, simd_length(w.vR) > 0.5 else {
+            if overview && !ovMotion && naviM != nil { st.splitK = 0; st.splitP = 0; st.splitA.k = 0; splitVel = 0 }
+            if overview && !ovMotion { st.naviLive = false }
+            naviM = nil; naviBall = 0; naviHole = 0; naviFlash = 0; return }
+        st.naviLive = true
+        let now = nowT, dt = max(0, min(0.1, now - naviLast)); naviLast = now
+        st.naviDragStep(dt, CACurrentMediaTime())                        // 手で回した分は、離すと ゆっくり元へ
+        let p = simd_normalize(w.pos)
+        naviM = naviStep(w, dt, fresh: naviM == nil)
         // 赤玉・紫玉の交差の間だけ、間の殻を透かす（正反対の玉と交わる所が見える）。さっと透けて、少し遅れて戻る
         let ap = abs(p), ak = (0..<4).max { ap[$0] < ap[$1] } ?? 3
         let toBall = acos(min(1, ap[ak])), want: Double = toBall < 0.62 && ak == 3 ? 1 : 0
         if Self.glintLog && want > 0 && naviBall < 0.02 { print(String(format: "透かす %.1f 秒", now)) }
         naviBall += (want - naviBall) * (1 - exp(-dt * (want > 0 ? 3.5 : 2.4)))
+        // すれちがいの瞬間の光：アナ・カタにいちばん近づく所でふわっと明るく（約 0.3 秒で上がり、約 1 秒でゆっくり戻る）。線を半分にして重なりの光が減った分
+        let fl: Double = ak == 3 ? 1 - smoothstep(0.12, 0.5, toBall) : 0
+        naviFlash += (fl - naviFlash) * (1 - exp(-dt * (fl > naviFlash ? 6 : 1.6))); if naviFlash < 1e-3 && fl == 0 { naviFlash = 0 }
         // 赤玉・紫玉の交差：上の地図をゆっくり大きくして、通り過ぎたらゆっくり戻す。単振動のなめらかさ（cos の半周。動き出しと止まりの速さが 0）で、3.2 秒で開いて 3.6 秒で戻す
         let bigTo: Double = ak == 3 && toBall < 0.75 ? 1 : 0
         st.splitP = max(0, min(1, st.splitP + (bigTo > 0 ? dt / 3.2 : -dt / 3.6)))
