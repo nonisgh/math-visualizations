@@ -158,6 +158,8 @@
             overflow: hidden;
         }
         .thumb svg { width: 72px; height: 72px; display: block; }
+        /* アプリのアイコンを見せるカード（temari S³）。アイコン自身の四角い枠がカードの枠に隠れる大きさ */
+        .thumb img { width: 104px; height: 104px; display: block; }
         /* サムネイルの右下に、小さくもう1つの図（次元おりがみの5次元＝ペンテラクト） */
         .thumb { position: relative; }
         .thumb svg.mini { position: absolute; right: 3px; bottom: 3px; width: 34px; height: 34px; border-radius: 8px; background: rgba(6, 11, 23, 0.82); box-shadow: 0 0 0 1px color-mix(in srgb, var(--d5) 45%, transparent); }
@@ -407,6 +409,19 @@
             <span class="path">円 → 球 → 超球 → 5次元の超球</span>
         </div>
         <div class="grid">
+            <a class="card" href="https://nonisgh.github.io/temari-s3/" style="--accent: var(--d4);">
+                <div class="thumb"><img src="icons/temari-180.png" width="104" height="104" alt=""></div>
+                <div class="body">
+                    <div class="title-row"><h3>temari S³</h3><span class="new">NEW</span></div>
+                    <div class="sub">Observe S³. Dive in. Fall through.</div>
+                    <p>3 次元球面 S³ を「見て、飛んで、落ちる」アプリ。彗星になって大円を飛び、ホールから 4 次元の球 B⁴ の中心（Core）へ落ちていきます。音が出ます。パソコンの大きな画面がおすすめ。</p>
+                    <div class="meta">
+                        <div class="dims"><span class="dim d3">3D</span><span class="dim d4">4D</span></div>
+                        <span class="file">temari-s3 <span class="arrow">→</span></span>
+                    </div>
+                </div>
+            </a>
+
             <a class="card" href="hypersphere.html" style="--accent: var(--d3);">
                 <div class="thumb"><svg data-thumb="sphere4" viewBox="-50 -50 100 100" aria-hidden="true"></svg></div>
                 <div class="body">
